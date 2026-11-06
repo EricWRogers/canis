@@ -16,12 +16,13 @@ namespace Canis
     class RenderBatch
     {
     public:
-        RenderBatch(unsigned int Offset, unsigned int NumVertices, unsigned int Texture, bool SdfText = false) : offset(Offset),
-                                                                         numVertices(NumVertices), texture(Texture), sdfText(SdfText) {}
+        RenderBatch(unsigned int Offset, unsigned int NumVertices, unsigned int Texture, bool SdfText = false, bool Grayscale = false) : offset(Offset),
+                                                                         numVertices(NumVertices), texture(Texture), sdfText(SdfText), grayscale(Grayscale) {}
         unsigned int offset;
         unsigned int numVertices;
         unsigned int texture;
         bool sdfText;
+        bool grayscale;
     };
 
     class SpriteRenderer2DSystem : public System

@@ -1,4 +1,5 @@
 #include <Canis/SteamInput.hpp>
+#include <Canis/Steam.hpp>
 #include <Canis/InputActions.hpp>
 #include <Canis/Debug.hpp>
 #include <algorithm>
@@ -51,8 +52,8 @@ bool Initialize()
 {
 #if CANIS_ENABLE_STEAM_INPUT
     if(initialized) return true;
-    if(!SteamAPI_Init()) {status="SDL (Steam unavailable)";return false;}
-    if(!SteamInput() || !SteamInput()->Init(true)) {SteamAPI_Shutdown();status="SDL (Steam Input unavailable)";return false;}
+    if(!Steam::Initialize()) {status="SDL (Steam unavailable)";return false;}
+    if(!SteamInput() || !SteamInput()->Init(true)) {status="SDL (Steam Input unavailable)";return false;}
     const auto manifest=std::filesystem::absolute("project_settings/steam/input_manifest.vdf").string();
     if(!SteamInput()->SetInputActionManifestFilePath(manifest.c_str()))
         Debug::Warning("Steam Input manifest unavailable; configure Steam partner actions or check %s",manifest.c_str());
@@ -63,7 +64,7 @@ bool Initialize()
 void Shutdown()
 {
 #if CANIS_ENABLE_STEAM_INPUT
-    if(initialized) {SteamInput()->Shutdown();SteamAPI_Shutdown();}
+    if(initialized) {SteamInput()->Shutdown();}
     handles.clear();glyphs.clear();activeMaps.clear();
 #endif
     initialized=false;ownedController=0;
@@ -90,7 +91,7 @@ void Poll(InputActionSystem& actions,const std::vector<uint64_t>& sdlSteamHandle
         const auto manifest = std::filesystem::absolute("project_settings/steam/input_manifest.vdf").string();
         SteamInput()->SetInputActionManifestFilePath(manifest.c_str());
     }
-    SteamAPI_RunCallbacks();SteamInput()->RunFrame();
+    SteamInput()->RunFrame();
     InputHandle_t controllers[STEAM_INPUT_MAX_COUNT] = {};
     const int count=SteamInput()->GetConnectedControllers(controllers);
     std::vector<uint32_t> maps;

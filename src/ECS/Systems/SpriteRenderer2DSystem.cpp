@@ -223,7 +223,7 @@ namespace Canis
 
         int offset = 0;
         int cv = 0; // current vertex
-        spriteRenderBatch.emplace_back(offset, 4, glyphs[0]->textureId, glyphs[0]->sdfText);
+        spriteRenderBatch.emplace_back(offset, 4, glyphs[0]->textureId, glyphs[0]->sdfText, glyphs[0]->grayscale);
 
         vertices[cv++] = glyphs[0]->topRight;
         vertices[cv++] = glyphs[0]->bottomRight;
@@ -233,9 +233,9 @@ namespace Canis
         offset += 4;
         for (int cg = 1; cg < gSize; cg++)
         {
-            if (glyphs[cg]->textureId != glyphs[cg - 1]->textureId || glyphs[cg]->sdfText != glyphs[cg - 1]->sdfText)
+            if (glyphs[cg]->textureId != glyphs[cg - 1]->textureId || glyphs[cg]->sdfText != glyphs[cg - 1]->sdfText || glyphs[cg]->grayscale != glyphs[cg - 1]->grayscale)
             {
-                spriteRenderBatch.emplace_back(offset, 4, glyphs[cg]->textureId, glyphs[cg]->sdfText);
+                spriteRenderBatch.emplace_back(offset, 4, glyphs[cg]->textureId, glyphs[cg]->sdfText, glyphs[cg]->grayscale);
             }
             else
             {
@@ -342,6 +342,7 @@ namespace Canis
         }
 
         newGlyph->textureId = texture.id;
+        newGlyph->grayscale = false;
         newGlyph->sdfText = sdfText;
         newGlyph->depth = depth;
         newGlyph->angle = -angle;
@@ -388,6 +389,7 @@ namespace Canis
         }
 
         newGlyph->textureId = texture.id;
+        newGlyph->grayscale = false;
         newGlyph->sdfText = false;
         newGlyph->depth = depth;
         newGlyph->angle = angle;
@@ -474,6 +476,7 @@ namespace Canis
         {
             glBindTexture(GL_TEXTURE_2D, spriteRenderBatch[i].texture);
             spriteShader->SetBool("sdfText", spriteRenderBatch[i].sdfText);
+            spriteShader->SetBool("grayscale", spriteRenderBatch[i].grayscale);
 
             glDrawElements(GL_TRIANGLES, (spriteRenderBatch[i].numVertices / 4) * 6, GL_UNSIGNED_INT, (void *)((spriteRenderBatch[i].offset / 4) * 6 * sizeof(unsigned int))); // spriteRenderBatch[i].offset, spriteRenderBatch[i].numVertices);
         }
@@ -674,6 +677,8 @@ namespace Canis
                         Draw(Vector4(0, 0, localSize.x, localSize.y), sprite->uv,
                              sprite->textureHandle.texture, 0, color, 0,
                              (Vector2(.5f) - transform.pivot) * localSize + transform.originOffset);
+                        for (unsigned int index=firstGlyph; index<glyphsCurrentIndex; ++index)
+                            glyphs[index]->grayscale = sprite->grayscale;
                     }
                     if (text)
                         DrawText(_entity, &transform, text, Vector2(0), localSize, -transform.pivot * localSize,

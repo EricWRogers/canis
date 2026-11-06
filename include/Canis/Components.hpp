@@ -1414,6 +1414,8 @@ namespace Canis
         TextureHandle textureHandle;
         Color   color = Color(1.0f);
         Vector4 uv = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        // Runtime presentation override; source texture remains unchanged.
+        bool grayscale = false;
         bool flipX = false;
         bool flipY = false;
     };

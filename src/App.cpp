@@ -32,6 +32,7 @@
 #include <Canis/IOManager.hpp>
 #include <Canis/InputManager.hpp>
 #include <Canis/SteamInput.hpp>
+#include <Canis/Steam.hpp>
 #include <Canis/AudioManager.hpp>
 #include <Canis/AudioComponents.hpp>
 #include <Canis/Audio.hpp>
@@ -2200,6 +2201,7 @@ namespace Canis
         windowOptions.vrContext = windowOptions.vrContext || runtime.editorRuntimeEnabled;
 #endif
         ApplyGpuPreference(GetProjectConfig().gpuPreference);
+        Steam::Initialize();
         SteamInputPlatform::Initialize();
         runtime.window = std::make_unique<Window>(
             windowTitle.c_str(), startupWidth, startupHeight, runtime.launch.offscreen, windowOptions);
@@ -2392,6 +2394,7 @@ namespace Canis
             runtime.editor == nullptr || !runtime.gameCodeInitialized)
             return false;
 
+        Steam::Poll();
         Window &window = *runtime.window;
         Editor &editor = *runtime.editor;
         InputManager &inputManager = *runtime.inputManager;
@@ -3099,6 +3102,7 @@ namespace Canis
         m_editor = nullptr;
         runtime->inputManager.reset();
         SteamInputPlatform::Shutdown();
+        Steam::Shutdown();
         delete runtime;
     }
 

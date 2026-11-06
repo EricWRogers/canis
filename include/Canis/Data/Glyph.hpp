@@ -17,6 +17,7 @@ namespace Canis
         float depth;
         float angle;
         bool sdfText = false;
+        bool grayscale = false;
 
         SpriteVertex topLeft;
         SpriteVertex bottomLeft;

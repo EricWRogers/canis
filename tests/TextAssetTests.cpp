@@ -57,6 +57,16 @@ int main(int argc, char** argv)
         renderer.Begin(GlyphSortType::NONE);
         renderer.Draw(Vector4(0,0,10,10),Vector4(0,0,1,1),texture,0,Color(1),0,Vector2(0));renderer.End();
         Check(!renderer.spriteRenderBatch[0].sdfText,"Reused sprite retained the SDF flag");
+        renderer.Begin(GlyphSortType::NONE);
+        renderer.Draw(Vector4(0,0,10,10),Vector4(0,0,1,1),texture,0,Color(1),0,Vector2(0));
+        renderer.glyphs[0]->grayscale=true;
+        renderer.Draw(Vector4(20,0,10,10),Vector4(0,0,1,1),texture,0,Color(1),0,Vector2(0));
+        renderer.End();
+        Check(renderer.spriteRenderBatch.size()==2 && renderer.spriteRenderBatch[0].grayscale &&
+            !renderer.spriteRenderBatch[1].grayscale,"Grayscale leaked between cards sharing a texture");
+        renderer.Begin(GlyphSortType::NONE);
+        renderer.Draw(Vector4(0,0,10,10),Vector4(0,0,1,1),texture,0,Color(1),0,Vector2(0));renderer.End();
+        Check(!renderer.spriteRenderBatch[0].grayscale,"Reused glyph retained grayscale");
         const auto shared=small.GetTexture();small.Free();Check(glIsTexture(shared),"Freeing one font size deleted a shared atlas");
         large.Free();Check(!glIsTexture(shared),"Last atlas owner leaked its texture");
         FT_Done_Face(face);FT_Done_FreeType(library);
