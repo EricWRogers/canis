@@ -439,11 +439,9 @@ Vector2 RectLayout::GetCanvasOverlayLogicalSize() const
     if (entity == nullptr || !entity->scene.TryGetWindow())
         return Vector2(0.0f);
 
-    if (entity->scene.HasEditorCamera2DOverride())
-        if (const auto* canvas = FindCanvas(); canvas && canvas->renderMode == CanvasRenderMode::SCREEN_SPACE_OVERLAY &&
-            canvas->scaleMode != CanvasScaleMode::CONSTANT_PIXEL_SIZE)
-            return glm::max(canvas->screenSize, Vector2(1));
-
+    // Reference size determines preview scale, not the anchor rectangle.
+    // A stretched canvas fills the viewport in Scene and Game; a fixed-size
+    // canvas still keeps its authored dimensions through GetLogicalSize().
     const float screenWidth = static_cast<float>(entity->scene.GetWindow().GetScreenWidth());
     const float screenHeight = static_cast<float>(entity->scene.GetWindow().GetScreenHeight());
     const float canvasScale = GetCanvasOverlayScaleFactor();

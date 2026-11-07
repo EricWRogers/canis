@@ -1063,10 +1063,11 @@ static void OverlayDepthIsolation(Window& window) {
           "World sprite with depthTest=false was hidden by scene geometry");
     Check(std::abs(beforeSprite-afterSprite)<.000001f,"World sprite overlay changed scene depth");
     world.GetComponent<Canvas>().depthTest=true;
+    settings.scaleMode=CanvasScaleMode::SCALE_WITH_SCREEN_WIDTH;
     window.SetRenderSize(320,120);
     scene.SetEditorCamera2DOverride(glm::ortho(-160.f,160.f,-60.f,60.f,-100.f,100.f),{0,0});
-    Check(glm::distance(canvasRect.GetResolvedSize(),Vector2(160,120))<.001f,
-          "Narrow Scene panel did not fit the full reference canvas");
+    Check(glm::distance(canvasRect.GetResolvedSize(),Vector2(320,120))<.001f,
+          "Stretched Scene canvas did not fill the viewport while preserving fitted content scale");
     glViewport(0,0,320,120);glDepthMask(GL_TRUE);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     meshes.Update(scene.GetRegistry(),1.f/60);ui.Update(scene.GetRegistry(),1.f/60);
     std::array<unsigned char,4> fitted{};glReadPixels(120,60,1,1,GL_RGBA,GL_UNSIGNED_BYTE,fitted.data());

@@ -68,6 +68,23 @@ int main()
             Check(std::abs(glyphWidth()-(preview?36.f:72.f))<.001f,"Width-scaled text lost its canvas scaling");
             canvas.scaleMode=CanvasScaleMode::SCALE_WITH_SCREEN_HEIGHT;
             Check(std::abs(glyphWidth()-36.f)<.001f,"Height-scaled text lost its canvas scaling");
+            for(auto size:{Vector2(1280,800),Vector2(1920,1080),Vector2(2560,1080)})
+                for(auto mode:{CanvasScaleMode::SCALE_WITH_SCREEN_WIDTH,CanvasScaleMode::SCALE_WITH_SCREEN_HEIGHT}) {
+                    window.SetRenderSize(int(size.x),int(size.y));canvas.scaleMode=mode;
+                    const float factor=preview?std::min(size.x/640,size.y/480):
+                        mode==CanvasScaleMode::SCALE_WITH_SCREEN_WIDTH?size.x/640:size.y/480;
+                    rect.anchorMin=rect.anchorMax=rect.pivot={1,1};rect.SetLocalPosition({-20,-20});
+                    Check(glm::length(rootRect.GetResolvedSize()-size)<.001f &&
+                          glm::length(groupRect.GetResolvedSize()-size)<.001f,
+                          "Stretched canvas/menu group used reference-size edges instead of viewport edges");
+                    Check(glm::length(rect.GetPosition()-(size*.5f-Vector2(20*factor)))<.001f,
+                          "Equal UI X/Y offsets produced different top/right edge spacing");
+                    rootRect.anchorMin=rootRect.anchorMax={.5f,.5f};rootRect.size=canvas.screenSize;
+                    Check(glm::length(rootRect.GetResolvedSize()-canvas.screenSize*factor)<.001f,
+                          "Fixed-size canvas stopped preserving its authored rectangle");
+                    rootRect.anchorMin={0,0};rootRect.anchorMax={1,1};rootRect.size={0,0};
+                }
+            rect.anchorMin=rect.anchorMax={0,.5f};rect.pivot={0,.5f};rect.SetLocalPosition({54,0});
         }
         app.scene.ClearEditorCameraOverrides();
         window.SetRenderSize(320,240);
