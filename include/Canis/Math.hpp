@@ -41,6 +41,12 @@ namespace Canis
         return _a < _b ? _b : _a;
     }
 
+    template <typename T>
+    constexpr T Clamp(T _value, T _min, T _max)
+    {
+        return Min(Max(_value, _min), _max);
+    }
+
     // Reset NaN and infinity to zero; preserve finite values.
     void Validate(float &_ref);
 
@@ -81,6 +87,10 @@ namespace Canis
 
     float Pow(float _base, float _exponent);
     float Exp(float _value);
+
+    float Sin(float _radians);
+    float Cos(float _radians);
+    float Atan2(float _y, float _x);
 
     Vector3 FlattenY(const Vector3 &_value);
     Vector3 SafeNormalize(const Vector3 &_value, const Vector3 &_fallback = Vector3(0.0f));

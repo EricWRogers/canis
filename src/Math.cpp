@@ -233,6 +233,21 @@ namespace Canis
         return std::exp(_value);
     }
 
+    float Sin(float _radians)
+    {
+        return std::sin(_radians);
+    }
+
+    float Cos(float _radians)
+    {
+        return std::cos(_radians);
+    }
+
+    float Atan2(float _y, float _x)
+    {
+        return std::atan2(_y, _x);
+    }
+
     Vector3 FlattenY(const Vector3 &_value)
     {
         return Vector3(_value.x, 0.0f, _value.z);
