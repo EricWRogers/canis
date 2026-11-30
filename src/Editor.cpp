@@ -411,7 +411,7 @@ namespace Canis
             if (!std::isfinite(_scale))
                 return 1.0f;
 
-            return std::clamp(_scale, 0.01f, 100.0f);
+            return Clamp(_scale, EditorCamera2DMinScale, EditorCamera2DMaxScale);
         }
 
         Vector2 NormalizeFiniteVector2(Vector2 _value, Vector2 _fallback)
@@ -8077,7 +8077,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         DrawSceneTabCloseDialog();
     }
 
-    void Editor::DrawSceneToolbar()
+    int Editor::DrawSceneToolbar()
     {
         const float toolbarHeight =
             ImGui::GetFrameHeightWithSpacing() * (m_meshEditEntity == UUID(0) ? 1 : 2) + ImGui::GetStyle().ScrollbarSize;
@@ -8091,7 +8091,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (m_meshEditEntity != UUID(0))
         {
             ImGui::EndChild();
-            return;
+            return 0;
         }
 
         if (m_guizmoMode == GuizmoMode::LOCAL)
@@ -8230,7 +8230,24 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             MarkSceneCameraConfigDirty();
         }
 
+        int zoomSteps = 0;
+        if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D)
+        {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_editorCamera2DScale <= EditorCamera2DMinScale);
+            if (ImGui::Button("-##SceneZoomOut")) zoomSteps = -1;
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Zoom out");
+            ImGui::SameLine();
+            ImGui::Text("%.0f%%", m_editorCamera2DScale * 100.0f);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_editorCamera2DScale >= EditorCamera2DMaxScale);
+            if (ImGui::Button("+##SceneZoomIn")) zoomSteps = 1;
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Zoom in");
+        }
         ImGui::EndChild();
+        return zoomSteps;
     }
 
     static ImVec2 ScenePoint2D(const Matrix4& projection, Vector2 point, const ImVec4& viewport)
@@ -8326,7 +8343,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
         DrawSceneTabs();
-        DrawSceneToolbar();
+        float zoomSteps = static_cast<float>(DrawSceneToolbar());
+        Vector2 zoomAnchor(0);
 
         ImVec2 avail = ImGui::GetContentRegionAvail();
         int nextWidth = static_cast<int>(avail.x);
@@ -8392,6 +8410,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     ImVec2(0.0f, 1.0f),
                     ImVec2(1.0f, 0.0f));
                 hovered = ImGui::IsItemHovered();
+                if (hovered && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D && ImGui::GetIO().MouseWheel != 0)
+                {
+                    const ImVec2 mouse = ImGui::GetMousePos();
+                    zoomSteps = ImGui::GetIO().MouseWheel;
+                    zoomAnchor = Vector2(
+                        ((mouse.x - m_gameViewportPosX) / drawSize.x - 0.5f) * targetW,
+                        (0.5f - (mouse.y - m_gameViewportPosY) / drawSize.y) * targetH);
+                }
                 const bool tileBrush = DrawTileMapBrush(hovered);
                 m_sceneViewClicked = !tileBrush && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
@@ -8763,6 +8789,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             m_gameViewportHeight = 0;
         }
 
+        // The image and its tools use the camera that rendered this frame.
+        if (ZoomEditorCamera2D(m_editorCamera2DPosition, m_editorCamera2DScale, zoomSteps, zoomAnchor))
+            MarkSceneCameraConfigDirty();
         m_gameViewHovered = hovered;
         ImGui::End();
     }
@@ -10267,10 +10296,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
             if (found) {
                 m_sceneCameraMode = SceneCameraMode::SCENE_CAMERA_2D;
-                m_editorCamera2DPosition = Vector2((minimum + maximum) * .5f);
-                const auto size = glm::max(Vector2(maximum - minimum), Vector2(1));
-                m_editorCamera2DScale = std::clamp(.85f * std::min((m_gameViewportWidth > 0 ? m_gameViewportWidth : 640) / size.x,
-                    (m_gameViewportHeight > 0 ? m_gameViewportHeight : 480) / size.y), .01f, 100.f);
+                const auto size = Max(Vector2(maximum - minimum), Vector2(1));
+                const float width = float(m_gameViewportWidth > 0 ? m_gameViewportWidth : 640);
+                const float height = float(m_gameViewportHeight > 0 ? m_gameViewportHeight : 480);
+                m_editorCamera2DScale = Clamp(.85f * Min(width / size.x, height / size.y),
+                                              EditorCamera2DMinScale, EditorCamera2DMaxScale);
+                m_editorCamera2DPosition = Vector2((minimum + maximum) * .5f) * m_editorCamera2DScale;
                 MarkSceneCameraConfigDirty();
                 return;
             }
@@ -20359,16 +20390,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         mouse = mouse - (Vector2(logicalWidth, logicalHeight) / 2.0f);
 
-        Vector2 camPos(0.0f);
-        float camScale = 1.0f;
         const bool useEditorSceneCamera2D =
             m_mode != EditorMode::HIDDEN &&
             m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D;
 
         if (useEditorSceneCamera2D)
         {
-            camPos = m_editorCamera2DPosition;
-            camScale = m_editorCamera2DScale;
+            // The Scene camera scales the world before subtracting its pan.
+            mouse = (mouse + m_editorCamera2DPosition) / m_editorCamera2DScale;
         }
         else
         {
@@ -20379,15 +20408,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     continue;
                 if (Camera2D *camera = (entity != nullptr && entity->HasComponent<Camera2D>() ? &entity->GetComponent<Camera2D>() : nullptr))
                 {
-                    camPos = camera->GetPosition();
-                    camScale = camera->GetScale();
+                    if (camera->GetScale() != 0.f)
+                        mouse = mouse / camera->GetScale() + camera->GetPosition();
                     break;
                 }
             }
         }
-
-        if (camScale != 0.0f)
-            mouse = (mouse / camScale) + camPos;
 
         m_selectionMouseWorld = mouse;
 
@@ -20588,7 +20614,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         Canis::Shader &debugLineShader = GetDebugLineShader();
 
-        const float halfSize = 7.0f;
+        const float halfSize = m_scene && m_scene->HasEditorCamera2DOverride()
+            ? 7.f / m_editorCamera2DScale : 7.f;
         Vector2 vertices[4] = {
             Vector2(m_selectionMouseWorld.x - halfSize, m_selectionMouseWorld.y),
             Vector2(m_selectionMouseWorld.x + halfSize, m_selectionMouseWorld.y),

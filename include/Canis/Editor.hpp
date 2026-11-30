@@ -249,7 +249,7 @@ namespace Canis
         void ApplyInternalSceneCamera(float _deltaTime);
         void DrawSceneView();
         void DrawSceneTabs();
-        void DrawSceneToolbar();
+        int DrawSceneToolbar();
         void DrawMeshEditToolbar();
         void DrawMeshEditViewport(bool _hovered);
         void ToggleMeshEdit();

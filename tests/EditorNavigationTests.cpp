@@ -32,5 +32,26 @@ int main()
         EditorCameraSelectionSpeedScale(std::numeric_limits<float>::quiet_NaN()) != 1.0f)
         return 1;
 
-    std::cout << "Selection surface approach, retreat, interior escape and distance fallback passed.\n";
+    // The same world point stays under an off-center cursor after fractional
+    // wheel steps and at the limits. Toolbar buttons use a zero (center) anchor.
+    Vector2 pan(72, -36);
+    float scale = 2.0f;
+    const Vector2 cursor(-82, 64);
+    const Vector2 underCursor = (pan + cursor) / scale;
+    const auto stillAnchored = [&] { return glm::distance((pan + cursor) / scale, underCursor) < .001f; };
+    if (!ZoomEditorCamera2D(pan, scale, .5f, cursor) || scale <= 2 || !stillAnchored() ||
+        !ZoomEditorCamera2D(pan, scale, -.5f, cursor) || std::abs(scale - 2) > .0001f || !stillAnchored())
+        return 1;
+    const Vector2 center = pan / scale;
+    if (!ZoomEditorCamera2D(pan, scale, 1, Vector2(0)) || glm::distance(pan / scale, center) > .001f)
+        return 1;
+    const Vector2 beforeLimits = (pan + cursor) / scale;
+    if (!ZoomEditorCamera2D(pan, scale, 1000, cursor) || scale != EditorCamera2DMaxScale ||
+        glm::distance((pan + cursor) / scale, beforeLimits) > .001f || ZoomEditorCamera2D(pan, scale, 1, cursor) ||
+        !ZoomEditorCamera2D(pan, scale, -1000, cursor) || scale != EditorCamera2DMinScale ||
+        glm::distance((pan + cursor) / scale, beforeLimits) > .001f ||
+        ZoomEditorCamera2D(pan, scale, -1, cursor) || ZoomEditorCamera2D(pan, scale, 0, cursor))
+        return 1;
+
+    std::cout << "3D navigation and cursor-anchored 2D zoom passed.\n";
 }
