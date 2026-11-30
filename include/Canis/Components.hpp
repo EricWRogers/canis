@@ -1596,6 +1596,12 @@ namespace Canis
 
 
         Vector2 GetPosition() const { return m_position; }
+        // A positive size fits this many world units into the output at scale 1.
+        // The default uses the existing screen-pixel camera projection.
+        Vector2 logicalSize = Vector2(0);
+        bool HasLogicalViewport() const { return logicalSize.x > 0 && logicalSize.y > 0 &&
+            std::isfinite(logicalSize.x) && std::isfinite(logicalSize.y); }
+        glm::ivec4 GetPixelViewport(int width, int height) const;
         Matrix4 GetCameraMatrix() const { return m_cameraMatrix; }
         Matrix4 GetViewMatrix() const { return m_view; }
         Matrix4 GetProjectionMatrix() const { return m_projection; }

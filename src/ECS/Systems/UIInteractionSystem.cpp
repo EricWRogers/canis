@@ -24,25 +24,32 @@ namespace Canis
                 _scene.GetWindow().GetScreenHeight() * 0.5f);
         }
 
-        Vector2 GetCamera2DPosition(entt::registry &_registry, Scene& _scene)
+        bool TryGetScreenPointer(entt::registry& registry, Scene& scene, unsigned int mode, Vector2& point)
         {
-            if (_scene.HasEditorCamera2DOverride())
-                return _scene.GetEditorCamera2DPosition();
-
-            auto cameraView = _registry.view<Camera2D>();
-            for (const entt::entity entityHandle : cameraView)
-                return cameraView.get<Camera2D>(entityHandle).GetPosition();
-
-            return Vector2(0.0f);
-        }
-
-        Vector2 GetMousePositionForRenderMode(entt::registry &_registry, Scene& _scene, unsigned int _renderMode)
-        {
-            const Vector2 centeredMouse = GetCenteredMousePosition(_scene);
-            if (_renderMode == CanvasRenderMode::SCREEN_SPACE_CAMERA)
-                return GetCamera2DPosition(_registry, _scene) + centeredMouse;
-
-            return centeredMouse;
+            point = GetCenteredMousePosition(scene);
+            if (mode != CanvasRenderMode::SCREEN_SPACE_CAMERA) return true;
+            if (scene.HasEditorCamera2DOverride())
+            {
+                point += scene.GetEditorCamera2DPosition();
+                return true;
+            }
+            auto cameras = registry.view<Camera2D>();
+            for (auto handle : cameras)
+            {
+                const auto& camera = cameras.get<Camera2D>(handle);
+                if (camera.HasLogicalViewport())
+                {
+                    const auto box = camera.GetPixelViewport(scene.GetWindow().GetScreenWidth(), scene.GetWindow().GetScreenHeight());
+                    const Vector2 local = scene.GetInputManager().mouse - Vector2(box.x, box.y);
+                    // SDL's top-left pixel maps to (0, height) in Canis input coordinates.
+                    if (local.x < 0 || local.x >= box.z || local.y <= 0 || local.y > box.w || camera.GetScale() == 0)
+                        return false;
+                    point = (local / Vector2(box.z, box.w) - 0.5f) * camera.logicalSize / camera.GetScale();
+                }
+                point += camera.GetPosition();
+                break;
+            }
+            return true;
         }
 
         bool IsPointInsideRect(const RectLayout& _rect, const Vector2& _point)
@@ -144,7 +151,7 @@ namespace Canis
             auto& registry=scene.GetRegistry();
             if(mode==CanvasRenderMode::WORLD_SPACE) {
                 if(!TryGetWorldCanvasPointer(registry,scene,rect,point,requireEvents))return false;
-            } else point=GetMousePositionForRenderMode(registry,scene,mode);
+            } else if (!TryGetScreenPointer(registry, scene, mode, point)) return false;
             return IsPointInsideRect(rect,point);
         }
 

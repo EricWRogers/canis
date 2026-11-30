@@ -1211,9 +1211,15 @@ namespace Canis
         unsigned int texture = 0;
         unsigned int pixelSize = 64;
         bool sdf = true;
+        bool fixedStrike = false;
         Character characters[127] = {};
         ~FontAtlas() { if (texture != 0) glDeleteTextures(1, &texture); }
     };
+
+    bool TextAsset::UsesFixedStrike() const
+    {
+        return m_atlas && m_atlas->fixedStrike;
+    }
 
     bool TextAsset::Load(std::string _path)
     {
@@ -1243,11 +1249,30 @@ namespace Canis
 
         unsigned int spread = 8;
         FT_Property_Set(fontLibrary, "bsdf", "spread", &spread);
+        const bool fixedStrike = !FT_IS_SCALABLE(fontFace) && FT_HAS_FIXED_SIZES(fontFace);
+        unsigned int strikePixels = m_fontSize;
+        if (fixedStrike)
+        {
+            const FT_Pos requested = static_cast<FT_Pos>(m_fontSize) * 64;
+            const auto* sizes = fontFace->available_sizes;
+            const auto* closest = std::min_element(sizes, sizes + fontFace->num_fixed_sizes,
+                [requested](const FT_Bitmap_Size& a, const FT_Bitmap_Size& b) {
+                    return std::abs(a.y_ppem - requested) < std::abs(b.y_ppem - requested);
+                });
+            if (FT_Select_Size(fontFace, static_cast<FT_Int>(closest - sizes)))
+            {
+                FT_Done_Face(fontFace);
+                FT_Done_FreeType(fontLibrary);
+                return false;
+            }
+            strikePixels = Max(1u, static_cast<unsigned int>(fontFace->size->metrics.y_ppem));
+        }
         auto buildAtlas = [&](bool sdf, unsigned int pixelSize) -> std::shared_ptr<FontAtlas>
         {
             auto atlas = std::make_shared<FontAtlas>();
             atlas->pixelSize = pixelSize; atlas->sdf = sdf;
-            FT_Set_Pixel_Sizes(fontFace, 0, pixelSize);
+            atlas->fixedStrike = fixedStrike;
+            if (!fixedStrike && FT_Set_Pixel_Sizes(fontFace, 0, pixelSize)) return {};
             int currentX = 0, currentY = 0, maxHeightInRow = 0;
             std::vector<unsigned char> pixels(atlasWidth * atlasHeight * 4, 0);
             for (unsigned char c = 32; c < 127; ++c)
@@ -1257,7 +1282,8 @@ namespace Canis
                 if (bitmap.width == 0 || bitmap.rows == 0) continue;
                 // Bitmap-to-SDF also handles overlapping contours in ordinary UI fonts.
                 if (sdf && FT_Render_Glyph(fontFace->glyph, FT_RENDER_MODE_SDF)) return {};
-                if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY) return {};
+                if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY && bitmap.pixel_mode != FT_PIXEL_MODE_MONO &&
+                    bitmap.pixel_mode != FT_PIXEL_MODE_GRAY2 && bitmap.pixel_mode != FT_PIXEL_MODE_GRAY4) return {};
                 const int width = static_cast<int>(bitmap.width), height = static_cast<int>(bitmap.rows);
                 const int packedWidth = width + kGlyphPadding * 2, packedHeight = height + kGlyphPadding * 2;
                 if (currentX + packedWidth > atlasWidth) { currentX = 0; currentY += maxHeightInRow; maxHeightInRow = 0; }
@@ -1270,7 +1296,13 @@ namespace Canis
                     {
                         const int index = ((currentY + kGlyphPadding + y) * atlasWidth + currentX + kGlyphPadding + x) * 4;
                         pixels[index] = pixels[index + 1] = pixels[index + 2] = 255;
-                        pixels[index + 3] = row[x];
+                        switch (bitmap.pixel_mode)
+                        {
+                            case FT_PIXEL_MODE_MONO: pixels[index + 3] = ((row[x / 8] >> (7 - x % 8)) & 1) * 255; break;
+                            case FT_PIXEL_MODE_GRAY2: pixels[index + 3] = ((row[x / 4] >> (6 - 2 * (x % 4))) & 3) * 85; break;
+                            case FT_PIXEL_MODE_GRAY4: pixels[index + 3] = ((row[x / 2] >> (4 - 4 * (x % 2))) & 15) * 17; break;
+                            default: pixels[index + 3] = row[x]; break;
+                        }
                     }
                 }
                 auto& character = atlas->characters[c];
@@ -1284,17 +1316,20 @@ namespace Canis
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlasWidth, atlasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); glBindTexture(GL_TEXTURE_2D, 0);
+            const GLint filter = fixedStrike ? GL_NEAREST : GL_LINEAR;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter); glBindTexture(GL_TEXTURE_2D, 0);
             Debug::Log("FONT_ATLAS mode=%s base=%u font=%s", sdf ? "sdf" : "bitmap", pixelSize, _path.c_str());
             return atlas;
         };
-        std::string key = _path + (bitmapFonts.contains(_path) ? ":bitmap:" + std::to_string(m_fontSize) : ":sdf");
+        const bool useSdf = !fixedStrike && !bitmapFonts.contains(_path);
+        const unsigned int atlasSize = useSdf ? kSdfPixelSize : strikePixels;
+        std::string key = _path + (useSdf ? ":sdf" : ":bitmap:" + std::to_string(atlasSize));
         m_atlas = atlasCache[key].lock();
         if (!m_atlas)
         {
-            m_atlas = buildAtlas(!bitmapFonts.contains(_path), bitmapFonts.contains(_path) ? m_fontSize : kSdfPixelSize);
-            if (!m_atlas && !bitmapFonts.contains(_path))
+            m_atlas = buildAtlas(useSdf, atlasSize);
+            if (!m_atlas && useSdf)
             {
                 Debug::Warning("SDF rendering unavailable for '%s'; using bitmap text", _path.c_str());
                 bitmapFonts.insert(_path); key = _path + ":bitmap:" + std::to_string(m_fontSize);
@@ -1304,7 +1339,7 @@ namespace Canis
         }
         if (!m_atlas) { FT_Done_Face(fontFace); FT_Done_FreeType(fontLibrary); return false; }
         m_texture = m_atlas->texture; m_sdf = m_atlas->sdf;
-        FT_Set_Pixel_Sizes(fontFace, 0, m_fontSize);
+        if (!fixedStrike) FT_Set_Pixel_Sizes(fontFace, 0, m_fontSize);
         const float imageScale = float(m_fontSize) / m_atlas->pixelSize;
         for (unsigned char c = 32; c < 127; ++c)
         {
@@ -1314,6 +1349,14 @@ namespace Canis
             character.sizeX = fontFace->glyph->bitmap.width; character.sizeY = fontFace->glyph->bitmap.rows;
             character.bearingX = fontFace->glyph->bitmap_left; character.bearingY = fontFace->glyph->bitmap_top;
             character.advance = static_cast<unsigned int>(fontFace->glyph->advance.x);
+            if (fixedStrike && imageScale != 1.0f)
+            {
+                character.sizeX = std::lround(character.sizeX * imageScale);
+                character.sizeY = std::lround(character.sizeY * imageScale);
+                character.bearingX = std::lround(character.bearingX * imageScale);
+                character.bearingY = std::lround(character.bearingY * imageScale);
+                character.advance = std::lround(character.advance * imageScale);
+            }
             character.imageSize *= imageScale; character.imageBearing *= imageScale;
             characters[c] = character;
         }

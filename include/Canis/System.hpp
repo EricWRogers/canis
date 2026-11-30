@@ -27,6 +27,8 @@ namespace Canis
         virtual void Create() {}
         virtual void Ready() {}
         virtual void Update(entt::registry &_registry, float _deltaTime) {}
+        virtual bool UsesFixedUpdate() const { return false; }
+        virtual void FixedUpdate(entt::registry& registry, float dt) {}
         virtual void OnDestroy() {}
         virtual bool UpdateWhenPaused() const { return false; }
         virtual bool UpdateAfterScripts() const { return false; }

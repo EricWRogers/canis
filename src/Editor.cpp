@@ -1,3 +1,5 @@
+#include <Canis/TileMap2D.hpp>
+#include <Canis/Physics2D.hpp>
 #include <Canis/AnimationTimeline.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include "EditorGizmo.hpp"
@@ -7384,7 +7386,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     bool Editor::IsSceneHistoryEditInProgress() const
     {
-        return ImGuizmo::IsUsing() || ImGui::IsAnyItemActive() ||
+        return (m_tileBrushTarget != UUID(0) && ImGui::IsMouseDown(ImGuiMouseButton_Left)) ||
+            ImGuizmo::IsUsing() || ImGui::IsAnyItemActive() ||
             ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
             ImGui::IsMouseDragging(ImGuiMouseButton_Right);
     }
@@ -8230,6 +8233,86 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::EndChild();
     }
 
+    static ImVec2 ScenePoint2D(const Matrix4& projection, Vector2 point, const ImVec4& viewport)
+    {
+        const Vector4 clip = projection * Vector4(point, 0, 1);
+        return ImVec2(viewport.x + (.5f + .5f * clip.x) * viewport.z,
+                      viewport.y + (.5f - .5f * clip.y) * viewport.w);
+    }
+
+    bool Editor::DrawTileMapBrush(bool hovered)
+    {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_tileBrushTarget = UUID(0);
+        if (m_mode != EditorMode::EDIT || m_sceneCameraMode != SceneCameraMode::SCENE_CAMERA_2D ||
+            m_index < 0 || m_index >= int(m_scene->GetEntities().size())) return false;
+        Entity* owner = m_scene->GetEntities()[m_index];
+        auto* map = owner ? owner->TryGetComponent<TileMap2D>() : nullptr;
+        if (!map || !map->paintInScene || owner->EditorLocked() || !map->active) return false;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            map->paintInScene = false;
+            m_tileBrushTarget = UUID(0);
+            return true;
+        }
+        if (!hovered)
+        {
+            m_tileBrushColumn = -1;
+            return true;
+        }
+
+        ScopedSceneCanvasLayout canvas(m_scene, m_window, true, m_gameTextureWidth, m_gameTextureHeight,
+                                      m_editorCamera2DPosition, m_editorCamera2DScale);
+        const Matrix4 model = owner->GetComponent<Transform>().GetModelMatrix();
+        const Matrix4 clipFromLocal = m_scene->GetEditorCamera2DMatrix() * model;
+        // The brush lies on the map's XY plane. Invert its projected 2D basis,
+        // including the entity's translation, scale, rotation and parent placement.
+        const glm::mat2 basis{Vector2(clipFromLocal[0]), Vector2(clipFromLocal[1])};
+        if (std::abs(glm::determinant(basis)) < 1.e-10f) return true;
+        const ImVec2 cursor = ImGui::GetMousePos();
+        const Vector2 clipMouse(2.f * (cursor.x - m_gameViewportPosX) / m_gameViewportDrawWidth - 1.f,
+                                1.f - 2.f * (cursor.y - m_gameViewportPosY) / m_gameViewportDrawHeight);
+        const Vector2 local = glm::inverse(basis) * (clipMouse - Vector2(clipFromLocal[3]));
+        const int column = int(std::floor(local.x / map->tileSize));
+        const int row = int(std::floor(-local.y / map->tileSize));
+        if (!map->Contains(column, row))
+        {
+            m_tileBrushColumn = -1;
+            return true;
+        }
+
+        const ImVec4 viewport(m_gameViewportPosX, m_gameViewportPosY, m_gameViewportDrawWidth, m_gameViewportDrawHeight);
+        auto screenCorner = [&](int x, int y)
+        {
+            return ScenePoint2D(clipFromLocal, Vector2(x, -y) * float(map->tileSize), viewport);
+        };
+        const bool erase = ImGui::GetIO().KeyShift;
+        ImGui::GetWindowDrawList()->AddQuad(screenCorner(column, row), screenCorner(column + 1, row),
+            screenCorner(column + 1, row + 1), screenCorner(column, row + 1),
+            erase ? IM_COL32(255, 97, 80, 255) : IM_COL32(255, 218, 70, 255), 2);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            m_tileBrushTarget = owner->GetUUID();
+            m_tileBrushColumn = -1;
+        }
+        if (m_tileBrushTarget == owner->GetUUID())
+        {
+            const int fromX = m_tileBrushColumn >= 0 ? m_tileBrushColumn : column;
+            const int fromY = m_tileBrushColumn >= 0 ? m_tileBrushRow : row;
+            const int steps = Max(1, Max(std::abs(column - fromX), std::abs(row - fromY)));
+            const Vector2 from(fromX, fromY), to(column, row);
+            bool changed = false;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const Vector2 cell = Lerp(from, to, float(i) / steps);
+                changed |= map->SetCell(int(std::round(cell.x)), int(std::round(cell.y)), erase ? 0 : map->brush);
+            }
+            if (changed) NotifySceneChanged();
+            m_tileBrushColumn = column;
+            m_tileBrushRow = row;
+        }
+        return true;
+    }
+
     void Editor::DrawSceneView()
     {
         if (!m_panelMaximizer.Begin("Scene", &m_showScenePanel)) {
@@ -8309,7 +8392,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     ImVec2(0.0f, 1.0f),
                     ImVec2(1.0f, 0.0f));
                 hovered = ImGui::IsItemHovered();
-                m_sceneViewClicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                const bool tileBrush = DrawTileMapBrush(hovered);
+                m_sceneViewClicked = !tileBrush && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
                 auto snapBlockoutPoint = [&](Vector3 _point) -> Vector3
                 {
@@ -8523,7 +8607,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                         "Blockout Draw: drag footprint, hold Shift for height, Esc to exit");
                 }
 
-                if (m_meshEditEntity == UUID(0) && m_mode == EditorMode::EDIT && m_blockoutDrawType < 0 && hovered &&
+                if (m_meshEditEntity == UUID(0) && m_mode == EditorMode::EDIT && m_blockoutDrawType < 0 && !tileBrush && hovered &&
                     ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver())
                 {
                     const ImVec2 mouse = ImGui::GetMousePos();
@@ -8657,7 +8741,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     ImGui::EndPopup();
                 }
                 DrawMeshEditViewport(hovered);
-                if (m_meshEditEntity == UUID(0) && !m_blockoutDrawActive && m_blockoutDrawType < 0)
+                if (!tileBrush && m_meshEditEntity == UUID(0) && !m_blockoutDrawActive && m_blockoutDrawType < 0)
                     DrawSceneViewGizmo();
             }
             else
@@ -8886,6 +8970,26 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             ResetVertexSnapDrag();
             return;
+        }
+
+        if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D)
+        {
+            auto* box = selected->TryGetComponent<BoxCollider2D>();
+            auto* transform = selected->TryGetComponent<Transform>();
+            if (box && transform)
+            {
+                const auto bounds = GetWorldBounds(*transform, *box);
+                const auto& camera = m_scene->GetEditorCamera2DMatrix();
+                const ImVec4 viewport(m_gameViewportPosX, m_gameViewportPosY, m_gameViewportDrawWidth, m_gameViewportDrawHeight);
+                const ImVec2 topLeft = ScenePoint2D(camera, {bounds.min.x, bounds.max.y}, viewport);
+                const ImVec2 bottomRight = ScenePoint2D(camera, {bounds.max.x, bounds.min.y}, viewport);
+                const auto color = !box->active ? IM_COL32(155, 155, 155, 220) :
+                    box->isTrigger ? IM_COL32(255, 144, 64, 255) : IM_COL32(90, 224, 144, 255);
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->PushClipRect(ImVec2(viewport.x, viewport.y), ImVec2(viewport.x + viewport.z, viewport.y + viewport.w), true);
+                draw->AddRect(topLeft, bottomRight, color, 0, 0, 2);
+                draw->PopClipRect();
+            }
         }
 
         if (selected->EditorLocked())

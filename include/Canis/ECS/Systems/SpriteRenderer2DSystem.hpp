@@ -12,6 +12,7 @@ namespace Canis
     class Entity;
     class RectLayout;
     class Text;
+    struct TileMap2D;
 
     class RenderBatch
     {
@@ -76,6 +77,7 @@ namespace Canis
         void RenderScreenSpaceUI(entt::registry &_registry);
     private:
         void RenderLayers(entt::registry &_registry, float _deltaTime, bool _worldOnly, bool _screenOnly);
+        void DrawTileMap(TileMap2D& map, float opacity);
         void DrawText(
             Entity* _entity,
             RectLayout* _transform,

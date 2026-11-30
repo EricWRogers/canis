@@ -325,6 +325,10 @@ namespace Canis
         virtual void Destroy() {}
         virtual ScriptUpdatePhase UpdatePhase() const { return ScriptUpdatePhase::Gameplay; }
         virtual void Update(float _dt) {}
+        // Input and Gameplay Update run before the fixed ticks for a frame.
+        // Latch button edges there and consume them once in FixedUpdate.
+        virtual bool UsesFixedUpdate() const { return false; }
+        virtual void FixedUpdate(float dt) {}
         virtual bool UpdateWhenPaused() const { return false; }
     };
 

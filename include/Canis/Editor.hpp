@@ -350,6 +350,9 @@ namespace Canis
         bool DrawAnimatorControllerAssetInspector(const std::string &_animatorControllerPath);
         bool DrawShaderGraphAssetInspector(const std::string &_shaderGraphPath);
         bool DrawTerrainAssetInspector(const std::string &_terrainPath);
+        bool DrawTileMapBrush(bool hovered);
+        UUID m_tileBrushTarget{0};
+        int m_tileBrushColumn = -1, m_tileBrushRow = -1;
         void UpdateTerrainBrush();
         bool TryGetSceneViewMouseRay(Canis::Vector3 &_origin, Canis::Vector3 &_direction, float &_length) const;
         bool TryGetTerrainBrushHit(Canis::Entity *_entity, Canis::Vector3 &_localPoint, Canis::Vector3 &_worldPoint) const;

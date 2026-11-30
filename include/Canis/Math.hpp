@@ -41,6 +41,16 @@ namespace Canis
         return _a < _b ? _b : _a;
     }
 
+    inline constexpr Vector2 Min(Vector2 a, Vector2 b)
+    {
+        return {Min(a.x, b.x), Min(a.y, b.y)};
+    }
+
+    inline constexpr Vector2 Max(Vector2 a, Vector2 b)
+    {
+        return {Max(a.x, b.x), Max(a.y, b.y)};
+    }
+
     template <typename T>
     constexpr T Clamp(T _value, T _min, T _max)
     {
@@ -66,6 +76,7 @@ namespace Canis
     void Lerp(glm::vec4 &_value, const glm::vec4 &_min, const glm::vec4 &_max, const float &_fraction);
 
     float Lerp(float _min, float _max, float _fraction);
+    Vector2 Lerp(Vector2 from, Vector2 to, float fraction);
 
     float Clamp01(float _value);
 

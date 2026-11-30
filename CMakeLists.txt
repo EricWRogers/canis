@@ -20,6 +20,7 @@ list(APPEND CANIS_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/BlockoutEditing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PostProcessPipeline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Terrain.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/TileMap2D.cpp"
 )
 
 if(CANIS_ENABLE_EDITOR)
@@ -365,6 +366,9 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
     add_executable(CanisRigidbodyRotationTests tests/RigidbodyRotationTests.cpp)
     target_link_libraries(CanisRigidbodyRotationTests PRIVATE CanisEngine)
     add_test(NAME CanisRigidbodyRotationTests COMMAND CanisRigidbodyRotationTests)
+    add_executable(CanisPhysics2DTests tests/Physics2DTests.cpp)
+    target_link_libraries(CanisPhysics2DTests PRIVATE CanisEngine)
+    add_test(NAME CanisPhysics2DTests COMMAND CanisPhysics2DTests)
     add_executable(CanisLODTests tests/LODTests.cpp)
     target_link_libraries(CanisLODTests PRIVATE CanisEngine)
     add_test(NAME CanisLODTests COMMAND CanisLODTests)

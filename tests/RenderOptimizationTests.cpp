@@ -1063,6 +1063,25 @@ static void OverlayDepthIsolation(Window& window) {
           "World sprite with depthTest=false was hidden by scene geometry");
     Check(std::abs(beforeSprite-afterSprite)<.000001f,"World sprite overlay changed scene depth");
     world.GetComponent<Canvas>().depthTest=true;
+
+    // The authoring camera stores pan in zoomed pixels. Only the sprite at
+    // the actual world-space camera center should reach the sprite batch.
+    auto editorParent = scene.CreateEntity("Editor world");
+    editorParent.AddComponent<Transform>();
+    sprite("Visible after pan", editorParent, {8,8}, {480,-240}, 0, {1,0,1,1});
+    sprite("Outside after pan", editorParent, {8,8}, {1440,-720}, 0, {0,1,0,1});
+    const Vector2 pan(1440,-720);
+    const Matrix4 preview = glm::ortho(-160.f,160.f,-120.f,120.f,-100.f,100.f) *
+        glm::translate(Matrix4(1), Vector3(-pan,0)) * glm::scale(Matrix4(1), Vector3(3,3,1));
+    scene.SetEditorCamera2DOverride(preview,pan);
+    glDepthMask(GL_TRUE);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    ui.RenderWorldUI(scene.GetRegistry(), 0);
+    std::array<unsigned char,4> pannedPixel{};
+    glReadPixels(160,120,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pannedPixel.data());
+    Check(ui.glyphsCurrentIndex == 1 && pannedPixel[0] > 240 && pannedPixel[1] < 10 && pannedPixel[2] > 240,
+          "Zoomed Scene culling lost an on-screen sprite or submitted a distant sprite");
+    editorParent.GetComponent<Transform>().active = false;
+
     window.SetRenderSize(320,120);
     scene.SetEditorCamera2DOverride(glm::ortho(-160.f,160.f,-60.f,60.f,-100.f,100.f),{0,0});
     Check(glm::distance(canvasRect.GetResolvedSize(),Vector2(160,120))<.001f,

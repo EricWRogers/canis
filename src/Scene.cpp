@@ -382,6 +382,8 @@ namespace Canis
                 for (auto handle : e->GetScripts()) frameScripts.push_back(handle);
         for (int phase = 0; phase < static_cast<int>(ScriptUpdatePhase::Count); ++phase)
         {
+            if (phase == static_cast<int>(ScriptUpdatePhase::Presentation) && !m_paused)
+                RunFixedUpdates(_deltaTime, frameScripts);
             if (phase == static_cast<int>(ScriptUpdatePhase::Gameplay) && !m_paused && managedUpdate) {
                 Profiler::Scope scope("C# Scripts.Update", Profiler::Category::Scripts);
                 managedUpdate(_deltaTime);
@@ -647,6 +649,8 @@ namespace Canis
     }
     void Scene::Unload()
     {
+        m_fixedAccumulator = 0;
+        m_triggerOverlaps.clear();
         DestroyRenderTarget(m_qualityRenderTarget);
         Audio::SetScenePaused(false);
         Audio::SetListener(Vector3(0),Quaternion(1,0,0,0),1,false);

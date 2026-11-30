@@ -27,7 +27,7 @@ int main(int argc, char** argv)
         Check(FT_New_Face(library,path.c_str(),0,&face)==0,"Reference font load failed");
         TextAsset small(13),large(55);
         Check(small.Load(path)&&large.Load(path),"SDF fonts failed to load");
-        Check(small.IsSignedDistance()&&large.IsSignedDistance(),"Fonts fell back to bitmap rendering");
+        Check(small.IsSignedDistance()&&large.IsSignedDistance()&&!small.UsesFixedStrike(),"Fonts fell back to bitmap rendering");
         Check(small.GetTexture()==large.GetTexture(),"Font sizes did not share their atlas");
         for (auto* asset : {&small,&large}) {
             FT_Set_Pixel_Sizes(face,0,asset->GetFontSize());
@@ -60,6 +60,27 @@ int main(int argc, char** argv)
         const auto shared=small.GetTexture();small.Free();Check(glIsTexture(shared),"Freeing one font size deleted a shared atlas");
         large.Free();Check(!glIsTexture(shared),"Last atlas owner leaked its texture");
         FT_Done_Face(face);FT_Done_FreeType(library);
+        const auto bitmapPath = std::filesystem::path(__FILE__).parent_path() / "fixtures/Strike8.bdf";
+        TextAsset bitmap(8), enlarged(16);
+        Check(bitmap.Load(bitmapPath.string()) && enlarged.Load(bitmapPath.string()),
+              "Bitmap strike failed at native or scaled size");
+        Check(bitmap.UsesFixedStrike() && !bitmap.IsSignedDistance() && enlarged.GetTexture() == bitmap.GetTexture(),
+              "Bitmap sizes must sample the same native strike");
+        const auto& glyph = bitmap.characters['A'];
+        Check(glyph.sizeX == 3 && glyph.sizeY == 3 && glyph.advance == 3 * 64 &&
+              enlarged.characters['A'].advance == 6 * 64 && enlarged.characters['A'].imageSize == glyph.imageSize * 2.f,
+              "Native bitmap metrics or their scale changed");
+        glBindTexture(GL_TEXTURE_2D, bitmap.GetTexture());
+        GLint minFilter = 0, magFilter = 0;
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &minFilter);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &magFilter);
+        Check(minFilter == GL_NEAREST && magFilter == GL_NEAREST, "Bitmap font was blurred");
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        const int texel = 1024 * int(glyph.atlasPos.y * 1024) + int(glyph.atlasPos.x * 1024);
+        Check(pixels[texel * 4 + 3] == 0 && pixels[(texel + 1) * 4 + 3] == 255 &&
+              pixels[(texel + 2) * 4 + 3] == 0, "Packed BDF coverage was not decoded");
+        bitmap.Free();
+        enlarged.Free();
         // A failed font load must not leave a cached, apparently valid asset.
         const auto retryPath = std::filesystem::temp_directory_path() /
             ("canis-font-retry-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ttf");

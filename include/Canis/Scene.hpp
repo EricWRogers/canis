@@ -6,6 +6,7 @@
 #include <Canis/ComponentLifecycle.hpp>
 #include <list>
 #include <map>
+#include <set>
 #include <Canis/Math.hpp>
 #include <Canis/LightingProbe.hpp>
 #include <Canis/LightingScenario.hpp>
@@ -305,6 +306,10 @@ namespace Canis
         entt::registry m_registry = {};
         std::vector<System*> m_systems = {};
         std::vector<System*> m_updateSystems = {};
+        double m_fixedAccumulator = 0;
+        using TriggerPair = std::pair<entt::entity, entt::entity>;
+        std::set<TriggerPair> m_triggerOverlaps;
+        void RunFixedUpdates(float deltaTime, const std::vector<ScriptHandle<ScriptableEntity>>& frameScripts);
         std::vector<System*> m_renderSystems = {};
         std::vector<SystemTiming> m_systemTimings = {};
         uint64_t m_scriptingEpoch = 1;

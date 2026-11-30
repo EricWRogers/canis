@@ -1,5 +1,6 @@
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
 #include <Canis/RenderMetrics.hpp>
+#include <Canis/TileMap2D.hpp>
 
 #include <vector>
 #include <algorithm>
@@ -19,6 +20,33 @@
 
 namespace Canis
 {
+    void SpriteRenderer2DSystem::DrawTileMap(TileMap2D& map, float opacity)
+    {
+        if (!map.active || map.tileSize <= 0 || map.atlasColumns <= 0) return;
+        const GLTexture texture = map.GetAtlasTexture().texture;
+        if (!texture.id || texture.width <= 0 || texture.height <= 0) return;
+        const float side = float(map.tileSize);
+        const Vector2 uvSize(side / texture.width, side / texture.height);
+        const int atlasRows = texture.height / map.tileSize;
+        const int usableColumns = texture.width / map.tileSize;
+        const Color tint(1, 1, 1, opacity);
+        for (int row = 0; row < map.rows; ++row)
+        {
+            for (int column = 0; column < map.columns; ++column)
+            {
+                const int cell = map.GetCell(column, row);
+                if (cell <= 0) continue;
+                const int atlasX = (cell - 1) % map.atlasColumns;
+                const int atlasY = (cell - 1) / map.atlasColumns;
+                if (atlasX >= usableColumns || atlasY >= atlasRows) continue;
+                // The sprite shader flips V at sampling time; atlas rows start at the top.
+                const Vector4 uv(atlasX * uvSize.x, 1.f - (atlasY + 1) * uvSize.y, uvSize);
+                Draw(Vector4((column + .5f) * side, -(row + .5f) * side, side, side),
+                     uv, texture, 0, tint, 0, Vector2(0));
+            }
+        }
+    }
+
     void SpriteRenderer2DSystem::DrawText(
         Entity* _entity,
         RectLayout* _transform,
@@ -107,7 +135,11 @@ namespace Canis
             if (_text->alignment == TextAlignment::RIGHT)
                 return rectMin.x + rectSize.x - _lineWidth;
             if (_text->alignment == TextAlignment::CENTER)
-                return rectMin.x + ((rectSize.x - _lineWidth) * 0.5f);
+            {
+                const float inset = (rectSize.x - _lineWidth) * 0.5f;
+                // Keep centered bitmap strikes on the label's pixel grid.
+                return rectMin.x + (font->UsesFixedStrike() ? std::trunc(inset) : inset);
+            }
             return rectMin.x;
         };
 
@@ -596,10 +628,30 @@ namespace Canis
 
         float halfWidth = window->GetScreenWidth() / 2.0f;
         float halfHeight = window->GetScreenHeight() / 2.0f;
+        const bool fittedCamera = camera2D && !editorCameraOverride && camera2D->HasLogicalViewport();
+        Vector2 cameraHalf = fittedCamera
+            ? camera2D->logicalSize * (0.5f / Max(std::abs(camera2D->GetScale()), .0001f))
+            : Vector2(halfWidth, halfHeight);
         Vector2 camPos;
 
         if (editorCameraOverride)
-            camPos = scene->GetEditorCamera2DPosition();
+        {
+            // The Scene camera pans in screen pixels and applies zoom to world
+            // coordinates. Derive its world bounds from the same XY projection
+            // used to draw, including editor previews with no invertible Z axis.
+            const glm::mat2 clipFromWorld{Vector2(overrideProjection[0]), Vector2(overrideProjection[1])};
+            if (std::abs(glm::determinant(clipFromWorld)) > 1.e-12f)
+            {
+                const glm::mat2 worldFromClip = glm::inverse(clipFromWorld);
+                camPos = worldFromClip * -Vector2(overrideProjection[3]);
+                cameraHalf = glm::abs(worldFromClip[0]) + glm::abs(worldFromClip[1]);
+            }
+            else
+            {
+                camPos = Vector2(0);
+                cameraHalf = Vector2(FLT_MAX);
+            }
+        }
         else if (cameraFound)
             camPos = camera2D->GetPosition();
         else
@@ -664,10 +716,10 @@ namespace Canis
                     const Vector2 localSize = transform.GetLogicalSize();
                     const unsigned int firstGlyph = glyphsCurrentIndex;
                     if (sprite && (_renderMode != CanvasRenderMode::SCREEN_SPACE_CAMERA ||
-                        (resolved.pivotPosition.x > camPos.x - resolved.size.x - halfWidth &&
-                         resolved.pivotPosition.x < camPos.x + resolved.size.x + halfWidth &&
-                         resolved.pivotPosition.y > camPos.y - resolved.size.y - halfHeight &&
-                         resolved.pivotPosition.y < camPos.y + resolved.size.y + halfHeight)))
+                        (resolved.pivotPosition.x > camPos.x - resolved.size.x - cameraHalf.x &&
+                         resolved.pivotPosition.x < camPos.x + resolved.size.x + cameraHalf.x &&
+                         resolved.pivotPosition.y > camPos.y - resolved.size.y - cameraHalf.y &&
+                         resolved.pivotPosition.y < camPos.y + resolved.size.y + cameraHalf.y)))
                     {
                         Color color = sprite->color;
                         color.a *= transform.GetOpacity();
@@ -675,6 +727,8 @@ namespace Canis
                              sprite->textureHandle.texture, 0, color, 0,
                              (Vector2(.5f) - transform.pivot) * localSize + transform.originOffset);
                     }
+                    if (auto* map = _registry.try_get<TileMap2D>(_entity->GetHandle()))
+                        DrawTileMap(*map, transform.GetOpacity());
                     if (text)
                         DrawText(_entity, &transform, text, Vector2(0), localSize, -transform.pivot * localSize,
                                  Vector2(1), 0, 0);
@@ -816,7 +870,16 @@ namespace Canis
         // World-space UI uses scene depth; overlays paint afterward without touching it.
         if (renderScreenSpaceUi)
         {
+            GLint previousViewport[4];
+            if (fittedCamera)
+            {
+                glGetIntegerv(GL_VIEWPORT, previousViewport);
+                const auto box = camera2D->GetPixelViewport(previousViewport[2], previousViewport[3]);
+                glViewport(previousViewport[0] + box.x, previousViewport[1] + box.y, box.z, box.w);
+            }
             renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_CAMERA, cameraProjectionOverride, useCameraProjection);
+            if (fittedCamera)
+                glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
             if (!_worldOnly)
                 renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_OVERLAY,
                            editorCameraOverride ? &overrideProjection : &centeredCameraProjection, false);

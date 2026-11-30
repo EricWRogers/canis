@@ -130,6 +130,11 @@ namespace Canis
         return _min + _fraction * (_max - _min);
     }
 
+    Vector2 Lerp(Vector2 from, Vector2 to, float fraction)
+    {
+        return from + fraction * (to - from);
+    }
+
     float Clamp01(float _value)
     {
         if (_value < 0.0f)
