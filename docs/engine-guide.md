@@ -181,6 +181,43 @@ the frontmost hit entity using the UI render mode's depth order. Native controls
 use the same geometry and priority rules; games only map the result to their
 own card slots or actions.
 
+### Painting terrain in a 2D tilemap
+
+Select an entity with `Canis::TileMap2D` in the 2D Scene and enable **Paint in 2D Scene**.
+Drag a `.tileterrain` asset onto **Terrain rules**, turn on **Auto Paint**, and drag to lay ground.
+Shift-drag to erase. The brush updates the surrounding terrain as you edit. Click an atlas
+tile to switch back to painting individual tiles.
+
+A `.tileterrain` file describes one connected terrain in an atlas. This example uses four
+8×8 tiles in a row for a horizontal platform.
+
+```yaml
+name: Platform
+tileSize: 8
+atlasColumns: 4
+atlasRows: 1
+fallbackTile: 1
+rules:
+  - {mask: 16, tile: 1} # isolated
+  - {mask: 48, tile: 2} # neighbor on the right
+  - {mask: 56, tile: 3} # neighbors on both sides
+  - {mask: 24, tile: 4} # neighbor on the left
+```
+
+Tile IDs start at 1 in the atlas's top-left corner and increase across each row. The mask
+adds the values of connected cells in this grid. The center always contributes 16.
+A diagonal counts only when both adjacent sides also connect.
+
+```text
+ 1 (NW)      2 (N)       4 (NE)
+ 8 (W)      16 (center) 32 (E)
+64 (SW)    128 (S)     256 (SE)
+```
+
+Add rules with the same mask for alternate artwork. A missing pattern uses `fallbackTile`.
+Atlas tiles outside the rule set can serve as hand-placed details alongside the ground.
+Scripts can edit the same grid with `PaintTerrain(column, row)`, pass `true` as the third
+argument to erase, or use `SetCell(column, row, tile)` to set a specific atlas ID.
 
 ### Scripts
 

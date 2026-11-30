@@ -198,6 +198,7 @@ namespace Canis
             SHADERGRAPH,
             TERRAIN,
             CSHARP,
+            TILETERRAIN,
         };
 
         MetaFileAsset() {}

@@ -2,6 +2,7 @@
 #include <Canis/AssetManager.hpp>
 #include <Canis/ConfigHelper.hpp>
 #include <Canis/Math.hpp>
+#include <filesystem>
 
 namespace Canis
 {
@@ -85,7 +86,15 @@ namespace Canis
                 const int x = int((mouse.x - start.x) / cell);
                 const int y = int((mouse.y - start.y) / cell);
                 if (x >= 0 && x < columns && y >= 0 && y < rows)
+                {
                     map.brush = 1 + y * map.atlasColumns + x;
+                    map.terrainBrush = false;
+                }
+            }
+            if (map.terrainBrush)
+            {
+                ImGui::SetItemTooltip("Click a tile to switch to manual painting.");
+                return;
             }
             const int tile = map.brush - 1;
             if (tile >= 0 && tile / map.atlasColumns < rows)
@@ -94,6 +103,46 @@ namespace Canis
                 const float y = start.y + cell * (tile / map.atlasColumns);
                 ImGui::GetWindowDrawList()->AddRect(ImVec2(x, y), ImVec2(x + cell, y + cell),
                                                      IM_COL32(255, 218, 70, 255), 0, 0, 2);
+            }
+        }
+
+        void DrawTerrainRulesField(Editor& editor, TileMap2D& map)
+        {
+            auto& handle = map.terrainRules;
+            EditorUI::PropertyLabel("Terrain rules");
+            const bool assigned = !handle.Empty();
+            if (handle.uuid != UUID(0))
+            {
+                const auto path = AssetManager::GetPath(handle.uuid);
+                if (path != "Path was not found in AssetLibrary") handle.path = path;
+            }
+            const auto label = assigned ? std::filesystem::path(handle.path).filename().string() : "Drop .tileterrain";
+            const float trailingWidth = assigned ? EditorUI::TrailingButtonWidth("X") : 0.f;
+            ImGui::Button((label + "###TerrainRules").c_str(), ImVec2(EditorUI::ControlWidth(trailingWidth), 0));
+            editor.NavigateAssetReference(handle.path);
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("ASSET_DRAG"))
+                {
+                    const auto& asset = *static_cast<const AssetDragData*>(payload->Data);
+                    if (auto* meta = AssetManager::GetMetaFile(asset.path);
+                        meta && meta->type == MetaFileAsset::FileType::TILETERRAIN)
+                    {
+                        handle = {asset.uuid, meta->path};
+                        editor.NotifySceneChanged();
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            if (assigned)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("X##clearTerrainRules"))
+                {
+                    handle = {};
+                    map.terrainBrush = false;
+                    editor.NotifySceneChanged();
+                }
             }
         }
     }
@@ -113,6 +162,8 @@ namespace Canis
             auto props = node[TileMap2D::ScriptName];
             props["active"] = map->active;
             props["atlas"] = map->atlas;
+            if (!map->terrainRules.Empty())
+                props["terrainRules"] = YAMLEncodeAssetReference(map->terrainRules.uuid, map->terrainRules.path);
             props["columns"] = map->columns;
             props["rows"] = map->rows;
             props["tileSize"] = map->tileSize;
@@ -134,6 +185,8 @@ namespace Canis
             auto& map = owner.GetOrAddComponent<TileMap2D>();
             map.active = props["active"].as<bool>(true);
             map.atlas = props["atlas"].as<TextureAssetHandle>(TextureAssetHandle{});
+            const auto terrain = YAMLDecodeSceneAssetHandle(props["terrainRules"]);
+            map.terrainRules = {terrain.uuid, terrain.path};
             map.Resize(props["columns"].as<int>(16), props["rows"].as<int>(12));
             map.tileSize = Clamp(props["tileSize"].as<int>(8), 1, 4096);
             map.atlasColumns = Clamp(props["atlasColumns"].as<int>(1), 1, 4096);
@@ -190,7 +243,22 @@ namespace Canis
             if (oldLayer != map.collisionLayer) editor.NotifySceneChanged();
             DrawAtlasPalette(map);
             ImGui::Checkbox("Paint in 2D Scene", &map.paintInScene);
-            if (map.paintInScene) ImGui::TextWrapped("Drag to paint. Hold Shift to erase. Esc exits.");
+            if (map.paintInScene)
+            {
+                const bool hasRules = map.GetTerrainRules() != nullptr;
+                ImGui::BeginDisabled(!hasRules && !map.terrainBrush);
+                ImGui::Checkbox("Auto Paint", &map.terrainBrush);
+                ImGui::EndDisabled();
+                if (!hasRules && !map.terrainRules.Empty())
+                    ImGui::TextWrapped("%s", map.GetTerrainRulesError().c_str());
+                else if (!hasRules)
+                    ImGui::TextWrapped("Assign terrain rules to enable Auto Paint.");
+                if (map.terrainBrush && hasRules)
+                    ImGui::TextWrapped("Drag to connect terrain. Shift-drag to erase. Esc exits.");
+                else if (!map.terrainBrush)
+                    ImGui::TextWrapped("Drag to paint. Hold Shift to erase. Esc exits.");
+                DrawTerrainRulesField(editor, map);
+            }
             ImGui::PopID();
         };
         app.RegisterComponent(conf);

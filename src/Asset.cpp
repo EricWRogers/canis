@@ -1472,6 +1472,8 @@ namespace Canis
                 return "CSHARP";
             case MetaFileAsset::FileType::TERRAIN:
                 return "TERRAIN";
+            case MetaFileAsset::FileType::TILETERRAIN:
+                return "TILETERRAIN";
             default:
                 return "FILE_UNKNOWN";
         }
@@ -1509,6 +1511,8 @@ namespace Canis
             return MetaFileAsset::FileType::CSHARP;
         else if (_type == "TERRAIN")
             return MetaFileAsset::FileType::TERRAIN;
+        else if (_type == "TILETERRAIN")
+            return MetaFileAsset::FileType::TILETERRAIN;
         else
             return MetaFileAsset::FileType::FILE_UNKNOWN;
     }
@@ -1553,6 +1557,8 @@ namespace Canis
                 type = FileType::CSHARP;
             else if (extension == "terrain")
                 type = FileType::TERRAIN;
+            else if (extension == "tileterrain")
+                type = FileType::TILETERRAIN;
             else
                 type = FileType::FILE_UNKNOWN;
 

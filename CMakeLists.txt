@@ -21,6 +21,7 @@ list(APPEND CANIS_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/PostProcessPipeline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Terrain.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/TileMap2D.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/TileTerrainRules.cpp"
 )
 
 if(CANIS_ENABLE_EDITOR)
@@ -369,6 +370,10 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
     add_executable(CanisPhysics2DTests tests/Physics2DTests.cpp)
     target_link_libraries(CanisPhysics2DTests PRIVATE CanisEngine)
     add_test(NAME CanisPhysics2DTests COMMAND CanisPhysics2DTests)
+
+    add_executable(CanisTileTerrainTests tests/TileTerrainTests.cpp)
+    target_link_libraries(CanisTileTerrainTests PRIVATE CanisEngine)
+    add_test(NAME CanisTileTerrainTests COMMAND CanisTileTerrainTests)
     add_executable(CanisLODTests tests/LODTests.cpp)
     target_link_libraries(CanisLODTests PRIVATE CanisEngine)
     add_test(NAME CanisLODTests COMMAND CanisLODTests)

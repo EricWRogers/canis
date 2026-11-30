@@ -7490,7 +7490,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         CommitSceneHistoryPendingChange();
     }
 
-    void Editor::RestoreSceneHistoryState(const SceneHistoryState &_state)
+    void Editor::RestoreSceneHistoryState(const SceneHistoryState &_state, bool keepTileBrush)
     {
         FinishMeshOperation(false);
         if (m_scene == nullptr || _state.sceneYaml.empty())
@@ -7508,10 +7508,30 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         const std::string scenePath = m_scene->m_path;
+        // Undo rebuilds entities. Carry the active tool across that rebuild so the next stroke can start immediately.
+        Entity* brushOwner = keepTileBrush ? m_scene->GetEntityWithUUID(_state.selectedEntityUUID) : nullptr;
+        const auto* oldMap = brushOwner ? brushOwner->TryGetComponent<TileMap2D>() : nullptr;
+        const bool painting = oldMap && oldMap->paintInScene;
+        const bool autoPaint = painting && oldMap->terrainBrush;
+        const int brushTile = painting ? oldMap->brush : 1;
+        const TextureAssetHandle brushAtlas = painting ? oldMap->atlas : TextureAssetHandle{};
+        const int brushTileSize = painting ? oldMap->tileSize : 0;
+        m_tileBrushTarget = UUID(0);
         m_sceneHistoryRestoring = true;
         m_scene->Unload();
         m_scene->m_path = scenePath;
         m_scene->LoadSceneNode(sceneRoot);
+        if (painting)
+        {
+            Entity* restored = m_scene->GetEntityWithUUID(_state.selectedEntityUUID);
+            if (auto* map = restored ? restored->TryGetComponent<TileMap2D>() : nullptr)
+            {
+                map->paintInScene = true;
+                map->terrainBrush = autoPaint && !map->terrainRules.Empty();
+                if (map->atlas.uuid == brushAtlas.uuid && map->atlas.path == brushAtlas.path && map->tileSize == brushTileSize)
+                    map->brush = brushTile;
+            }
+        }
         RestoreTerrainAssetHistory(_state.terrainAssets);
         m_sceneHistoryRestoring = false;
 
@@ -7592,7 +7612,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         SceneHistoryState targetState = m_sceneUndoStack.back();
         m_sceneUndoStack.pop_back();
         m_sceneRedoStack.push_back(m_sceneHistoryCurrentState);
-        RestoreSceneHistoryState(targetState);
+        RestoreSceneHistoryState(targetState, true);
     }
 
     void Editor::RedoSceneEdit()
@@ -7607,7 +7627,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         SceneHistoryState targetState = m_sceneRedoStack.back();
         m_sceneRedoStack.pop_back();
         PushSceneUndoState(m_sceneHistoryCurrentState);
-        RestoreSceneHistoryState(targetState);
+        RestoreSceneHistoryState(targetState, true);
     }
 
     bool Editor::HandleSceneHistoryShortcuts(float &_hotKeyCoolDown, float _hotKeyReset)
@@ -8315,17 +8335,20 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             const int fromX = m_tileBrushColumn >= 0 ? m_tileBrushColumn : column;
             const int fromY = m_tileBrushColumn >= 0 ? m_tileBrushRow : row;
-            const int steps = Max(1, Max(std::abs(column - fromX), std::abs(row - fromY)));
+            const int steps = Max(std::abs(column - fromX), std::abs(row - fromY));
+            const int first = m_tileBrushColumn < 0 || erase != m_tileBrushErase ? 0 : 1;
             const Vector2 from(fromX, fromY), to(column, row);
             bool changed = false;
-            for (int i = 0; i <= steps; ++i)
+            for (int i = first; i <= steps; ++i)
             {
-                const Vector2 cell = Lerp(from, to, float(i) / steps);
-                changed |= map->SetCell(int(std::round(cell.x)), int(std::round(cell.y)), erase ? 0 : map->brush);
+                const Vector2 cell = Lerp(from, to, float(i) / Max(1, steps));
+                const int x = int(std::round(cell.x)), y = int(std::round(cell.y));
+                changed |= map->terrainBrush ? map->PaintTerrain(x, y, erase) : map->SetCell(x, y, erase ? 0 : map->brush);
             }
             if (changed) NotifySceneChanged();
             m_tileBrushColumn = column;
             m_tileBrushRow = row;
+            m_tileBrushErase = erase;
         }
         return true;
     }
