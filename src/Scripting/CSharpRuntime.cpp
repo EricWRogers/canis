@@ -5,6 +5,7 @@
 #include <Canis/Scripting/CSharpRuntime.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/Scripting/NativeBindings.hpp>
+#include <Canis/Scripting/SceneBindings.hpp>
 #include <SDL3/SDL.h>
 #include <hostfxr.h>
 #include <coreclr_delegates.h>
@@ -242,6 +243,14 @@ struct CSharpRuntime::Impl
     std::string status = "C#: waiting for asset scan", output;
     int Call(int op, const void* data = nullptr, int length = 0, double dt = 0)
     { Command command{op, length, data, dt}; return dispatch ? dispatch(&command, sizeof(command)) : -1; }
+    void InitializeHost()
+    {
+        dispatch = LoadHost();
+        Call(0, reinterpret_cast<const void*>(&Log));
+        Call(9, reinterpret_cast<const void*>(&DispatchNative));
+        // Older packaged hosts can use the generic dispatcher.
+        Call(13, &GetSceneOperations(), sizeof(SceneOperations));
+    }
     ~Impl() {
         languageStopping=true;
         if(languageJob.valid())languageJob.wait();
@@ -360,7 +369,7 @@ void CSharpRuntime::Tick(bool playSession, bool paused, float dt, bool executeCa
         if(!s.initialized && std::filesystem::exists("managed/player.json")) {
             s.player=true;s.initialized=true;
             if(Read("managed/Canis.Native.generated.cs")!=NativeBindingRegistry::Get().GenerateCSharp())throw std::runtime_error("Packaged C# bindings do not match this native game build.");
-            s.dispatch=LoadHost();s.Call(0,reinterpret_cast<const void*>(&Log));s.Call(9,reinterpret_cast<const void*>(&DispatchNative));
+            s.InitializeHost();
             const auto path=std::filesystem::absolute("managed/Game.Runtime.dll").string();
             if(s.Call(1,path.data(),static_cast<int>(path.size()))!=0 || s.Call(2)!=0)throw std::runtime_error("Packaged gameplay assembly failed validation.");
             s.activeAssembly=path;s.loaded=true;s.dirty=false;s.status="C#: packaged player ready";Debug::Log("%s",s.status.c_str());
@@ -405,7 +414,7 @@ void CSharpRuntime::Tick(bool playSession, bool paused, float dt, bool executeCa
                     { s.failed=true;s.status="C#: compile failed; previous assembly retained";Debug::Warning("%s",s.output.c_str()); }
                     else
                     {
-                        if (!s.dispatch) { s.dispatch = LoadHost(); s.Call(0, reinterpret_cast<const void*>(&Log)); s.Call(9, reinterpret_cast<const void*>(&DispatchNative)); }
+                        if (!s.dispatch) s.InitializeHost();
                         const auto path = result.assembly.string();
                         if (s.Call(1, path.data(), static_cast<int>(path.size())) != 0) throw std::runtime_error("C# assembly validation failed; previous assembly retained.");
                         s.stagedAssembly=result.assembly;

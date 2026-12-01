@@ -10,6 +10,9 @@ public static class Physics
     /// <summary>Nearest collision; optionally exclude an entity and its transform descendants.</summary>
     public static RaycastHit Raycast(Vector3 origin, Vector3 direction, float distance, Entity? ignoreHierarchy = null)
     {
+        if (NativeScene.Available)
+            return NativeScene.Raycast(origin, direction, distance, ignoreHierarchy?.Handle ?? 0);
+
         using var result = JsonDocument.Parse(NativeBridge.Call<string>("Physics.Raycast", origin, direction, distance, ignoreHierarchy?.Handle ?? 0));
         var hit = result.RootElement;
         if (hit.ValueKind == JsonValueKind.Null)

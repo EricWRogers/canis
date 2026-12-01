@@ -17,10 +17,15 @@ public static unsafe class NativeBridge
 
     public static void Call(string name, params object[] arguments) => Invoke(name, arguments);
     public static T Call<T>(string name, params object[] arguments) => (T)Invoke(name, arguments)!;
-    private static object? Invoke(string name, object[] arguments)
+    internal static void RequireMainThread()
     {
         if (MetadataMode) throw new InvalidOperationException("Constructors and field initializers cannot call engine APIs; use Awake/OnCreate.");
         if (Environment.CurrentManagedThreadId != MainThread) throw new InvalidOperationException("Canis engine access is main-thread only.");
+    }
+
+    private static object? Invoke(string name, object[] arguments)
+    {
+        RequireMainThread();
         if (arguments.Length > 32) throw new ArgumentException("Too many native arguments.");
         if (BrowserDispatch is not null) return BrowserDispatch(name, arguments);
         if (Dispatch == null) throw new InvalidOperationException("Native bindings are unavailable.");

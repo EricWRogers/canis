@@ -137,16 +137,87 @@ internal sealed class RegisteredNativeComponent(string name) : NativeComponent
 }
 public sealed class Transform : NativeComponent
 {
+    public override bool IsValid => NativeScene.Available
+        ? !Detached && Owner is not null && NativeScene.TransformIsValid(Owner.Handle, Attachment)
+        : base.IsValid;
+
     public Entity? Parent { get {Validate();return Entity.FromHandle(NativeBridge.Call<ulong>("Transform.Parent",Owner!.Handle));} }
     public void SetParent(Entity? parent, bool worldPositionStays=true) {
         Validate();NativeBridge.Call("Transform.SetParent",Owner!.Handle,parent?.Handle??0,worldPositionStays);
     }
-    public Vector3 Position {get {Validate();return NativeBridge.Call<Vector3>("Transform.Position",Owner!.Handle);}set {Validate();NativeBridge.Call("Transform.SetPosition",Owner!.Handle,value);}}
-    public Quaternion Rotation {get {Validate();return NativeBridge.Call<Quaternion>("Transform.Rotation",Owner!.Handle);}set {Validate();NativeBridge.Call("Transform.SetRotation",Owner!.Handle,value);}}
-    public Vector3 LocalPosition { get { Validate(); return NativeBridge.Call<Vector3>("Transform.LocalPosition", Owner!.Handle); } set { Validate(); NativeBridge.Call("Transform.SetLocalPosition", Owner!.Handle, value); } }
-    public Quaternion LocalRotation { get { Validate(); return NativeBridge.Call<Quaternion>("Transform.LocalRotation", Owner!.Handle); } set { Validate(); NativeBridge.Call("Transform.SetLocalRotation", Owner!.Handle, value); } }
-    public Vector3 LocalScale {get {Validate();return NativeBridge.Call<Vector3>("Transform.Scale",Owner!.Handle);}set {Validate();NativeBridge.Call("Transform.SetScale",Owner!.Handle,value);}}
+    public Vector3 Position
+    {
+        get => ReadVector(NativeScene.TransformField.Position, "Transform.Position");
+        set => WriteVector(NativeScene.TransformField.Position, "Transform.SetPosition", value);
+    }
+    public Quaternion Rotation
+    {
+        get => ReadRotation(NativeScene.TransformField.Rotation, "Transform.Rotation");
+        set => WriteRotation(NativeScene.TransformField.Rotation, "Transform.SetRotation", value);
+    }
+    public Vector3 LocalPosition
+    {
+        get => ReadVector(NativeScene.TransformField.LocalPosition, "Transform.LocalPosition");
+        set => WriteVector(NativeScene.TransformField.LocalPosition, "Transform.SetLocalPosition", value);
+    }
+    public Quaternion LocalRotation
+    {
+        get => ReadRotation(NativeScene.TransformField.LocalRotation, "Transform.LocalRotation");
+        set => WriteRotation(NativeScene.TransformField.LocalRotation, "Transform.SetLocalRotation", value);
+    }
+    public Vector3 LocalScale
+    {
+        get => ReadVector(NativeScene.TransformField.LocalScale, "Transform.Scale");
+        set => WriteVector(NativeScene.TransformField.LocalScale, "Transform.SetScale", value);
+    }
     public void Translate(Vector3 delta)=>Position+=delta;
+
+    private ulong AttachedHandle => !Detached && Owner is not null ? Owner.Handle
+        : throw new MissingObjectException("Transform is detached or its entity no longer exists.");
+
+    private Vector3 ReadVector(NativeScene.TransformField field, string binding)
+    {
+        if (NativeScene.Available)
+        {
+            var value = NativeScene.ReadTransform(AttachedHandle, Attachment, field);
+            return new(value.X, value.Y, value.Z);
+        }
+        Validate();
+        return NativeBridge.Call<Vector3>(binding, Owner!.Handle);
+    }
+
+    private Quaternion ReadRotation(NativeScene.TransformField field, string binding)
+    {
+        if (NativeScene.Available)
+        {
+            var value = NativeScene.ReadTransform(AttachedHandle, Attachment, field);
+            return new(value.X, value.Y, value.Z, value.W);
+        }
+        Validate();
+        return NativeBridge.Call<Quaternion>(binding, Owner!.Handle);
+    }
+
+    private void WriteVector(NativeScene.TransformField field, string binding, Vector3 value)
+    {
+        if (NativeScene.Available)
+        {
+            NativeScene.WriteTransform(AttachedHandle, Attachment, field, new(value.X, value.Y, value.Z));
+            return;
+        }
+        Validate();
+        NativeBridge.Call(binding, Owner!.Handle, value);
+    }
+
+    private void WriteRotation(NativeScene.TransformField field, string binding, Quaternion value)
+    {
+        if (NativeScene.Available)
+        {
+            NativeScene.WriteTransform(AttachedHandle, Attachment, field, new(value.X, value.Y, value.Z, value.W));
+            return;
+        }
+        Validate();
+        NativeBridge.Call(binding, Owner!.Handle, value);
+    }
 }
 public sealed class Model : NativeComponent
 {

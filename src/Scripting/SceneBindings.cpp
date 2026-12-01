@@ -24,6 +24,7 @@
 #include <unordered_set>
 #include <SDL3/SDL.h>
 #include <cmath>
+#include <cstring>
 #include <unordered_map>
 
 namespace Canis::Scripting
@@ -39,6 +40,7 @@ namespace
         std::unordered_map<uint32_t, uint64_t> identities;
         uint64_t nextComponent = 1;
         std::map<std::pair<uint32_t,std::string>,uint64_t> componentTokens;
+        std::unordered_map<uint32_t, uint64_t> transformTokens;
         ComponentConf& Configuration(const std::string& type) {
             const auto name = type.find("::") == std::string::npos ? "Canis::" + type : type;
             for (auto& conf : app.GetComponentRegistry())
@@ -46,7 +48,9 @@ namespace
             throw std::invalid_argument("Unknown native component: " + name);
         }
         template<class T> void Removed(entt::registry&, entt::entity entity) {
-            componentTokens.erase({static_cast<uint32_t>(entity), T::ScriptName});
+            const auto identity = static_cast<uint32_t>(entity);
+            if constexpr (std::is_same_v<T, Transform>) transformTokens.erase(identity);
+            else componentTokens.erase({identity, T::ScriptName});
         }
         explicit Context(App& app) : app(app) {
             auto& r = app.scene.GetRegistry();
@@ -136,6 +140,13 @@ namespace
         }
         uint64_t Token(uint64_t id, const std::string& type) {
             auto e = Resolve(id);
+            if (type == "Transform" || type == Transform::ScriptName)
+            {
+                if (!e.HasComponent<Transform>()) return 0;
+                const auto [it, inserted] = transformTokens.try_emplace(static_cast<uint32_t>(e.GetHandle()), nextComponent);
+                if (inserted) ++nextComponent;
+                return it->second;
+            }
             auto& conf = Configuration(type);
             auto key = std::make_pair(static_cast<uint32_t>(e.GetHandle()), conf.name);
             if (!conf.Has || !conf.Has(e)) { componentTokens.erase(key); return 0; }
@@ -146,7 +157,13 @@ namespace
         void Refresh()
         {
             if (epoch != app.scene.ScriptingEpoch())
-            { handles.clear(); identities.clear(); componentTokens.clear(); epoch = app.scene.ScriptingEpoch(); }
+            {
+                handles.clear();
+                identities.clear();
+                componentTokens.clear();
+                transformTokens.clear();
+                epoch = app.scene.ScriptingEpoch();
+            }
         }
         uint64_t Handle(Entity* entity)
         {
@@ -155,12 +172,24 @@ namespace
             if (auto it = identities.find(identity); it != identities.end()) return it->second;
             const auto id = nextEntityHandle++; handles.emplace(id, *entity); identities[identity] = id; return id;
         }
-        Entity Resolve(uint64_t handle)
+        Entity* FindLive(uint64_t handle)
         {
             Refresh();
             const auto it = handles.find(handle);
-            if (it == handles.end() || !it->second.IsValid()) throw std::runtime_error("Entity has been destroyed or belongs to an unloaded scene");
-            return it->second;
+            return it != handles.end() && it->second.IsValid() ? &it->second : nullptr;
+        }
+        Entity Resolve(uint64_t handle)
+        {
+            if (auto* entity = FindLive(handle)) return *entity;
+            throw std::runtime_error("Entity has been destroyed or belongs to an unloaded scene");
+        }
+        Transform* AttachedTransform(uint64_t handle, uint64_t attachment)
+        {
+            auto* entity = FindLive(handle);
+            if (!entity) return nullptr;
+            const auto token = transformTokens.find(static_cast<uint32_t>(entity->GetHandle()));
+            if (token == transformTokens.end() || token->second != attachment) return nullptr;
+            return app.scene.GetRegistry().try_get<Transform>(entity->GetHandle());
         }
         template<class T> T& Component(uint64_t handle)
         {
@@ -170,6 +199,7 @@ namespace
             return *component;
         }
     };
+    std::weak_ptr<Context> sceneContext;
     ManagedJson NativeFieldsJson(const YAML::Node& node) {
         if (!node || node.IsNull()) return nullptr;
         if (node.IsSequence()) { auto out=ManagedJson::array(); for(auto x:node) out.push_back(NativeFieldsJson(x)); return out; }
@@ -179,16 +209,143 @@ namespace
     }
     void Finite(Vector3 value)
     { if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) throw std::invalid_argument("Non-finite vector"); }
+    void SetWorldPosition(Transform& transform, Vector3 position)
+    {
+        Finite(position);
+        Matrix4 parent(1);
+        if (auto* p = transform.parent.TryGetComponent<Transform>()) parent = p->GetModelMatrix();
+        if (transform.useLocalMatrixPrefix) parent *= transform.localMatrixPrefix;
+        if (std::abs(glm::determinant(parent)) < 1e-8f) throw std::runtime_error("Singular parent transform");
+        transform.position = Vector3(glm::inverse(parent) * Vector4(position, 1));
+    }
+    void SetRotation(Transform& transform, Quaternion rotation, bool world)
+    {
+        const float length = glm::length(rotation);
+        if (!std::isfinite(length) || length < 1e-6f) throw std::invalid_argument("Invalid quaternion");
+        if (world)
+        {
+            if (auto* p = transform.parent.TryGetComponent<Transform>()) rotation = glm::inverse(p->GetGlobalRotation()) * rotation;
+            if (transform.useLocalMatrixPrefix) throw std::runtime_error("Bone-space rotation writes are not supported by this binding");
+        }
+        transform.rotation = glm::normalize(rotation);
+    }
+    bool QueryRaycast(Context& context, Vector3 origin, Vector3 direction, float distance, uint64_t ignoreRoot,
+                      SceneRaycastResult& result)
+    {
+        Finite(origin);
+        Finite(direction);
+        if (!std::isfinite(distance) || distance <= 0 || glm::length(direction) < .000001f)
+            throw std::invalid_argument("Raycast requires positive distance and a nonzero direction");
+        Entity ignoredRoot = ignoreRoot ? context.Resolve(ignoreRoot) : Entity{};
+        for (const auto& hit : context.app.scene.RaycastAll(origin, glm::normalize(direction), distance))
+        {
+            bool ignored = false;
+            std::unordered_set<uint32_t> visited;
+            for (Entity node = hit.entity; node && visited.insert(static_cast<uint32_t>(node.GetHandle())).second;)
+            {
+                if (node == ignoredRoot)
+                {
+                    ignored = true;
+                    break;
+                }
+                auto* transform = node.TryGetComponent<Transform>();
+                node = transform ? transform->parent : Entity{};
+            }
+            if (ignored) continue;
+            result = {context.Handle(hit.entity), {hit.point.x, hit.point.y, hit.point.z},
+                      {hit.normal.x, hit.normal.y, hit.normal.z}, hit.distance};
+            return true;
+        }
+        return false;
+    }
+    SceneCallResult ReportSceneError(const char* message, char* error, int32_t capacity) noexcept
+    {
+        if (error && capacity > 0)
+        {
+            const auto size = Min(size_t(capacity - 1), std::strlen(message));
+            std::memcpy(error, message, size);
+            error[size] = '\0';
+        }
+        return SceneCallResult::Error;
+    }
+    SceneCallResult AccessTransform(uint64_t handle, uint64_t attachment, TransformField field, int32_t write,
+                                    SceneTransformValue* value, char* error, int32_t capacity) noexcept
+    {
+        try
+        {
+            const auto context = sceneContext.lock();
+            auto* transform = context ? context->AttachedTransform(handle, attachment) : nullptr;
+            if (!transform) return SceneCallResult::Missing;
+            if (field == TransformField::Validate) return SceneCallResult::Success;
+            if (!value) return ReportSceneError("Missing transform value", error, capacity);
+            if (write)
+            {
+                const Vector3 vector(value->x, value->y, value->z);
+                switch (field)
+                {
+                    case TransformField::Position: SetWorldPosition(*transform, vector); break;
+                    case TransformField::Rotation:
+                    case TransformField::LocalRotation:
+                        SetRotation(*transform, Quaternion(value->w, value->x, value->y, value->z), field == TransformField::Rotation);
+                        break;
+                    case TransformField::LocalPosition: Finite(vector); transform->position = vector; break;
+                    case TransformField::LocalScale: Finite(vector); transform->scale = vector; break;
+                    default: return ReportSceneError("Unknown transform field", error, capacity);
+                }
+            }
+            else
+            {
+                // Copy scalar components explicitly. GLM storage is private to the engine.
+                auto read = [&](const auto& vector, float w = 0.f) { *value = {vector.x, vector.y, vector.z, w}; };
+                switch (field)
+                {
+                    case TransformField::Position: read(transform->GetGlobalPosition()); break;
+                    case TransformField::Rotation: { const auto rotation = transform->GetGlobalRotation(); read(rotation, rotation.w); break; }
+                    case TransformField::LocalPosition: read(transform->position); break;
+                    case TransformField::LocalRotation: read(transform->rotation, transform->rotation.w); break;
+                    case TransformField::LocalScale: read(transform->scale); break;
+                    default: return ReportSceneError("Unknown transform field", error, capacity);
+                }
+            }
+            return SceneCallResult::Success;
+        }
+        catch (const std::exception& e) { return ReportSceneError(e.what(), error, capacity); }
+        catch (...) { return ReportSceneError("Unexpected transform error", error, capacity); }
+    }
+    SceneCallResult CastRay(const SceneRaycastRequest* request, SceneRaycastResult* result,
+                            char* error, int32_t capacity) noexcept
+    {
+        try
+        {
+            const auto context = sceneContext.lock();
+            if (!context || !request || !result) return ReportSceneError("Raycast unavailable", error, capacity);
+            const auto& origin = request->origin;
+            const auto& direction = request->direction;
+            const bool hit = QueryRaycast(*context, {origin.x, origin.y, origin.z}, {direction.x, direction.y, direction.z},
+                                          request->distance, request->ignoreHierarchy, *result);
+            return hit ? SceneCallResult::Success : SceneCallResult::Missing;
+        }
+        catch (const std::exception& e) { return ReportSceneError(e.what(), error, capacity); }
+        catch (...) { return ReportSceneError("Unexpected raycast error", error, capacity); }
+    }
     VR::System& Runtime(App& app)
     { if (!app.GetVR()) throw std::runtime_error("VR runtime is not active"); return *app.GetVR(); }
     VR::Hand Hand(App& app, int index)
     { if (index < 0 || index > 1) throw std::invalid_argument("Hand must be 0 (left) or 1 (right)"); return Runtime(app).GetState().hands[index]; }
+}
+const SceneOperations& GetSceneOperations()
+{
+    static_assert(sizeof(SceneTransformValue) == 16);
+    static_assert(sizeof(SceneRaycastRequest) == 40 && sizeof(SceneRaycastResult) == 40);
+    static const SceneOperations operations{&AccessTransform, &CastRay};
+    return operations;
 }
 void RegisterSceneBindings(App& app)
 {
     auto& bindings = NativeBindingRegistry::Get();
     bindings.RemoveOwner("Canis.Scene");
     auto context = std::make_shared<Context>(app);
+    sceneContext = context;
     RegisterManagedBindings(app, [context](Entity* e){return context->Handle(e);}, [context](uint64_t id){return context->Resolve(id);});
     RegisterTweenBindings(app, [context](uint64_t id){return context->Resolve(id);});
     RegisterInputBindings(app);
@@ -381,31 +538,11 @@ void RegisterSceneBindings(App& app)
         animation.poseInitialized = false;
         animation.lastEvaluatedAnimationIndex = -1;
     });
-    bindings.Method(owner, "Physics", "Raycast", [context, &app](Vector3 origin, Vector3 direction, float distance, uint64_t ignoreRoot) -> std::string {
-        Finite(origin);
-        Finite(direction);
-        if (!std::isfinite(distance) || distance <= 0 || glm::length(direction) < .000001f)
-            throw std::invalid_argument("Raycast requires positive distance and a nonzero direction");
-        Entity ignoredRoot = ignoreRoot ? context->Resolve(ignoreRoot) : Entity{};
-        for (const auto& hit : app.scene.RaycastAll(origin, glm::normalize(direction), distance))
-        {
-            bool ignored = false;
-            std::unordered_set<uint32_t> visited;
-            for (Entity node = hit.entity; node && visited.insert(static_cast<uint32_t>(node.GetHandle())).second;)
-            {
-                if (node == ignoredRoot)
-                {
-                    ignored = true;
-                    break;
-                }
-                auto* transform = node.TryGetComponent<Transform>();
-                node = transform ? transform->parent : Entity{};
-            }
-            if (!ignored)
-                return ManagedJson({{"entity", context->Handle(hit.entity)}, {"point", {hit.point.x, hit.point.y, hit.point.z}},
-                    {"normal", {hit.normal.x, hit.normal.y, hit.normal.z}}, {"distance", hit.distance}}).dump();
-        }
-        return "null";
+    bindings.Method(owner, "Physics", "Raycast", [context](Vector3 origin, Vector3 direction, float distance, uint64_t ignoreRoot) -> std::string {
+        SceneRaycastResult hit;
+        if (!QueryRaycast(*context, origin, direction, distance, ignoreRoot, hit)) return "null";
+        return ManagedJson({{"entity", hit.entity}, {"point", {hit.point.x, hit.point.y, hit.point.z}},
+            {"normal", {hit.normal.x, hit.normal.y, hit.normal.z}}, {"distance", hit.distance}}).dump();
     });
     bindings.Method(owner, "Canvas", "Pointer", [context, &app](uint64_t id, uint64_t cameraId, float maxDistance, float tolerance) -> Vector3 {
         if (!std::isfinite(maxDistance) || maxDistance <= 0 || !std::isfinite(tolerance) || tolerance < 0)
@@ -564,26 +701,17 @@ void RegisterSceneBindings(App& app)
     });
     bindings.Method(owner, "Transform", "SetPosition", [context](uint64_t id, Vector3 position)
     {
-        Finite(position); auto& t = context->Component<Transform>(id);
-        Matrix4 parent(1);
-        if (auto* p = t.parent.TryGetComponent<Transform>()) parent = p->GetModelMatrix();
-        if (t.useLocalMatrixPrefix) parent *= t.localMatrixPrefix;
-        if (std::abs(glm::determinant(parent)) < 1e-8f) throw std::runtime_error("Singular parent transform");
-        t.position = Vector3(glm::inverse(parent) * Vector4(position, 1));
+        SetWorldPosition(context->Component<Transform>(id), position);
     });
     bindings.Method(owner, "Transform", "Rotation", [context](uint64_t id) -> Quaternion { return context->Component<Transform>(id).GetGlobalRotation(); });
     bindings.Method(owner, "Transform", "SetRotation", [context](uint64_t id, Quaternion rotation)
     {
-        if (!std::isfinite(glm::length(rotation)) || glm::length(rotation) < 1e-6f) throw std::invalid_argument("Invalid quaternion");
-        auto& t = context->Component<Transform>(id);
-        if (auto* p = t.parent.TryGetComponent<Transform>()) rotation = glm::inverse(p->GetGlobalRotation()) * rotation;
-        if (t.useLocalMatrixPrefix) throw std::runtime_error("Bone-space rotation writes are not supported by this binding");
-        t.rotation = glm::normalize(rotation);
+        SetRotation(context->Component<Transform>(id), rotation, true);
     });
     bindings.Method(owner,"Transform","LocalPosition",[context](uint64_t id)->Vector3{return context->Component<Transform>(id).position;});
     bindings.Method(owner,"Transform","SetLocalPosition",[context](uint64_t id,Vector3 v){Finite(v);context->Component<Transform>(id).position=v;});
     bindings.Method(owner,"Transform","LocalRotation",[context](uint64_t id)->Quaternion{return context->Component<Transform>(id).rotation;});
-    bindings.Method(owner,"Transform","SetLocalRotation",[context](uint64_t id,Quaternion v){if(!std::isfinite(glm::length(v))||glm::length(v)<1e-6f)throw std::invalid_argument("Invalid quaternion");context->Component<Transform>(id).rotation=glm::normalize(v);});
+    bindings.Method(owner,"Transform","SetLocalRotation",[context](uint64_t id,Quaternion v){SetRotation(context->Component<Transform>(id),v,false);});
     bindings.Method(owner, "Transform", "Scale", [context](uint64_t id) -> Vector3 { return context->Component<Transform>(id).scale; });
     bindings.Method(owner, "Transform", "SetScale", [context](uint64_t id, Vector3 scale)
     { Finite(scale); context->Component<Transform>(id).scale = scale; });
@@ -674,5 +802,9 @@ void RegisterSceneBindings(App& app)
     });
     bindings.Method(owner, "Diagnostics", "Fail", [&app](std::string message) { app.FailRuntimeTest(message); });
 }
-void UnregisterSceneBindings() { NativeBindingRegistry::Get().RemoveOwner("Canis.Scene"); }
+void UnregisterSceneBindings()
+{
+    sceneContext.reset();
+    NativeBindingRegistry::Get().RemoveOwner("Canis.Scene");
+}
 }

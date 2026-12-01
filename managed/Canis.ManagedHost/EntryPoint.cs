@@ -52,6 +52,10 @@ public static unsafe class EntryPoint
                     NativeBridge.Dispatch = (delegate* unmanaged[Cdecl]<byte*, int, NativeBridge.Value*, int, NativeBridge.Value*, byte*, int, int>)command->Payload;
                     NativeBridge.MainThread = Environment.CurrentManagedThreadId;
                     return 0;
+                case 13:
+                    if (command->Payload == 0 || command->Length != sizeof(NativeScene.Operations)) return -1;
+                    NativeScene.Bridge = *(NativeScene.Operations*)command->Payload;
+                    return 0;
                 case 8:
                     Stop();
                     if (active != null && pending == null) Stage(active.Path);
@@ -104,7 +108,7 @@ public static unsafe class EntryPoint
                 case 6:
                     Stop(); Retire(pending); pending = null; Retire(active); active = null;
                     ComponentStore.Clear();
-                    Log.Sink = null; logger = null; NativeBridge.Dispatch = null; return 0;
+                    Log.Sink = null; logger = null; NativeBridge.Dispatch = null; NativeScene.Bridge = default; return 0;
                 case 7: // Explicit test/diagnostic only; never collect every frame.
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     retired.RemoveAll(reference => !reference.IsAlive);
