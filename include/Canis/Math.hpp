@@ -71,6 +71,8 @@ namespace Canis
     void RotatePoint(Vector2 &_point, const float &_cosAngle, const float &_sinAngle);
     void RotatePointAroundPivot(Vector2 &_point, const Vector2 &_pivot, float _radian);
 
+    int ABS(int _value);
+
     void Lerp(float &_value, const float &_min, const float &_max, const float &_fraction);
     void Lerp(glm::vec3 &_value, const glm::vec3 &_min, const glm::vec3 &_max, const float &_fraction);
     void Lerp(glm::vec4 &_value, const glm::vec4 &_min, const glm::vec4 &_max, const float &_fraction);

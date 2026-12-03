@@ -110,6 +110,11 @@ namespace Canis
         _point += _pivot;
     }
 
+    int ABS(int _value)
+    {
+        return std::abs(_value);
+    }
+
     void Lerp(float &_value, const float &_min, const float &_max, const float &_fraction)
     {
         _value = _min + _fraction * (_max - _min);

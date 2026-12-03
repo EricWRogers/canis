@@ -1,5 +1,6 @@
 #include <Canis/StaticVisibility.hpp>
 #include <Canis/GraphicsSettings.hpp>
+#include <Canis/DirectLightingGLSL.hpp>
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Frustum.hpp>
@@ -33,8 +34,6 @@ namespace Canis
 {
     namespace
     {
-        constexpr int kMaxPointLights = 8;
-
         static const float kSkyboxVertices[] = {
             -1.0f,  1.0f, -1.0f,
             -1.0f, -1.0f, -1.0f,
@@ -532,7 +531,7 @@ namespace Canis
         std::vector<PointLightState> GatherPointLights(entt::registry &_registry, const Vector3& _cameraPosition)
         {
             std::vector<PointLightState> lights = {};
-            lights.reserve(kMaxPointLights);
+            lights.reserve(MaxRuntimePointLights);
 
             auto pointLightView = _registry.view<PointLight, Transform>();
             for (const entt::entity entityHandle : pointLightView)
@@ -576,7 +575,7 @@ namespace Canis
             // consume it before nearby spotlights are considered. Baked surfaces
             // already contain the full static rig; visible moving objects need
             // the most influential lights around the current view.
-            if (lights.size() > kMaxPointLights)
+            if (lights.size() > MaxRuntimePointLights)
             {
                 const auto influence = [&](const PointLightState& light) {
                     const float distance = glm::length(light.position - _cameraPosition);
@@ -588,7 +587,7 @@ namespace Canis
                 std::stable_sort(lights.begin(), lights.end(), [&](const auto& a, const auto& b) {
                     return influence(a) > influence(b);
                 });
-                lights.resize(kMaxPointLights);
+                lights.resize(MaxRuntimePointLights);
             }
             return lights;
         }

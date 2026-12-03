@@ -46,15 +46,15 @@ public static unsafe class EntryPoint
             {
                 case 0:
                     logger = (delegate* unmanaged[Cdecl]<byte*, int, void>)command->Payload;
-                    Log.Sink = Write;
+                    Log.sink = Write;
                     return 0;
                 case 9:
-                    NativeBridge.Dispatch = (delegate* unmanaged[Cdecl]<byte*, int, NativeBridge.Value*, int, NativeBridge.Value*, byte*, int, int>)command->Payload;
-                    NativeBridge.MainThread = Environment.CurrentManagedThreadId;
+                    NativeBridge.dispatch = (delegate* unmanaged[Cdecl]<byte*, int, NativeBridge.Value*, int, NativeBridge.Value*, byte*, int, int>)command->Payload;
+                    NativeBridge.mainThread = Environment.CurrentManagedThreadId;
                     return 0;
                 case 13:
                     if (command->Payload == 0 || command->Length != sizeof(NativeScene.Operations)) return -1;
-                    NativeScene.Bridge = *(NativeScene.Operations*)command->Payload;
+                    NativeScene.bridge = *(NativeScene.Operations*)command->Payload;
                     return 0;
                 case 8:
                     Stop();
@@ -108,7 +108,7 @@ public static unsafe class EntryPoint
                 case 6:
                     Stop(); Retire(pending); pending = null; Retire(active); active = null;
                     ComponentStore.Clear();
-                    Log.Sink = null; logger = null; NativeBridge.Dispatch = null; NativeScene.Bridge = default; return 0;
+                    Log.sink = null; logger = null; NativeBridge.dispatch = null; NativeScene.bridge = default; return 0;
                 case 7: // Explicit test/diagnostic only; never collect every frame.
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     retired.RemoveAll(reference => !reference.IsAlive);

@@ -3,15 +3,15 @@ using System.Text.Json;
 
 namespace Canis;
 
-public readonly record struct BonePose(int Index, string Name, int Parent, Vector3 Position, Quaternion Rotation);
+public readonly record struct BonePose(int index, string name, int parent, Vector3 position, Quaternion rotation);
 
 /// <summary>Per-instance procedural poses. Unspecified bones retain their local animation transforms.</summary>
 public static class Skeleton
 {
-    public static BonePose[] Sample(ModelAnimation animation, float advance = 0)
+    public static BonePose[] Sample(ModelAnimation _animation, float _advance = 0)
     {
-        animation.Validate();
-        using var document = JsonDocument.Parse(NativeBridge.Call<string>("Skeleton.Sample", animation.Entity.Handle, advance));
+        _animation.Validate();
+        using var document = JsonDocument.Parse(NativeBridge.Call<string>("Skeleton.Sample", _animation.entity.handle, _advance));
         return document.RootElement.EnumerateArray().Select((bone, index) =>
         {
             var p = bone.GetProperty("Position"); var q = bone.GetProperty("Rotation");
@@ -20,18 +20,18 @@ public static class Skeleton
                 new(q[0].GetSingle(),q[1].GetSingle(),q[2].GetSingle(),q[3].GetSingle()));
         }).ToArray();
     }
-    public static void Apply(ModelAnimation animation, IEnumerable<BonePose> bones)
+    public static void Apply(ModelAnimation _animation, IEnumerable<BonePose> _bones)
     {
-        animation.Validate();
-        string payload = JsonSerializer.Serialize(bones.Select(bone => new {
-            bone.Index, Position = new[] { bone.Position.X, bone.Position.Y, bone.Position.Z },
-            Rotation = new[] { bone.Rotation.X, bone.Rotation.Y, bone.Rotation.Z, bone.Rotation.W }
+        _animation.Validate();
+        string payload = JsonSerializer.Serialize(_bones.Select(bone => new {
+            Index = bone.index, Position = new[] { bone.position.X, bone.position.Y, bone.position.Z },
+            Rotation = new[] { bone.rotation.X, bone.rotation.Y, bone.rotation.Z, bone.rotation.W }
         }));
-        NativeBridge.Call("Skeleton.Apply", animation.Entity.Handle, payload);
+        NativeBridge.Call("Skeleton.Apply", _animation.entity.handle, payload);
     }
-    public static void Clear(ModelAnimation animation)
+    public static void Clear(ModelAnimation _animation)
     {
-        animation.Validate();
-        NativeBridge.Call("Skeleton.Clear", animation.Entity.Handle);
+        _animation.Validate();
+        NativeBridge.Call("Skeleton.Clear", _animation.entity.handle);
     }
 }

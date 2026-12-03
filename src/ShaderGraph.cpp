@@ -978,10 +978,10 @@ uniform float directionalLightIntensity;
 uniform mat4 directionalLightSpaceMatrix;
 uniform highp sampler2DShadow directionalShadowMap;
 uniform int pointLightCount;
-uniform vec3 pointLightPositions[8];
-uniform vec3 pointLightColors[8];
-uniform float pointLightIntensities[8];
-uniform float pointLightRanges[8];
+uniform vec3 pointLightPositions[CANIS_MAX_POINT_LIGHTS];
+uniform vec3 pointLightColors[CANIS_MAX_POINT_LIGHTS];
+uniform float pointLightIntensities[CANIS_MAX_POINT_LIGHTS];
+uniform float pointLightRanges[CANIS_MAX_POINT_LIGHTS];
 float sgShadow(vec3 n, vec3 l) {
     if(!useDirectionalShadow)return 1.0;
     vec4 p=directionalLightSpaceMatrix*vec4(fragmentWorldPos,1.0);
@@ -1001,11 +1001,11 @@ vec3 sgToonLighting(vec3 normal,float bands,float pointSoftness) {
         vec3 l=normalize(-directionalLightDirection);
         light+=directionalLightColor*directionalLightIntensity*sgBand(max(dot(n,l),0.0),bands)*sgShadow(n,l);
     }
-    for(int i=0;i<8;++i) {
-        if(i>=pointLightCount)break;
+    for(int i=0;i<pointLightCount && i<CANIS_MAX_POINT_LIGHTS;++i) {
         vec3 delta=pointLightPositions[i]-fragmentWorldPos;
         float d=length(delta);
         float falloff=max(1.0-d/max(pointLightRanges[i],0.001),0.0);
+        if(falloff<=0.0)continue;
         float lambert=max(dot(n,delta/max(d,0.001)),0.0);
         float diffuse=mix(sgBand(lambert,bands),lambert,clamp(pointSoftness,0.0,1.0));
         light+=pointLightColors[i]*pointLightIntensities[i]*falloff*falloff*diffuse*CanisLightAttenuation(i,delta,false);

@@ -66,7 +66,7 @@ int main()
             int languageReplies=0;
             Wait(runtime,[&] {
                 for(const auto& reply:runtime.PollLanguage()) {
-                    if(languageReplies++==0)Check(reply.method=="textDocument/completion" && reply.json.find("Transform")!=std::string::npos,"completion priority or worker response failed: "+reply.json);
+                    if(languageReplies++==0)Check(reply.method=="textDocument/completion" && reply.json.find("\"label\":\"transform\"")!=std::string::npos,"completion priority or worker response failed: "+reply.json);
                     else Check(reply.method=="diagnostics" && reply.json.find("diagnostics")!=std::string::npos,"warm worker diagnostics failed: "+reply.json);
                 }
                 return languageReplies==2;

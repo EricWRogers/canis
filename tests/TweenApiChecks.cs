@@ -16,7 +16,7 @@ public static class TweenApiChecks
         value.Pause(); Tween.ManualUpdate(.5, .5);
         Require(Math.Abs(number - 1_000_000_005.25) < 1e-6, "Managed Pause");
         value.Play(); Tween.ManualUpdate(.5, .5);
-        Require(value.IsComplete, "Managed completion status"); value.Kill();
+        Require(value.isComplete, "Managed completion status"); value.Kill();
 
         Vector2 vector = Vector2.Zero;
         Tween.To(() => vector, x => vector = x, new Vector2(4, 8), 1).SetEase(Ease.Linear).SetUpdate(UpdateType.Manual);
@@ -34,21 +34,21 @@ public static class TweenApiChecks
         Tween.ManualUpdate(1.5, 1.5);
         Require(Math.Abs(amount - 15) < .0001, "Sequence getter sees previous child write within the same step");
         Tween.ManualUpdate(.5, .5);
-        Require(amount == 20 && events == "CDK" && !sequence.IsActive, "Managed sequence callbacks and cleanup");
+        Require(amount == 20 && events == "CDK" && !sequence.isActive, "Managed sequence callbacks and cleanup");
 
         Entity target = Entity.Create("Tween temporary target");
         Transform transform = target.AddComponent<Transform>();
         var rotation = transform.TweenLocalRotateQuaternion(Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1.5f), 1)
             .SetEase(Ease.Linear).SetUpdate(UpdateType.Manual);
         Tween.ManualUpdate(.5, .5);
-        Require(Math.Abs(Angle(Quaternion.Identity, transform.LocalRotation) - .75f) < .001f, "Managed/native quaternion parity");
+        Require(Math.Abs(Angle(Quaternion.Identity, transform.localRotation) - .75f) < .001f, "Managed/native quaternion parity");
         target.RemoveComponent<Transform>(); target.AddComponent<Transform>();
         Tween.ManualUpdate(.5, .5);
-        Require(!rotation.IsActive && target.Transform.LocalPosition == Vector3.Zero, "Removed component cannot be revived by tween");
+        Require(!rotation.isActive && target.transform.localPosition == Vector3.Zero, "Removed component cannot be revived by tween");
         float linkedValue = 0;
         var linked = Tween.To(() => linkedValue, x => linkedValue = x, 1f, 1).SetLink(target).SetUpdate(UpdateType.Manual);
         target.Destroy(); Tween.ManualUpdate(.5, .5);
-        Require(!linked.IsActive && linkedValue == 0, "Destroyed owner cancels managed delegate tween");
+        Require(!linked.isActive && linkedValue == 0, "Destroyed owner cancels managed delegate tween");
 
         Entity presentation = Entity.Create("Tween presentation properties");
         Model model = presentation.AddComponent<Model>();
@@ -62,11 +62,12 @@ public static class TweenApiChecks
         camera.TweenFieldOfView(90, 1).SetUpdate(UpdateType.Manual);
         light.TweenIntensity(2, 1).SetUpdate(UpdateType.Manual);
         Tween.ManualUpdate(1, 1);
-        Require(Vector4.Distance(model.Color, new Vector4(.2f, .4f, .6f, .8f)) < .0001f, "Instance color shortcut");
-        Require(rect.GetField<Vector2>("position") == new Vector2(12, 24), "UI anchored-position shortcut");
-        Require(Math.Abs(audio.Volume - .3f) < .0001f && Math.Abs(camera.FovDegrees - 90) < .0001f && Math.Abs(light.Intensity - 2) < .0001f, "Audio/camera/light shortcuts");
+        Require(Vector4.Distance(model.color, new Vector4(.2f, .4f, .6f, .8f)) < .0001f, "Instance color shortcut");
+        var anchoredPosition = presentation.transform.localPosition;
+        Require(new Vector2(anchoredPosition.X, anchoredPosition.Y) == new Vector2(12, 24), "UI anchored-position shortcut");
+        Require(Math.Abs(audio.volume - .3f) < .0001f && Math.Abs(camera.fovDegrees - 90) < .0001f && Math.Abs(light.intensity - 2) < .0001f, "Audio/camera/light shortcuts");
         model.TweenFade(0, .2).SetUpdate(UpdateType.Manual); Tween.ManualUpdate(.2, .2);
-        Require(model.Color.W == 0 && Math.Abs(model.Color.X - .2f) < .0001f, "Fade preserves RGB");
+        Require(model.color.W == 0 && Math.Abs(model.color.X - .2f) < .0001f, "Fade preserves RGB");
         presentation.Destroy();
 
         var samples = new float[1000];

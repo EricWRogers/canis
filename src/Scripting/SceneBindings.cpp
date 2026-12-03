@@ -410,6 +410,12 @@ void RegisterSceneBindings(App& app)
         GetProjectConfig().volume = std::clamp(volume, 0.f, 1.f);
         AudioManager::RefreshMixLevels();
     });
+    bindings.Method(owner, "Animator", "SetBool", [context](uint64_t id, std::string name, bool value) {
+        context->Component<Animator>(id).SetBool(name, value);
+    });
+    bindings.Method(owner, "Animator", "Play", [context](uint64_t id, std::string state, bool restart) {
+        context->Component<Animator>(id).Play(state, "Base Layer", 0.0f, restart);
+    });
     bindings.Method(owner, "Animator", "SetFloat", [context](uint64_t id, std::string name, float value) {
         if (!std::isfinite(value))
             throw std::invalid_argument("Animator parameter must be finite");

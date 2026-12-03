@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace Canis;
 
@@ -11,68 +12,74 @@ public enum GamepadButton
 public enum ActionType { Button, Axis1D, Axis2D }
 public enum InputScheme { KeyboardMouse, Gamepad }
 public enum InputCancellation { None, FocusLost, Capture, MapDisabled, Disconnected, Reload, BackendChanged }
-public readonly record struct ActionId(uint Value);
-public readonly record struct InputMapId(uint Value);
+public readonly record struct ActionId(uint value);
+public readonly record struct InputMapId(uint value);
 
 /// <summary>A copy of the native frame snapshot. Reading does not consume edges.</summary>
 public readonly struct ActionSnapshot
 {
-    public readonly bool Down, Pressed, Released, Canceled;
-    public readonly ActionType Type;
-    public readonly InputCancellation Cancellation;
-    public readonly Vector2 Value;
+    public readonly bool down, pressed, released, canceled;
+    public readonly ActionType type;
+    public readonly InputCancellation cancellation;
+    public readonly Vector2 value;
 
-    internal ActionSnapshot(Vector4 packed)
+    internal ActionSnapshot(Vector4 _packed)
     {
-        int flags = (int)packed.Z;
-        Down = (flags & 1) != 0; Pressed = (flags & 2) != 0;
-        Released = (flags & 4) != 0; Canceled = (flags & 8) != 0;
-        Type = (ActionType)((int)packed.W % 4);
-        Cancellation = (InputCancellation)((int)packed.W / 4);
-        Value = new(packed.X, packed.Y);
+        int flags = (int)_packed.Z;
+        down = (flags & 1) != 0; pressed = (flags & 2) != 0;
+        released = (flags & 4) != 0; canceled = (flags & 8) != 0;
+        type = (ActionType)((int)_packed.W % 4);
+        cancellation = (InputCancellation)((int)_packed.W / 4);
+        value = new(_packed.X, _packed.Y);
     }
 
     public T Read<T>() where T : struct
     {
-        if (typeof(T) == typeof(float) && Type == ActionType.Axis1D) return (T)(object)Value.X;
-        if (typeof(T) == typeof(Vector2) && Type == ActionType.Axis2D) return (T)(object)Value;
-        throw new InvalidOperationException($"Cannot read {Type} input as {typeof(T).Name}.");
+        if (typeof(T) == typeof(float) && type == ActionType.Axis1D) return (T)(object)value.X;
+        if (typeof(T) == typeof(Vector2) && type == ActionType.Axis2D) return (T)(object)value;
+        throw new InvalidOperationException($"Cannot read {type} input as {typeof(T).Name}.");
     }
 }
 
 /// <summary>Input artwork with normalized left/top/right/bottom atlas coordinates.</summary>
 public sealed class InputGlyph
 {
-    public string Texture {get;set;}="";
-    public float[] Uv {get;set;}=[];
-    public float Aspect {get;set;}=1;
-    public Vector4 SpriteUv => Uv.Length==4?new(Uv[0],1-Uv[3],Uv[2]-Uv[0],Uv[3]-Uv[1]):new(0,0,1,1);
+    [JsonPropertyName("Texture")]
+    public string texture {get;set;}="";
+    [JsonPropertyName("Uv")]
+    public float[] uv {get;set;}=[];
+    [JsonPropertyName("Aspect")]
+    public float aspect {get;set;}=1;
+    [JsonPropertyName("SpriteUv")]
+    public Vector4 spriteUv => uv.Length==4?new(uv[0],1-uv[3],uv[2]-uv[0],uv[3]-uv[1]):new(0,0,1,1);
 }
 public sealed class InputPrompt
 {
-    public string Text {get;set;}="";
-    public InputGlyph[] Glyphs {get;set;}=[];
+    [JsonPropertyName("Text")]
+    public string text {get;set;}="";
+    [JsonPropertyName("Glyphs")]
+    public InputGlyph[] glyphs {get;set;}=[];
 }
 /// <summary>Native input state, published once per frame. Main thread only.</summary>
 public static class Input
 {
-    public static void CaptureMouse(bool capture) => NativeBridge.Call("Input.CaptureMouse", capture);
-    public static bool MouseCaptureRequested => NativeBridge.Call<bool>("Input.MouseCaptureRequested");
-    public static bool IsMouseCaptured => NativeBridge.Call<bool>("Input.MouseCaptured");
+    public static void CaptureMouse(bool _capture) => NativeBridge.Call("Input.CaptureMouse", _capture);
+    public static bool mouseCaptureRequested => NativeBridge.Call<bool>("Input.MouseCaptureRequested");
+    public static bool isMouseCaptured => NativeBridge.Call<bool>("Input.MouseCaptured");
 
-    public static bool GetKey(Key key) => KeyState(key, 0);
-    public static bool JustPressedKey(Key key) => KeyState(key, 1);
-    public static bool JustReleasedKey(Key key) => KeyState(key, 2);
-    private static bool KeyState(Key key, int edge) => NativeBridge.Call<bool>("Input.GetKey", (int)key, edge);
+    public static bool GetKey(Key _key) => KeyState(_key, 0);
+    public static bool JustPressedKey(Key _key) => KeyState(_key, 1);
+    public static bool JustReleasedKey(Key _key) => KeyState(_key, 2);
+    private static bool KeyState(Key _key, int _edge) => NativeBridge.Call<bool>("Input.GetKey", (int)_key, _edge);
 
-    public static bool GetButton(GamepadButton button) => GetButton(-1, button);
-    public static bool JustPressedButton(GamepadButton button) => JustPressedButton(-1, button);
-    public static bool JustReleasedButton(GamepadButton button) => JustReleasedButton(-1, button);
-    public static bool GetButton(int controllerIndex, GamepadButton button) => ButtonState(controllerIndex, button, 0);
-    public static bool JustPressedButton(int controllerIndex, GamepadButton button) => ButtonState(controllerIndex, button, 1);
-    public static bool JustReleasedButton(int controllerIndex, GamepadButton button) => ButtonState(controllerIndex, button, 2);
-    private static bool ButtonState(int controllerIndex, GamepadButton button, int edge) =>
-        NativeBridge.Call<bool>("Input.GetButton", controllerIndex, (int)button, edge);
+    public static bool GetButton(GamepadButton _button) => GetButton(-1, _button);
+    public static bool JustPressedButton(GamepadButton _button) => JustPressedButton(-1, _button);
+    public static bool JustReleasedButton(GamepadButton _button) => JustReleasedButton(-1, _button);
+    public static bool GetButton(int _controllerIndex, GamepadButton _button) => ButtonState(_controllerIndex, _button, 0);
+    public static bool JustPressedButton(int _controllerIndex, GamepadButton _button) => ButtonState(_controllerIndex, _button, 1);
+    public static bool JustReleasedButton(int _controllerIndex, GamepadButton _button) => ButtonState(_controllerIndex, _button, 2);
+    private static bool ButtonState(int _controllerIndex, GamepadButton _button, int _edge) =>
+        NativeBridge.Call<bool>("Input.GetButton", _controllerIndex, (int)_button, _edge);
 
     public static bool GetLeftClick() => MouseButton(false, 0);
     public static bool JustLeftClicked() => MouseButton(false, 1);
@@ -80,43 +87,43 @@ public static class Input
     public static bool GetRightClick() => MouseButton(true, 0);
     public static bool JustRightClicked() => MouseButton(true, 1);
     public static bool RightClickReleased() => MouseButton(true, 2);
-    private static bool MouseButton(bool right, int edge) => NativeBridge.Call<bool>("Input.MouseButton", right, edge);
+    private static bool MouseButton(bool _right, int _edge) => NativeBridge.Call<bool>("Input.MouseButton", _right, _edge);
 
-    public static Vector2 MouseDelta => XY(NativeBridge.Call<Vector3>("Input.MouseDelta"));
-    public static Vector2 MousePosition => XY(NativeBridge.Call<Vector3>("Input.MousePosition"));
-    public static int VerticalScroll => NativeBridge.Call<int>("Input.Scroll");
-    public static string TextInput => NativeBridge.Call<string>("Input.Text");
-    public static Vector2 GetLeftStick(int controllerIndex = -1) => XY(NativeBridge.Call<Vector3>("Input.Stick", controllerIndex, false));
-    public static Vector2 GetRightStick(int controllerIndex = -1) => XY(NativeBridge.Call<Vector3>("Input.Stick", controllerIndex, true));
-    public static float GetLeftTrigger(int controllerIndex = -1) => NativeBridge.Call<float>("Input.Trigger", controllerIndex, false);
-    public static float GetRightTrigger(int controllerIndex = -1) => NativeBridge.Call<float>("Input.Trigger", controllerIndex, true);
-    private static Vector2 XY(Vector3 value) => new(value.X, value.Y);
+    public static Vector2 mouseDelta => XY(NativeBridge.Call<Vector3>("Input.MouseDelta"));
+    public static Vector2 mousePosition => XY(NativeBridge.Call<Vector3>("Input.MousePosition"));
+    public static int verticalScroll => NativeBridge.Call<int>("Input.Scroll");
+    public static string textInput => NativeBridge.Call<string>("Input.Text");
+    public static Vector2 GetLeftStick(int _controllerIndex = -1) => XY(NativeBridge.Call<Vector3>("Input.Stick", _controllerIndex, false));
+    public static Vector2 GetRightStick(int _controllerIndex = -1) => XY(NativeBridge.Call<Vector3>("Input.Stick", _controllerIndex, true));
+    public static float GetLeftTrigger(int _controllerIndex = -1) => NativeBridge.Call<float>("Input.Trigger", _controllerIndex, false);
+    public static float GetRightTrigger(int _controllerIndex = -1) => NativeBridge.Call<float>("Input.Trigger", _controllerIndex, true);
+    private static Vector2 XY(Vector3 _value) => new(_value.X, _value.Y);
 
-    public static bool Focused => NativeBridge.Call<bool>("Input.Focused");
-    public static bool GamepadConnected => NativeBridge.Call<bool>("Input.GamepadConnected");
-    public static InputScheme CurrentScheme => (InputScheme)NativeBridge.Call<int>("Input.Scheme");
-    public static ActionSnapshot Action(ActionId action, int controllerIndex = -1) =>
-        new(NativeBridge.Call<Vector4>("Input.Action", (ulong)action.Value, controllerIndex));
-    public static ActionSnapshot Action<T>(T action, int controllerIndex = -1) where T : struct, Enum =>
-        Action(new ActionId(Convert.ToUInt32(action)), controllerIndex);
-    public static string Prompt(ActionId action, InputScheme? scheme = null) =>
-        NativeBridge.Call<string>("Input.Prompt", (ulong)action.Value, scheme.HasValue ? (int)scheme.Value : -1);
+    public static bool focused => NativeBridge.Call<bool>("Input.Focused");
+    public static bool gamepadConnected => NativeBridge.Call<bool>("Input.GamepadConnected");
+    public static InputScheme currentScheme => (InputScheme)NativeBridge.Call<int>("Input.Scheme");
+    public static ActionSnapshot Action(ActionId _action, int _controllerIndex = -1) =>
+        new(NativeBridge.Call<Vector4>("Input.Action", (ulong)_action.value, _controllerIndex));
+    public static ActionSnapshot Action<T>(T _action, int _controllerIndex = -1) where T : struct, Enum =>
+        Action(new ActionId(Convert.ToUInt32(_action)), _controllerIndex);
+    public static string Prompt(ActionId _action, InputScheme? _scheme = null) =>
+        NativeBridge.Call<string>("Input.Prompt", (ulong)_action.value, _scheme.HasValue ? (int)_scheme.Value : -1);
     /// <summary>Changes when bindings, controller family, key layout, catalog or native origins change.</summary>
-    public static ulong PromptRevision => NativeBridge.Call<ulong>("Input.PromptRevision");
+    public static ulong promptRevision => NativeBridge.Call<ulong>("Input.PromptRevision");
     /// <summary>Resolve the current binding and device-family artwork, including native Steam origins.</summary>
-    public static InputPrompt PromptDetails(ActionId action, InputScheme? scheme=null) =>
-        System.Text.Json.JsonSerializer.Deserialize<InputPrompt>(NativeBridge.Call<string>("Input.PromptData",(ulong)action.Value,scheme.HasValue?(int)scheme.Value:-1))!;
-    public static InputPrompt PromptDetails<T>(T action, InputScheme? scheme=null) where T:struct,Enum =>
-        PromptDetails(new ActionId(Convert.ToUInt32(action)),scheme);
-    public static string Prompt<T>(T action, InputScheme? scheme = null) where T : struct, Enum =>
-        Prompt(new ActionId(Convert.ToUInt32(action)), scheme);
+    public static InputPrompt PromptDetails(ActionId _action, InputScheme? _scheme=null) =>
+        System.Text.Json.JsonSerializer.Deserialize<InputPrompt>(NativeBridge.Call<string>("Input.PromptData",(ulong)_action.value,_scheme.HasValue?(int)_scheme.Value:-1))!;
+    public static InputPrompt PromptDetails<T>(T _action, InputScheme? _scheme=null) where T:struct,Enum =>
+        PromptDetails(new ActionId(Convert.ToUInt32(_action)),_scheme);
+    public static string Prompt<T>(T _action, InputScheme? _scheme = null) where T : struct, Enum =>
+        Prompt(new ActionId(Convert.ToUInt32(_action)), _scheme);
 
     /// <summary>Install this game's schema/bindings; replaces the current action document. Maps start disabled.</summary>
-    public static void LoadActions(string assetPath) => NativeBridge.Call("Input.LoadActions", assetPath);
-    public static void EnableMap(InputMapId map) => NativeBridge.Call("Input.Map", (ulong)map.Value, true);
-    public static void DisableMap(InputMapId map) => NativeBridge.Call("Input.Map", (ulong)map.Value, false);
-    public static bool IsMapEnabled(InputMapId map) => NativeBridge.Call<bool>("Input.MapEnabled", (ulong)map.Value);
-    public static void EnableMap<T>(T map) where T : struct, Enum => EnableMap(new InputMapId(Convert.ToUInt32(map)));
-    public static void DisableMap<T>(T map) where T : struct, Enum => DisableMap(new InputMapId(Convert.ToUInt32(map)));
-    public static bool IsMapEnabled<T>(T map) where T : struct, Enum => IsMapEnabled(new InputMapId(Convert.ToUInt32(map)));
+    public static void LoadActions(string _assetPath) => NativeBridge.Call("Input.LoadActions", _assetPath);
+    public static void EnableMap(InputMapId _map) => NativeBridge.Call("Input.Map", (ulong)_map.value, true);
+    public static void DisableMap(InputMapId _map) => NativeBridge.Call("Input.Map", (ulong)_map.value, false);
+    public static bool IsMapEnabled(InputMapId _map) => NativeBridge.Call<bool>("Input.MapEnabled", (ulong)_map.value);
+    public static void EnableMap<T>(T _map) where T : struct, Enum => EnableMap(new InputMapId(Convert.ToUInt32(_map)));
+    public static void DisableMap<T>(T _map) where T : struct, Enum => DisableMap(new InputMapId(Convert.ToUInt32(_map)));
+    public static bool IsMapEnabled<T>(T _map) where T : struct, Enum => IsMapEnabled(new InputMapId(Convert.ToUInt32(_map)));
 }

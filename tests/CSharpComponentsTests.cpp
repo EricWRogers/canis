@@ -89,7 +89,7 @@ int main(){
         Write(file.string()+".meta", "FileType: CSHARP\nUUID: 16003035088673311249\nScriptAlias: test.probe\nname: Probe\nextension: cs\nsize: 0\nmodified: 0\n");
         auto source=[&](std::string name,std::string field){return std::string(R"(using Canis;using System.IO;using Canis.Tweening;
 [ScriptId("test.data")] public class Counter:Component { public int Value=5; }
-[ScriptId("test.remove")] public class RemoveButton:ScriptableEntity { public void RemoveOwner()=>Entity.Destroy(); }
+[ScriptId("test.remove")] public class RemoveButton:ScriptableEntity { public void RemoveOwner()=>entity.Destroy(); }
 [ScriptId("test.fault")] public class Fault:ScriptableEntity { public override void Update(float dt) { throw new Exception("EXPECTED_CALLBACK_FAILURE"); } }
 public class )")+name+R"(:ScriptableEntity {
 [SerializeField,FormerlySerializedAs("count")] private int )"+field+R"(=7;
@@ -123,7 +123,7 @@ public static void StaticButton() { }
 public async void AsyncButton(){await System.Threading.Tasks.Task.Yield();}
 public void ThrowingButton()=>throw new Exception("EXPECTED_UI_CALLBACK_FAILURE");
 void Emit(string s)=>File.AppendAllText(@")"+trace.string()+R"(",s+"\n");
-public override void Awake(){Emit("awake:"+)"+field+R"(+":"+Target?.Name);}
+public override void Awake(){Emit("awake:"+)"+field+R"(+":"+Target?.name);}
 public override void OnEnable()=>Emit("enable");
 public override void Start(){
  PlayerPrefs.SetString("managed.text", "Chef é|hello\nworld");
@@ -137,45 +137,45 @@ public override void Start(){
  PlayerPrefs.DeleteKey("managed.int");
  if (PlayerPrefs.HasKey("managed.int") || PlayerPrefs.GetInt("managed.int", 7) != 7)
      throw new Exception("Managed PlayerPrefs defaults/deletion failed");
- if (Palette.Length != 2 || Math.Abs(Palette[0].R - .1f) > .0001f || Math.Abs(Palette[1].A - .8f) > .0001f)
+ if (Palette.Length != 2 || Math.Abs(Palette[0].r - .1f) > .0001f || Math.Abs(Palette[1].a - .8f) > .0001f)
      throw new Exception("Color palette was not restored");
- if (EmptyPalette.Length != 0 || NullPalette != null || Tint.A != .5f)
+ if (EmptyPalette.Length != 0 || NullPalette != null || Tint.a != .5f)
      throw new Exception("Color defaults or empty/null arrays were not restored");
  System.Numerics.Vector4 rgba = Palette[1];
  Color roundTrip = rgba;
- if (roundTrip.G != Palette[1].G || rgba.W != Palette[1].A)
+ if (roundTrip.g != Palette[1].g || rgba.W != Palette[1].a)
      throw new Exception("Color conversion failed");
  if(Targets.Length != 2 || Targets[0] != Target || Targets[1] is not null ||
-    Transforms.Length != 1 || Transforms[0].Entity != Target || !Numbers.SequenceEqual(new[] {3,8}) ||
-    !Modes.SequenceEqual(new[] {Mode.First,Mode.Second}) || Templates.Length != 2 || Templates[0]?.Path != Prefab?.Path || Templates[1] is not null)
+    Transforms.Length != 1 || Transforms[0].entity != Target || !Numbers.SequenceEqual(new[] {3,8}) ||
+    !Modes.SequenceEqual(new[] {Mode.First,Mode.Second}) || Templates.Length != 2 || Templates[0]?.path != Prefab?.path || Templates[1] is not null)
      throw new Exception("Typed arrays were not restored before Start or after reload");
- Emit("arrays:" + RestoredFromReload);
- Emit("palette:" + RestoredFromReload);
- Tween.To(()=>tweened,v=>tweened=v,1f,100).SetLink(Entity).OnUpdate(()=>Emit("tween:"+GetType().Name));
- if(!Canis.Entity.All().Any(e=>e.Name=="Target"))throw new Exception("Entity.All lost native-only entities");
+ Emit("arrays:" + restoredFromReload);
+ Emit("palette:" + restoredFromReload);
+ Tween.To(()=>tweened,v=>tweened=v,1f,100).SetLink(entity).OnUpdate(()=>Emit("tween:"+GetType().Name));
+ if(!Canis.Entity.All().Any(e=>e.name=="Target"))throw new Exception("Entity.All lost native-only entities");
  Emit("start");if(GetComponent<Counter>() is null)AddComponent<Counter>();
- if(TargetTransform?.Entity!=Target || Prefab is null || !Prefab.IsValid)throw new Exception("Typed reference restore failed");
- if(Audio?.IsValid!=true || Scene?.IsValid!=true || Mesh?.IsValid!=true || Material?.IsValid!=true || Texture?.IsValid!=true)throw new Exception("Typed assets did not survive serialization");
- if(RestoredFromReload && Data!=GetComponent<Counter>())throw new Exception("Managed component reference lost during reload");
+ if(TargetTransform?.entity!=Target || Prefab is null || !Prefab.isValid)throw new Exception("Typed reference restore failed");
+ if(Audio?.isValid!=true || Scene?.isValid!=true || Mesh?.isValid!=true || Material?.isValid!=true || Texture?.isValid!=true)throw new Exception("Typed assets did not survive serialization");
+ if(restoredFromReload && Data!=GetComponent<Counter>())throw new Exception("Managed component reference lost during reload");
  Data=GetComponent<Counter>();
- var parent=Canis.Entity.Create("Parent");parent.AddComponent<Transform>().Position=new(10,0,0);
- var child=Canis.Entity.Create("Child");var childTransform=child.AddComponent<Transform>();childTransform.Position=new(2,0,0);
+ var parent=Canis.Entity.Create("Parent");parent.AddComponent<Transform>().position=new(10,0,0);
+ var child=Canis.Entity.Create("Child");var childTransform=child.AddComponent<Transform>();childTransform.position=new(2,0,0);
  childTransform.SetParent(parent);
  try{childTransform.SetParent(child);throw new Exception("Self parent allowed");}catch(InvalidOperationException){}
- try{parent.Transform.SetParent(child);throw new Exception("Hierarchy cycle allowed");}catch(InvalidOperationException){}
- if(childTransform.Parent!=parent || Math.Abs(childTransform.Position.X-2)>.001f)throw new Exception("World parenting failed");
- childTransform.SetParent(null);childTransform.SetParent(parent,false);
- if(Math.Abs(childTransform.Position.X-12)>.001f)throw new Exception("Local parenting failed");
+ try{parent.transform.SetParent(child);throw new Exception("Hierarchy cycle allowed");}catch(InvalidOperationException){}
+ if(childTransform.parent!=parent || Math.Abs(childTransform.position.X-2)>.001f)throw new Exception("World parenting failed");
+ childTransform.SetParent(null);childTransform.SetParent(_parent: parent, _worldPositionStays: false);
+ if(Math.Abs(childTransform.position.X-12)>.001f)throw new Exception("Local parenting failed");
  if (parent.Descendants().Length != 1 || parent.Descendants()[0] != child || parent.Descendants(true).Length != 2)
      throw new Exception("Engine hierarchy traversal failed");
  var inputField = child.AddComponent<UIInputField>();
- inputField.MaxLength = 3;
- inputField.Text = "aé😀z";
- if (inputField.Text != "aé😀")
+ inputField.maxLength = 3;
+ inputField.text = "aé😀z";
+ if (inputField.text != "aé😀")
      throw new Exception("Managed input text length split UTF-8");
  inputField.Backspace();
  inputField.InsertText("b");
- if (inputField.Text != "aéb")
+ if (inputField.text != "aéb")
      throw new Exception("Managed input text editing failed");
  child.RemoveComponent<UIInputField>();
  try
@@ -192,37 +192,37 @@ public override void Start(){
  catch (InvalidOperationException) { }
  child.Destroy();parent.Destroy();
  var spawned=Prefabs.Instantiate(Prefab);
- if(spawned.Length!=1 || spawned[0].Name!="Spawned")throw new Exception("Prefab instantiate failed");
+ if(spawned.Length!=1 || spawned[0].name!="Spawned")throw new Exception("Prefab instantiate failed");
  spawned[0].Destroy();
  using(var pool=new EntityPool(()=>Canis.Entity.Create("Pooled"),1)) {
-  var first=pool.Rent();pool.Release(first);if(first.Active)throw new Exception("Pool release did not deactivate");
-  var again=pool.Rent();if(again!=first || !again.Active)throw new Exception("Pool did not reuse entity");
+  var first=pool.Rent();pool.Release(first);if(first.active)throw new Exception("Pool release did not deactivate");
+  var again=pool.Rent();if(again!=first || !again.active)throw new Exception("Pool did not reuse entity");
   pool.Release(again);try{pool.Release(again);throw new Exception("Double release allowed");}catch(InvalidOperationException){}
  }
  Emit("gameplay-apis");
- if(Entity.NativeComponentTypes.Length<35)throw new Exception("Native registry coverage missing");
- foreach(var name in Entity.NativeComponentTypes.Where(n=>n.StartsWith("Canis::")))
+ if(Entity.nativeComponentTypes.Length<35)throw new Exception("Native registry coverage missing");
+ foreach(var name in Entity.nativeComponentTypes.Where(n=>n.StartsWith("Canis::")))
   if(typeof(Component).Assembly.GetType("Canis."+name.Split("::")[1]) is null)throw new Exception("Missing native wrapper: "+name);
- var audio=Entity.GetComponent<AudioSource>()??Entity.AddComponent<AudioSource>();
- audio.PlayOnAwake=false;audio.SpatialBlend=.75f;audio.ClipPath="";
- if(audio.SpatialBlend!=.75f || audio.Play() || audio.IsPlaying)throw new Exception("AudioSource facade failed");
+ var audio=entity.GetComponent<AudioSource>()??entity.AddComponent<AudioSource>();
+ audio.playOnAwake=false;audio.spatialBlend=.75f;audio.clipPath="";
+ if(audio.spatialBlend!=.75f || audio.Play() || audio.isPlaying)throw new Exception("AudioSource facade failed");
  audio.Pause();audio.UnPause();audio.Stop();
- Entity.RemoveComponent<AudioSource>();if(audio.IsValid)throw new Exception("AudioSource wrapper survived removal");
- var listener=Entity.GetComponent<AudioListener>()??Entity.AddComponent<AudioListener>();listener.FollowHeadset=false;
- if(listener.FollowHeadset)throw new Exception("AudioListener facade failed");
- var light=Entity.GetComponent<PointLight>()??Entity.AddComponent<PointLight>();
- light.Intensity=2.5f;light.Range=7;light.Color=new System.Numerics.Vector4(.2f,.4f,.6f,1);
- if(light.Intensity!=2.5f || light.Range!=7 || light.Color.Y!=.4f)throw new Exception("Native fields failed round trip");
+ entity.RemoveComponent<AudioSource>();if(audio.isValid)throw new Exception("AudioSource wrapper survived removal");
+ var listener=entity.GetComponent<AudioListener>()??entity.AddComponent<AudioListener>();listener.followHeadset=false;
+ if(listener.followHeadset)throw new Exception("AudioListener facade failed");
+ var light=entity.GetComponent<PointLight>()??entity.AddComponent<PointLight>();
+ light.intensity=2.5f;light.range=7;light.color=new System.Numerics.Vector4(.2f,.4f,.6f,1);
+ if(light.intensity!=2.5f || light.range!=7 || light.color.Y!=.4f)throw new Exception("Native fields failed round trip");
  try {light.SetField("typo",1);throw new Exception("Unknown field accepted");}catch(InvalidOperationException){}
  try {light.ApplyFields(new(){["intensity"]=8,["range"]="invalid"});throw new Exception("Malformed fields accepted");}catch(InvalidOperationException){}
- if(light.Intensity!=2.5f || light.Range!=7)throw new Exception("Failed configuration edit was not rolled back");
- Entity.RemoveComponent<PointLight>();Entity.AddComponent<PointLight>();
- if(light.IsValid)throw new Exception("Removed light wrapper revived");
+ if(light.intensity!=2.5f || light.range!=7)throw new Exception("Failed configuration edit was not rolled back");
+ entity.RemoveComponent<PointLight>();entity.AddComponent<PointLight>();
+ if(light.isValid)throw new Exception("Removed light wrapper revived");
  Emit("native-coverage");
 }
 public override void Update(float dt){
  Emit("numbers:"+string.Join(",", Numbers));
- if(Transient++==0){var old=Transform;Entity.RemoveComponent<Transform>();Entity.AddComponent<Transform>();if(old.IsValid)throw new Exception("Old wrapper revived");Emit("wrapper-invalid");}
+ if(Transient++==0){var old=transform;entity.RemoveComponent<Transform>();entity.AddComponent<Transform>();if(old.isValid)throw new Exception("Old wrapper revived");Emit("wrapper-invalid");}
  ++)"+field+R"(;Emit("update:"+)"+field+R"();
  int value=World.Query<Counter>().Single().Value;if(value!=5 && value!=9)throw new Exception("Class query failed");Emit("data:"+value);
 }
@@ -289,7 +289,7 @@ public override void OnDestroy()=>Emit("destroy");
             Check(std::count(log.begin(),log.end(),'\n')>10,"Reload did not continue");
             auto badType=source("RenamedProbe","renamedCount");
             badType.replace(badType.find("public PrefabAsset? Prefab"),std::string("public PrefabAsset? Prefab").size(),"public TextureAsset? Prefab");
-            badType.replace(badType.find("Prefabs.Instantiate(Prefab)"),std::string("Prefabs.Instantiate(Prefab)").size(),"Prefabs.Instantiate(new PrefabAsset(Prefab.UUID))");
+            badType.replace(badType.find("Prefabs.Instantiate(Prefab)"),std::string("Prefabs.Instantiate(Prefab)").size(),"Prefabs.Instantiate(new PrefabAsset(Prefab.uuid))");
             Write(file,badType);runtime.RefreshSources();
             Wait(runtime,[&]{return runtime.Status().find("live reload rejected")!=std::string::npos;},true);
             auto stillRunning=Read(trace).size();runtime.Tick(true,false,.01f);
