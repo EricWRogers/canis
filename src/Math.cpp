@@ -14,6 +14,33 @@ namespace Canis
             _ref = 0.0f;
     }
 
+    float Abs(float _value) { return std::abs(_value); }
+    float Ceil(float _value) { return std::ceil(_value); }
+    float Round(float _value) { return std::round(_value); }
+    float Sqrt(float _value) { return std::sqrt(_value); }
+    bool IsFinite(float _value) { return std::isfinite(_value); }
+
+    bool IsFinite(const Vector3 &_value)
+    {
+        return IsFinite(_value.x) && IsFinite(_value.y) && IsFinite(_value.z);
+    }
+
+    float Fmod(float _value, float _divisor) { return std::fmod(_value, _divisor); }
+    float Remainder(float _value, float _divisor) { return std::remainder(_value, _divisor); }
+
+    Vector3 Cross(const Vector3 &_a, const Vector3 &_b) { return glm::cross(_a, _b); }
+    float Length(const Vector2 &_value) { return glm::length(_value); }
+    float Length(const Vector3 &_value) { return glm::length(_value); }
+    float Distance(const Vector3 &_a, const Vector3 &_b) { return glm::distance(_a, _b); }
+    float Acos(float _value) { return std::acos(_value); }
+
+    Quaternion AngleAxis(float _radians, const Vector3 &_unitAxis)
+    {
+        return glm::angleAxis(_radians, _unitAxis);
+    }
+
+    Quaternion Conjugate(const Quaternion &_rotation) { return glm::conjugate(_rotation); }
+
     size_t HashCombine(size_t _seed, size_t _value)
     {
         return _seed ^ (_value + 0x9e3779b97f4a7c15ULL + (_seed << 6) + (_seed >> 2));
@@ -297,6 +324,11 @@ namespace Canis
             axis.x * inverseScale,
             axis.y * inverseScale,
             axis.z * inverseScale));
+    }
+
+    Matrix4 Inverse(const Matrix4 &_matrix)
+    {
+        return glm::inverse(_matrix);
     }
 
     Quaternion RotateTowards(Quaternion _from, Quaternion _to, float _maxAngleRadians)

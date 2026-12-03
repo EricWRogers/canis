@@ -1132,6 +1132,7 @@ namespace Canis
         {
             if (type == "HELLO" && parts.size() >= 2u)
             {
+                const std::size_t capacity = m_transport == NetworkTransport::Relay ? m_relayCapacity : 4u;
                 NetworkClientId clientId = 0;
                 for (const auto &entry : m_impl->clientPeerKeys)
                 {
@@ -1144,7 +1145,7 @@ namespace Canis
 
                 if (clientId == 0)
                 {
-                    if (m_players.size() >= 4u)
+                    if (m_players.size() >= capacity)
                     {
                         m_impl->SendToPeer(_peerKey, "REJECT|Lobby_full");
                         return;
@@ -1156,10 +1157,11 @@ namespace Canis
 
                 AddOrUpdatePlayer(NetworkPlayer{ .id = clientId, .name = parts[1], .ready = true, .host = false, .connected = true });
                 Debug::Log(
-                    "Network client %u ('%s') joined; lobby now has %zu/4 players.",
+                    "Network client %u ('%s') joined; lobby now has %zu/%zu players.",
                     static_cast<unsigned int>(clientId),
                     parts[1].c_str(),
-                    m_players.size());
+                    m_players.size(),
+                    capacity);
 
                 m_impl->SendToPeer(_peerKey, "WELCOME|" + std::to_string(clientId) + "|" + m_lobbyScenePath);
                 BroadcastPlayers();
