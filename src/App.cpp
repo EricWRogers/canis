@@ -2161,9 +2161,9 @@ namespace Canis
 #endif
         Canis::SetEditorRuntimeEnabled(runtime.editorRuntimeEnabled);
 
-        const int configuredWidth = std::max(320, runtime.editorRuntimeEnabled ? GetProjectConfig().editorWindowWidth
+        const int configuredWidth = std::max(320, runtime.editorRuntimeEnabled ? GetEditorConfig().editorWindowWidth
                                                                                 : GetProjectConfig().targetGameWidth);
-        const int configuredHeight = std::max(240, runtime.editorRuntimeEnabled ? GetProjectConfig().editorWindowHeight
+        const int configuredHeight = std::max(240, runtime.editorRuntimeEnabled ? GetEditorConfig().editorWindowHeight
                                                                                  : GetProjectConfig().targetGameHeight);
         const int startupWidth = EnvironmentDimension("CANIS_WINDOW_WIDTH", configuredWidth, 320);
         const int startupHeight = EnvironmentDimension("CANIS_WINDOW_HEIGHT", configuredHeight, 240);
@@ -2457,8 +2457,8 @@ namespace Canis
         {
             if (runtime.editorRuntimeEnabled)
             {
-                GetProjectConfig().editorWindowWidth = window.GetWindowWidth();
-                GetProjectConfig().editorWindowHeight = window.GetWindowHeight();
+                GetEditorConfig().editorWindowWidth = window.GetWindowWidth();
+                GetEditorConfig().editorWindowHeight = window.GetWindowHeight();
             }
             else if (GetProjectConfig().windowMode != PROJECT_WINDOW_FULLSCREEN &&
                 !(SDL_GetWindowFlags(static_cast<SDL_Window*>(window.GetSDLWindow())) & SDL_WINDOW_FULLSCREEN))
@@ -3049,8 +3049,10 @@ namespace Canis
         {
             if (runtime->editorRuntimeEnabled)
             {
-                GetProjectConfig().editorWindowWidth = runtime->window->GetWindowWidth();
-                GetProjectConfig().editorWindowHeight = runtime->window->GetWindowHeight();
+                GetEditorConfig().editorWindowWidth = runtime->window->GetWindowWidth();
+                GetEditorConfig().editorWindowHeight = runtime->window->GetWindowHeight();
+                if (!SaveEditorConfig())
+                    Debug::Warning("Failed to persist editor window size.");
             }
             else if (GetProjectConfig().windowMode != PROJECT_WINDOW_FULLSCREEN &&
                 !(SDL_GetWindowFlags(static_cast<SDL_Window*>(runtime->window->GetSDLWindow())) & SDL_WINDOW_FULLSCREEN))

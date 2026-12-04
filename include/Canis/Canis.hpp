@@ -76,8 +76,6 @@ namespace Canis
         std::string launchExecutablePath = "";
         std::string launchWorkingDirectory = "";
         std::string launchArguments = "";
-        int editorWindowWidth = 512;
-        int editorWindowHeight = 512;
         int targetGameWidth = 512;
         int targetGameHeight = 512;
         int windowMode = PROJECT_WINDOW_WINDOWED;
@@ -99,6 +97,8 @@ namespace Canis
 
     struct EditorConfig
     {
+        int editorWindowWidth = 512;
+        int editorWindowHeight = 512;
         SceneAssetHandle lastEditorScene = {};
         ShaderGraphAssetHandle lastShaderGraph = {};
         AnimationClipAssetHandle lastAnimationClip = {};

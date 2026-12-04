@@ -344,8 +344,6 @@ namespace Canis
         node["launchExecutablePath"] = projectConfig.launchExecutablePath;
         node["launchWorkingDirectory"] = projectConfig.launchWorkingDirectory;
         node["launchArguments"] = projectConfig.launchArguments;
-        node["editorWindowWidth"] = projectConfig.editorWindowWidth;
-        node["editorWindowHeight"] = projectConfig.editorWindowHeight;
         node["targetGameWidth"] = projectConfig.targetGameWidth;
         node["targetGameHeight"] = projectConfig.targetGameHeight;
         node["windowMode"] = NormalizeProjectWindowMode(projectConfig.windowMode);
@@ -384,9 +382,10 @@ namespace Canis
                     return false;
                 }
 
-                // Runtime-only values such as the current editor window size
-                // may intentionally differ. Mirror source-controlled project
-                // settings so a rebuild cannot replace changes made here.
+                // Mirror source-controlled project settings so a rebuild
+                // cannot replace changes made here.
+                sourceNode.remove("editorWindowWidth");
+                sourceNode.remove("editorWindowHeight");
                 sourceNode["inputAsset"] = projectConfig.inputAsset;
                 sourceNode["tags"] = projectConfig.tags;
                 sourceNode["gameName"] = projectConfig.gameName;
@@ -412,6 +411,8 @@ namespace Canis
         const EditorConfig editorConfig = GetEditorConfig();
 
         YAML::Node node;
+        node["editorWindowWidth"] = std::max(320, editorConfig.editorWindowWidth);
+        node["editorWindowHeight"] = std::max(240, editorConfig.editorWindowHeight);
         node["lastEditorScene"] = editorConfig.lastEditorScene;
         node["lastShaderGraph"] = editorConfig.lastShaderGraph;
         node["lastAnimationClip"] = editorConfig.lastAnimationClip;
@@ -525,8 +526,6 @@ namespace Canis
         projectConfig.launchExecutablePath = node["launchExecutablePath"].as<std::string>(projectConfig.launchExecutablePath);
         projectConfig.launchWorkingDirectory = node["launchWorkingDirectory"].as<std::string>(projectConfig.launchWorkingDirectory);
         projectConfig.launchArguments = node["launchArguments"].as<std::string>(projectConfig.launchArguments);
-        projectConfig.editorWindowWidth = node["editorWindowWidth"].as<int>(projectConfig.editorWindowWidth);
-        projectConfig.editorWindowHeight = node["editorWindowHeight"].as<int>(projectConfig.editorWindowHeight);
         projectConfig.targetGameWidth = node["targetGameWidth"].as<int>(projectConfig.targetGameWidth);
         projectConfig.targetGameHeight = node["targetGameHeight"].as<int>(projectConfig.targetGameHeight);
         projectConfig.windowMode = node["windowMode"].as<int>(projectConfig.windowMode);
@@ -543,6 +542,23 @@ namespace Canis
         projectConfig.windowStartMaximized = node["windowStartMaximized"].as<bool>(projectConfig.windowStartMaximized);
 
         SetEditorRuntimeEnabled(projectConfig.editor);
+
+        // A user config created before window sizes moved here may lack
+        // either dimension. Use the project's editor defaults for those keys.
+        YAML::Node editorDefaults;
+        if (editorConfigPath == kEditorConfigPath &&
+            (!editorNode["editorWindowWidth"] || !editorNode["editorWindowHeight"]) &&
+            FileExists(kDefaultEditorConfigPath))
+        {
+            editorDefaults = YAML::LoadFile(kDefaultEditorConfigPath);
+        }
+        const auto editorDimension = [&](const char *_key, const char *_legacyKey, int _fallback, int _minimum)
+        {
+            const int legacy = node[_key].as<int>(node[_legacyKey].as<int>(_fallback));
+            return std::max(_minimum, editorNode[_key].as<int>(editorDefaults[_key].as<int>(legacy)));
+        };
+        editorConfig.editorWindowWidth = editorDimension("editorWindowWidth", "windowWidth", EditorConfig{}.editorWindowWidth, 320);
+        editorConfig.editorWindowHeight = editorDimension("editorWindowHeight", "windowHeight", EditorConfig{}.editorWindowHeight, 240);
 
         editorConfig.lastEditorScene = editorNode["lastEditorScene"].as<SceneAssetHandle>(editorConfig.lastEditorScene);
         if (!editorNode["lastEditorScene"] && editorNode["LastEditorScene"])
@@ -622,20 +638,12 @@ namespace Canis
             editorConfig.sceneCameras.push_back(MakeSceneCameraConfigFromEditorFallback(editorConfig));
         }
 
-        // Backward compatibility with older project keys.
-        if (!node["editorWindowWidth"] && node["windowWidth"])
-            projectConfig.editorWindowWidth = node["windowWidth"].as<int>(projectConfig.editorWindowWidth);
-        if (!node["editorWindowHeight"] && node["windowHeight"])
-            projectConfig.editorWindowHeight = node["windowHeight"].as<int>(projectConfig.editorWindowHeight);
+        // Backward compatibility with older game window keys.
         if (!node["targetGameWidth"] && node["windowWidth"])
             projectConfig.targetGameWidth = node["windowWidth"].as<int>(projectConfig.targetGameWidth);
         if (!node["targetGameHeight"] && node["windowHeight"])
             projectConfig.targetGameHeight = node["windowHeight"].as<int>(projectConfig.targetGameHeight);
 
-        if (projectConfig.editorWindowWidth < 320)
-            projectConfig.editorWindowWidth = 320;
-        if (projectConfig.editorWindowHeight < 240)
-            projectConfig.editorWindowHeight = 240;
         if (projectConfig.targetGameWidth < 1)
             projectConfig.targetGameWidth = 1;
         if (projectConfig.targetGameHeight < 1)
