@@ -383,6 +383,16 @@ namespace Canis
 
     }
 
+    namespace
+    {
+        constexpr std::string_view heartbeatCapability = "heartbeat";
+
+        std::string HelloMessage(const std::string &_name, const std::string &_scene)
+        {
+            return "HELLO|" + _name + "|" + _scene + "|" + std::string(heartbeatCapability);
+        }
+    }
+
     struct NetworkSession::Impl
     {
         std::unique_ptr<PacketTransport> link = MakePacketTransport();
@@ -651,7 +661,7 @@ namespace Canis
             return false;
         }
 
-        SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+        SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
         Debug::Log(
             "Connecting to network host %s:%u.",
             address.c_str(),
@@ -750,6 +760,9 @@ namespace Canis
         m_localClientId = 0;
         m_nextClientId = 2;
         m_players.clear();
+        m_departedPlayers.clear();
+        m_rosterSerial = 0;
+        m_sawLocalRosterEntry = false;
         m_matchScenePath.clear();
         m_matchRemainingSeconds = 0.0f;
         m_transformStates.clear();
@@ -821,7 +834,7 @@ namespace Canis
             }
         }
 
-        if (m_mode == NetworkMode::Client && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Client)
         {
             if (m_timeSeconds - m_lastServerPacket > 12.f)
             {
@@ -836,7 +849,7 @@ namespace Canis
                 SendMessageToServer("PING");
             }
         }
-        if (m_mode == NetworkMode::Host && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Host)
         {
             std::vector<std::string> expired;
             for (const auto& [peer,time] : m_peerLastPacket)
@@ -850,7 +863,7 @@ namespace Canis
             if (m_broadcastTimer >= 0.5f)
             {
                 m_broadcastTimer = 0.0f;
-                SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+                SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
             }
             return;
         }
@@ -1204,8 +1217,9 @@ namespace Canis
         if (_message.rfind("@RELAY_JOINED|", 0) == 0)
         {
             m_relayLobbyCode = ParseNumber<std::uint32_t>(_message.substr(14), m_relayLobbyCode);
+            m_lastServerPacket = m_timeSeconds;
             m_lastNetworkError.clear();
-            SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+            SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
             return;
         }
         if (_message.rfind("@RELAY_ERROR|", 0) == 0)
@@ -1220,7 +1234,7 @@ namespace Canis
         }
         if (_message == "@RELAY_CLOSED")
         {
-            m_lastNetworkError = "Relay lobby closed";
+            m_lastNetworkError = "The host left or the relay lobby closed";
             Disconnect();
             return;
         }
@@ -1230,9 +1244,12 @@ namespace Canis
             return;
 
         const std::string &type = parts[0];
-        if (m_mode == NetworkMode::Client && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Client)
         {
-            if (!m_impl->link->IsServer(_peerKey)) return;
+            const bool fromHost = m_transport == NetworkTransport::Relay ? _peerKey == "relay:1" :
+                                                                          m_impl->link->IsServer(_peerKey);
+            if (!fromHost)
+                return;
             m_lastServerPacket = m_timeSeconds;
         }
         if (m_mode == NetworkMode::Host)
@@ -1240,7 +1257,9 @@ namespace Canis
             bool known = false;
             for (const auto& [id, peer] : m_impl->clientPeerKeys) if (peer == _peerKey) known = true;
             if (!known && type != "HELLO") return;
-            if (known && type != "BYE") m_peerLastPacket[_peerKey] = m_timeSeconds;
+            if (known && type != "BYE" &&
+                (m_transport == NetworkTransport::Direct || m_peerLastPacket.contains(_peerKey) || type == "PING"))
+                m_peerLastPacket[_peerKey] = m_timeSeconds;
         }
 
         if (m_mode == NetworkMode::Host)
@@ -1268,7 +1287,10 @@ namespace Canis
                     clientId = m_nextClientId++;
                     m_impl->clientPeerKeys[clientId] = _peerKey;
                 }
-                m_peerLastPacket[_peerKey] = m_timeSeconds;
+                // Older relay clients already use relay-side keepalives.
+                if (m_transport == NetworkTransport::Direct ||
+                    (parts.size() >= 4u && parts[3] == heartbeatCapability))
+                    m_peerLastPacket[_peerKey] = m_timeSeconds;
 
                 AddOrUpdatePlayer(NetworkPlayer{ .id = clientId, .name = parts[1], .ready = true, .host = false, .connected = true });
                 Debug::Log(
@@ -1365,6 +1387,8 @@ namespace Canis
                 }
                 if (departingId != 0)
                 {
+                    if (const auto *player = FindPlayer(departingId))
+                        RememberDeparture(*player);
                     m_players.erase(
                         std::remove_if(
                             m_players.begin(),
@@ -1396,6 +1420,11 @@ namespace Canis
             }
             else if (type == "PLAYERS" && parts.size() >= 2u)
             {
+                const auto serial = parts.size() >= 3u ? ParseNumber<std::uint64_t>(parts[2], 0) : 0;
+                if ((serial && serial <= m_rosterSerial) || (!serial && m_rosterSerial))
+                    return;
+                m_rosterSerial = serial;
+                auto previous = std::move(m_players);
                 m_players.clear();
                 const std::vector<std::string> playerRows = Split(parts[1], ';');
                 for (const std::string &row : playerRows)
@@ -1413,6 +1442,17 @@ namespace Canis
                         .ready = ParseNumber<int>(fields[2], 0) != 0,
                         .host = ParseNumber<int>(fields[3], 0) != 0,
                         .connected = ParseNumber<int>(fields[4], 1) != 0 });
+                }
+                for (const auto &player : previous)
+                    if (player.connected && !FindPlayer(player.id))
+                        RememberDeparture(player);
+
+                if (m_localClientId && FindPlayer(m_localClientId))
+                    m_sawLocalRosterEntry = true;
+                else if (serial && m_sawLocalRosterEntry)
+                {
+                    m_lastNetworkError = "You lost connection to the host";
+                    Disconnect();
                 }
             }
             else if (type == "START" && parts.size() >= 3u)
@@ -1518,6 +1558,20 @@ namespace Canis
         }
     }
 
+    void NetworkSession::RememberDeparture(const NetworkPlayer &_player)
+    {
+        if (m_departedPlayers.size() >= 32)
+            m_departedPlayers.erase(m_departedPlayers.begin());
+        m_departedPlayers.push_back(_player);
+    }
+
+    std::vector<NetworkPlayer> NetworkSession::ConsumeDepartedPlayers()
+    {
+        std::vector<NetworkPlayer> departures;
+        departures.swap(m_departedPlayers);
+        return departures;
+    }
+
     void NetworkSession::BroadcastPlayers()
     {
         if (m_mode != NetworkMode::Host)
@@ -1533,6 +1587,7 @@ namespace Canis
                 (player.connected ? "1" : "0") + ";";
         }
 
+        message += "|" + std::to_string(++m_rosterSerial);
         BroadcastMessage(message);
     }
 

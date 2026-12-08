@@ -160,6 +160,7 @@ namespace Canis
         NetworkClientId GetLocalClientId() const { return m_localClientId; }
         const std::vector<NetworkPlayer>& GetPlayers() const { return m_players; }
         std::string GetStatusText() const;
+        std::vector<NetworkPlayer> ConsumeDepartedPlayers();
 
         void SetLobbyScene(const std::string &_scenePath) { m_lobbyScenePath = _scenePath; }
         const std::string& GetLobbyScene() const { return m_lobbyScenePath; }
@@ -199,6 +200,9 @@ namespace Canis
         NetworkClientId m_localClientId = 0;
         NetworkClientId m_nextClientId = 2;
         std::vector<NetworkPlayer> m_players = {};
+        std::vector<NetworkPlayer> m_departedPlayers;
+        std::uint64_t m_rosterSerial = 0;
+        bool m_sawLocalRosterEntry = false;
         std::string m_playerName = "Player";
         std::string m_lobbyScenePath = "assets/scenes/boat_lobby.scene";
         std::string m_matchScenePath = "";
@@ -229,6 +233,7 @@ namespace Canis
         void AddOrUpdatePlayer(const NetworkPlayer &_player);
         void LoadLobbyScene();
         void HandlePacket(const std::string &_message, const std::string &_peerKey);
+        void RememberDeparture(const NetworkPlayer &_player);
         void BroadcastPlayers();
         void BroadcastMessage(const std::string &_message);
         void SendMessageToServer(const std::string &_message);
