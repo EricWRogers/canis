@@ -434,9 +434,8 @@ float RectLayout::GetCanvasOverlayScaleFactor() const
     if (canvas->scaleMode == CanvasScaleMode::CONSTANT_PIXEL_SIZE)
         return 1.0f;
 
-    // Preview scalable UI as a complete reference canvas in the 2D Scene panel.
-    // Runtime width/height scaling still uses the actual Game viewport.
-    if (entity->scene.HasEditorCamera2DOverride())
+    // Scale uniformly while fitting the reference content inside the viewport.
+    if (canvas->scaleMode == CanvasScaleMode::SCALE_TO_FIT_SCREEN || entity->scene.HasEditorCamera2DOverride())
         return std::min(screenWidth / referenceWidth, screenHeight / referenceHeight);
 
     switch (canvas->scaleMode)
@@ -455,9 +454,11 @@ Vector2 RectLayout::GetCanvasOverlayLogicalSize() const
     if (entity == nullptr || !entity->scene.TryGetWindow())
         return Vector2(0.0f);
 
+    // Fit-to-screen canvases keep the viewport extent for responsive anchors in 2D.
     if (entity->scene.HasEditorCamera2DOverride())
         if (const auto* canvas = FindCanvas(); canvas && canvas->renderMode == CanvasRenderMode::SCREEN_SPACE_OVERLAY &&
-            canvas->scaleMode != CanvasScaleMode::CONSTANT_PIXEL_SIZE)
+            canvas->scaleMode != CanvasScaleMode::CONSTANT_PIXEL_SIZE &&
+            canvas->scaleMode != CanvasScaleMode::SCALE_TO_FIT_SCREEN)
             return glm::max(canvas->screenSize, Vector2(1));
 
     const float screenWidth = static_cast<float>(entity->scene.GetWindow().GetScreenWidth());

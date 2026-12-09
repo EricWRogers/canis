@@ -8355,7 +8355,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     void Editor::DrawSceneView()
     {
-        if (!m_panelMaximizer.Begin("Scene", &m_showScenePanel)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        const bool visible = m_panelMaximizer.Begin("Scene", &m_showScenePanel);
+        ImGui::PopStyleVar();
+        if (!visible) {
             m_sceneViewClicked = m_sceneViewFocused = m_gameViewHovered = false;
             m_gameViewportDrawWidth = m_gameViewportDrawHeight = 0;
             ImGui::End();
@@ -8829,7 +8832,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         // Arrow keys belong to the running game's menus, not ImGui navigation.
-        if (!m_panelMaximizer.Begin("Game", &m_showGamePanel, ImGuiWindowFlags_NoNavInputs)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        const bool visible = m_panelMaximizer.Begin("Game", &m_showGamePanel, ImGuiWindowFlags_NoNavInputs);
+        ImGui::PopStyleVar();
+        if (!visible) {
             m_playViewHovered = false;
             m_playViewportDrawWidth = m_playViewportDrawHeight = 0;
             m_scene->GetInputManager().ClearGameMouseViewport();

@@ -42,12 +42,14 @@ namespace Canis
         constexpr unsigned int CONSTANT_PIXEL_SIZE = 0u;
         constexpr unsigned int SCALE_WITH_SCREEN_WIDTH = 1u;
         constexpr unsigned int SCALE_WITH_SCREEN_HEIGHT = 2u;
+        constexpr unsigned int SCALE_TO_FIT_SCREEN = 3u;
     }
 
     static const char *CanvasScaleModeLabels[] = {
         "Constant Pixel Size",
         "Scale With Screen Width",
-        "Scale With Screen Height"};
+        "Scale With Screen Height",
+        "Scale To Fit Screen"};
 
     struct Canvas
     {
