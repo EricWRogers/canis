@@ -5,7 +5,7 @@
 
 namespace Canis
 {
-    class NetworkBehaviour : public ScriptableEntity
+    class NetworkEntity : public ScriptableEntity
     {
     public:
         using ScriptableEntity::ScriptableEntity;

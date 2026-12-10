@@ -1,5 +1,5 @@
 #include <Canis/NetworkPrefabSet.hpp>
-#include <Canis/NetworkBehaviour.hpp>
+#include <Canis/NetworkEntity.hpp>
 #include <Canis/Components.hpp>
 #include <Canis/Scene.hpp>
 
@@ -7,12 +7,12 @@ namespace Canis
 {
     namespace
     {
-        void NotifyNetworkLifecycle(Entity _entity, void (NetworkBehaviour::*_callback)())
+        void NotifyNetworkLifecycle(Entity _entity, void (NetworkEntity::*_callback)())
         {
             if (!_entity)
                 return;
             for (const auto &handle : _entity.GetScripts())
-                if (auto *script = dynamic_cast<NetworkBehaviour *>(handle.TryGet()))
+                if (auto *script = dynamic_cast<NetworkEntity *>(handle.TryGet()))
                     InvokeSignalAction(*script, [&] { (script->*_callback)(); });
         }
     }
@@ -73,7 +73,7 @@ namespace Canis
         const Entity replica = root;
         m_entities.insert_or_assign(_spawn.id, replica);
         _scene.ForceReady(root);
-        NotifyNetworkLifecycle(replica, &NetworkBehaviour::OnNetworkSpawn);
+        NotifyNetworkLifecycle(replica, &NetworkEntity::OnNetworkSpawn);
         return replica;
     }
 
@@ -84,7 +84,7 @@ namespace Canis
             return false;
         auto entity = found->second;
         m_entities.erase(found);
-        NotifyNetworkLifecycle(entity, &NetworkBehaviour::OnNetworkDespawn);
+        NotifyNetworkLifecycle(entity, &NetworkEntity::OnNetworkDespawn);
         if (entity)
         {
             entity.SetActive(false);
