@@ -12,6 +12,13 @@ struct GraphicsSettings
     int maxRenderHeight = 0;
     int shadowMapSize = 2048; // Zero disables realtime directional shadows.
     bool postEffects = true;
+#if defined(__EMSCRIPTEN__)
+    int shadowCascades = 1;
+#else
+    int shadowCascades = 2;
+#endif
+    float shadowDistance = 0; // Zero fits the existing automatic distance.
+    float shadowSoftness = 0; // Angular radius in radians. Zero uses ordinary PCF.
 };
 GraphicsSettings& GetGraphicsSettings();
 inline std::pair<int, int> GraphicsRenderSize(int width, int height, const GraphicsSettings& settings)

@@ -68,6 +68,42 @@ int main() {
         Check(fragment.find("normalize(cameraPosition - fragmentWorldPos)")!=std::string::npos,"Fresnel missing");
         loaded.nodes[1].type="Posterize";BuildShaderGraphSources(loaded,vertex,fragment);
         Check(fragment.find("floor((0.5)")!=std::string::npos,"posterization missing");
+
+        ShaderGraphDocument gloss;
+        auto power = CreateShaderGraphNode("Float", 1, {0, 0});
+        power.floatValue = 28.0f;
+        auto specular = CreateShaderGraphNode("SpecularLighting", 2, {300, 0});
+        Check(SetShaderGraphNodeInputLink(specular, "b", {1, "value"}), "Specular power link rejected");
+        gloss.nodes = {power, specular};
+        gloss.nextNodeId = 3;
+        gloss.outputColor = {2, "color"};
+        Check(SaveShaderGraphDocument(path, gloss) && LoadShaderGraphDocument(path, gloss),
+            "Specular graph round trip failed");
+        Check(GetShaderGraphNodeOutputPins(gloss.nodes[1])[0].type == ShaderGraphValueType::VEC4,
+            "Specular output must carry zero alpha for additive blending");
+        BuildShaderGraphSources(gloss, vertex, fragment);
+        Check(fragment.find("vec4(sgSpecularLighting(normalize(fragmentNormal), 28.0000), 0.0)") != std::string::npos,
+            "Specular highlight power or alpha was lost in compilation");
+        gloss.vertexPosition = {2, "color"};
+        Check(!GenerateShaderGraphAssets(path, gloss, &error) && error.find("fragment stage") != std::string::npos,
+            "Specular lighting was allowed in the vertex stage");
+
+        auto reflection = CreateShaderGraphNode("ProbeReflection", 2, {300, 0});
+        Check(GetShaderGraphNodeInputPins(reflection).size() == 3, "Probe controls are missing");
+        Check(SetShaderGraphNodeInputLink(reflection, "t", {1, "value"}), "Probe reflectance link rejected");
+        power.floatValue = 0.22f;
+        gloss.nodes = {power, reflection};
+        gloss.vertexPosition = {};
+        Check(SaveShaderGraphDocument(path, gloss) && LoadShaderGraphDocument(path, gloss),
+            "Probe reflection graph round trip failed");
+        BuildShaderGraphSources(gloss, vertex, fragment);
+        Check(fragment.find("[CANIS PROBE LIGHTING]") != std::string::npos &&
+              fragment.find("vec3(clamp(0.2200, 0.0, 1.0)), 0.0), 0.0)") != std::string::npos,
+            "Probe reflection was not compiled as an additive color using the linked reflectance");
+        gloss.vertexNormal = {2, "color"};
+        Check(!GenerateShaderGraphAssets(path, gloss, &error) && error.find("fragment stage") != std::string::npos,
+            "Probe reflection was allowed in the vertex stage");
+
         ShaderGraphDocument portal;
         auto local=CreateShaderGraphNode("LocalPosition",1,{0,0});
         auto length=CreateShaderGraphNode("Length",2,{200,0});length.inputA={1,"position"};

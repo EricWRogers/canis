@@ -13,6 +13,7 @@
 #include <Canis/AssetManager.hpp>
 #include <Canis/Components.hpp>
 #include <Canis/OpenGL.hpp>
+#include "../../TextureSamplerBinding.hpp"
 #include <Canis/Scene.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Time.hpp>
@@ -793,7 +794,6 @@ namespace Canis
         }
 
         m_colliderDebugShader = colliderShader;
-        CreateShadowMap();
         CreateSkyboxGeometry();
         CreateColliderDebugGeometry();
     }
@@ -909,7 +909,8 @@ namespace Canis
         if (m_debugGizmoVao != 0)
             glDeleteVertexArrays(1, &m_debugGizmoVao);
 
-        DestroyShadowMap();
+        ResizeShadowMap(m_nearShadow, 0);
+        ResizeShadowMap(m_farShadow, 0);
         if(m_softColorTexture) glDeleteTextures(1,&m_softColorTexture);
         m_softColorTexture=0; m_softColorWidth=m_softColorHeight=0;
         if(m_softDepthTexture) glDeleteTextures(1,&m_softDepthTexture);
@@ -1167,137 +1168,98 @@ namespace Canis
         glBindVertexArray(0);
     }
 
-    void MeshRenderer3DSystem::CreateShadowMap()
+    namespace
     {
-        if (m_shadowFramebuffer != 0 && m_shadowDepthTexture != 0)
-            return;
-
-        if (m_shadowDepthTexture != 0)
+        bool CreateShadowTarget(int size, unsigned int& framebuffer, unsigned int& texture)
         {
-            glDeleteTextures(1, &m_shadowDepthTexture);
-            m_shadowDepthTexture = 0;
+            glGenFramebuffers(1, &framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0,
+                         GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+#if defined(__EMSCRIPTEN__)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+#else
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+            const float borderColor[] = {1.f, 1.f, 1.f, 1.f};
+            glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColor);
+#endif
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+            const GLenum drawBuffer = GL_NONE;
+            glDrawBuffers(1, &drawBuffer);
+            glReadBuffer(GL_NONE);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+                return true;
+
+            glDeleteTextures(1, &texture);
+            glDeleteFramebuffers(1, &framebuffer);
+            texture = framebuffer = 0;
+            Debug::Warning("Directional shadow framebuffer incomplete (%d x %d).", size, size);
+            return false;
         }
-
-        if (m_shadowFramebuffer != 0)
-        {
-            glDeleteFramebuffers(1, &m_shadowFramebuffer);
-            m_shadowFramebuffer = 0;
-        }
-
-        glGenFramebuffers(1, &m_shadowFramebuffer);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_shadowFramebuffer);
-
-        glGenTextures(1, &m_shadowDepthTexture);
-        glBindTexture(GL_TEXTURE_2D, m_shadowDepthTexture);
-        glTexImage2D(
-            GL_TEXTURE_2D,
-            0,
-            GL_DEPTH_COMPONENT24,
-            m_shadowMapSize,
-            m_shadowMapSize,
-            0,
-            GL_DEPTH_COMPONENT,
-            GL_UNSIGNED_INT,
-            nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-        #if defined(__EMSCRIPTEN__)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        #else
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-        const float borderColor[] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColor);
-        #endif
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_shadowDepthTexture, 0);
-        #if defined(__EMSCRIPTEN__)
-        const GLenum drawBuffer = GL_NONE;
-        glDrawBuffers(1, &drawBuffer);
-        #else
-        glDrawBuffer(GL_NONE);
-        #endif
-        glReadBuffer(GL_NONE);
-
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            Debug::Warning("Directional shadow framebuffer incomplete.");
-
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
-    void MeshRenderer3DSystem::DestroyShadowMap()
+    void MeshRenderer3DSystem::ResizeShadowMap(ShadowMap &_map, int _size)
     {
-        if(m_staticShadowTexture)glDeleteTextures(1,&m_staticShadowTexture);
-        if(m_staticShadowFramebuffer)glDeleteFramebuffers(1,&m_staticShadowFramebuffer);
-        m_staticShadowTexture=m_staticShadowFramebuffer=0;
-        m_staticShadowValid=false;m_staticShadowCasters.clear();
-        if (m_shadowDepthTexture != 0)
-        {
-            glDeleteTextures(1, &m_shadowDepthTexture);
-            m_shadowDepthTexture = 0;
-        }
+        if (_map.size == _size)
+            return;
 
-        if (m_shadowFramebuffer != 0)
-        {
-            glDeleteFramebuffers(1, &m_shadowFramebuffer);
-            m_shadowFramebuffer = 0;
-        }
+        glDeleteTextures(1, &_map.texture);
+        glDeleteTextures(1, &_map.cacheTexture);
+        glDeleteFramebuffers(1, &_map.framebuffer);
+        glDeleteFramebuffers(1, &_map.cacheFramebuffer);
+        _map = {};
+        _map.size = _size;
+        if (_size == 0)
+            return;
+
+        GLint draw = 0, read = 0, texture = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+        CreateShadowTarget(_size, _map.framebuffer, _map.texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
     }
 
     void MeshRenderer3DSystem::RenderDirectionalShadowMap(
-        entt::registry &_registry,
-        const Matrix4 &_projection,
-        const Matrix4 &_view,
-        const Vector3 &_cameraPosition,
-        float _cameraFarClip,
-        const Vector3 &_directionalLightDirection,
-        bool _useDirectionalLight)
+        ShadowMap &_map, entt::registry &_registry, const Matrix4 &_inverseProjection,
+        const Matrix4 &_inverseView, const Vector3 &_cameraPosition, const Vector3 &_lightDirection,
+        float _reach, float _minimumExtent, float _snapDistance, float _minimumDepth)
     {
-        RenderMetrics::Scope timing("Directional shadows");
-        if (m_shadowShader == nullptr || m_shadowFramebuffer == 0 || m_shadowDepthTexture == 0 || !_useDirectionalLight)
-        {
-            m_shadowLightSpaceMatrix = Matrix4(1.0f);
-            return;
-        }
-
-        if (!m_shadowShader->IsLinked())
-        {
-            m_shadowShader->AddAttribute("vertexPosition");
-            m_shadowShader->AddAttribute("vertexNormal");
-            m_shadowShader->AddAttribute("vertexUV");
-            m_shadowShader->Link();
-        }
-
         const Vector3 worldUp = Vector3(0.0f, 1.0f, 0.0f);
-        const Vector3 lightUp = (std::abs(glm::dot(_directionalLightDirection, worldUp)) > 0.95f)
+        const Vector3 lightUp = (std::abs(glm::dot(_lightDirection, worldUp)) > 0.95f)
             ? Vector3(0.0f, 0.0f, 1.0f)
             : worldUp;
-        float shadowExtent = std::clamp(_cameraFarClip * 0.1f, 20.0f, 120.0f);
+        float shadowExtent = _minimumExtent;
         Vector3 focus = _cameraPosition;
         // Fit a bounded slice of the visible frustum, rather than centering the
         // map on the camera itself. Orbit cameras can be well outside the scene
         // they are looking at. A sphere keeps coverage stable as the view turns.
-        const float reach = std::min(_cameraFarClip, std::clamp(_cameraFarClip * .5f, 40.f, 120.f));
-        const Matrix4 inverseProjection = glm::inverse(_projection);
         std::array<Vector3, 8> corners{};
         Vector3 center(0);
         bool valid = true;
         for (int i = 0; i < 4; ++i)
         {
             const float x = (i & 1) ? 1.f : -1.f, y = (i & 2) ? 1.f : -1.f;
-            const Vector4 nearPoint = inverseProjection * Vector4(x, y, -1, 1);
+            const Vector4 nearPoint = _inverseProjection * Vector4(x, y, -1, 1);
             // An interior clip plane also supports infinite-far projections.
-            const Vector4 middlePoint = inverseProjection * Vector4(x, y, 0, 1);
+            const Vector4 middlePoint = _inverseProjection * Vector4(x, y, 0, 1);
             if (std::abs(nearPoint.w) < 1e-6f || std::abs(middlePoint.w) < 1e-6f) { valid = false; break; }
             const Vector3 near = Vector3(nearPoint) / nearPoint.w;
             const Vector3 middle = Vector3(middlePoint) / middlePoint.w;
             const float depth = near.z - middle.z;
             if (std::abs(depth) < 1e-6f) { valid = false; break; }
             corners[i] = near;
-            corners[i + 4] = near + (middle - near) * std::max(0.f, (reach + near.z) / depth);
+            corners[i + 4] = near + (middle - near) * std::max(0.f, (_reach + near.z) / depth);
             center += corners[i] + corners[i + 4];
         }
         if (valid)
@@ -1307,23 +1269,23 @@ namespace Canis
             for (const auto &corner : corners) radius = std::max(radius, glm::length(corner - center));
             if (std::isfinite(radius) && radius > 0)
             {
-                focus += Vector3(glm::inverse(_view) * Vector4(center, 0));
-                // Reserve room for the existing 8m grid snap and PCF footprint.
-                shadowExtent = std::max(20.f, std::ceil(radius + 8.f));
+                focus += Vector3(_inverseView * Vector4(center, 0));
+                // Leave room for snapping and the filter footprint.
+                shadowExtent = std::max(_minimumExtent, std::ceil(radius + _snapDistance));
             }
         }
-        const float shadowDistance = std::max(50.0f, shadowExtent * 2.0f);
+        const float shadowDistance = std::max(_minimumDepth, shadowExtent * 2.0f);
         // Keep world-space shadow texels stationary during sub-texel motion.
-        const Matrix4 lightOrientation = glm::lookAt(Vector3(0.0f), _directionalLightDirection, lightUp);
+        const Matrix4 lightOrientation = glm::lookAt(Vector3(0.0f), _lightDirection, lightUp);
         Vector3 centerInLight = Vector3(lightOrientation * Vector4(focus, 1.0f));
-        const float worldUnitsPerTexel = (shadowExtent * 2.0f) / m_shadowMapSize;
+        const float worldUnitsPerTexel = (shadowExtent * 2.0f) / _map.size;
         // Integral texel blocks keep world-space texels aligned while allowing a
-        // static shadow bake to survive normal head motion inside an 8m region.
-        const float stableStep=std::max(1.f,std::floor(8.f/worldUnitsPerTexel))*worldUnitsPerTexel;
+        // static shadow bake to survive camera movement within a snapped region.
+        const float stableStep=std::max(1.f,std::floor(_snapDistance/worldUnitsPerTexel))*worldUnitsPerTexel;
         for(int axis=0;axis<3;++axis)
             centerInLight[axis]=std::round(centerInLight[axis]/stableStep)*stableStep;
         const Vector3 shadowCenter = Vector3(glm::inverse(lightOrientation) * Vector4(centerInLight, 1.0f));
-        const Vector3 lightPosition = shadowCenter - (_directionalLightDirection * shadowDistance);
+        const Vector3 lightPosition = shadowCenter - (_lightDirection * shadowDistance);
 
         const Matrix4 lightView = glm::lookAt(lightPosition, shadowCenter, lightUp);
         const Matrix4 lightProjection = glm::ortho(
@@ -1333,12 +1295,14 @@ namespace Canis
             shadowExtent,
             0.1f,
             shadowDistance * 2.0f);
-        m_shadowLightSpaceMatrix = lightProjection * lightView;
+        _map.matrix = lightProjection * lightView;
+        _map.scale = {worldUnitsPerTexel, shadowDistance * 2.f - .1f};
 
         GLint previousViewport[4] = { 0, 0, 0, 0 };
-        GLint previousFramebuffer = 0;
+        GLint previousDrawFramebuffer = 0, previousReadFramebuffer = 0;
         glGetIntegerv(GL_VIEWPORT, previousViewport);
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFramebuffer);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
 
         const bool depthTestEnabled = glIsEnabled(GL_DEPTH_TEST);
         const bool blendEnabled = glIsEnabled(GL_BLEND);
@@ -1351,9 +1315,8 @@ namespace Canis
 #endif
         const bool scissorWasEnabled = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
-        glBindFramebuffer(GL_FRAMEBUFFER, m_shadowFramebuffer);
-        glViewport(0, 0, m_shadowMapSize, m_shadowMapSize);
-        glClear(GL_DEPTH_BUFFER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, _map.framebuffer);
+        glViewport(0, 0, _map.size, _map.size);
 
         glEnable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
@@ -1365,7 +1328,7 @@ namespace Canis
         glPolygonOffset(1.1f, 1.0f);
 
         m_shadowShader->Use();
-        m_shadowShader->SetMat4("lightSpaceMatrix", m_shadowLightSpaceMatrix);
+        m_shadowShader->SetMat4("lightSpaceMatrix", _map.matrix);
         RenderMetrics::ShadowPass(true);
         using ShadowKey=std::tuple<i32,i32,bool>;
         std::map<ShadowKey,std::vector<Matrix4>> shadowBatches;
@@ -1380,42 +1343,34 @@ namespace Canis
         };
         const char* disabledCache=std::getenv("CANIS_DISABLE_STATIC_SHADOW_CACHE");
         bool cacheEnabled=(!scene || scene->GetBakingSettings().staticShadows) && (!disabledCache || std::string(disabledCache)!="1");
+        if (cacheEnabled && !_map.cacheTexture)
+        {
+            GLint texture = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+            cacheEnabled = CreateShadowTarget(_map.size, _map.cacheFramebuffer, _map.cacheTexture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glBindFramebuffer(GL_FRAMEBUFFER, _map.framebuffer);
+        }
         std::vector<StaticShadowCaster> staticCasters;
-        for(const auto& candidate:m_batchCache->candidates) {
-            const auto& model=_registry.get<Model>(candidate.handle);
-            if(model.castShadow && isStatic(candidate))
-                staticCasters.push_back({AssetManager::GetModel(ShadowModelId(candidate.handle,model)),AssetManager::GetModel(ShadowModelId(candidate.handle,model))->GetGeometryRevision(),model.nodeIndex,
-                    model.applyNodeTransform,RenderMatrix(candidate.handle,_registry.get<Transform>(candidate.handle))});
-        }
-        if(cacheEnabled && !m_staticShadowTexture) {
-            glGenTextures(1,&m_staticShadowTexture);glBindTexture(GL_TEXTURE_2D,m_staticShadowTexture);
-            glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,m_shadowMapSize,m_shadowMapSize,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-            glGenFramebuffers(1,&m_staticShadowFramebuffer);glBindFramebuffer(GL_FRAMEBUFFER,m_staticShadowFramebuffer);
-            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,m_staticShadowTexture,0);
-#if defined(__EMSCRIPTEN__)
-            const GLenum cacheDrawBuffer=GL_NONE;glDrawBuffers(1,&cacheDrawBuffer);
-#else
-            glDrawBuffer(GL_NONE);
-#endif
-            glReadBuffer(GL_NONE);
-            cacheEnabled=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
-            glBindFramebuffer(GL_FRAMEBUFFER,m_shadowFramebuffer);
-            if(!cacheEnabled) {
-                glDeleteTextures(1,&m_staticShadowTexture);m_staticShadowTexture=0;
-                glDeleteFramebuffers(1,&m_staticShadowFramebuffer);m_staticShadowFramebuffer=0;
-                m_staticShadowValid=false;
+        if (cacheEnabled)
+            for (const auto& candidate : m_batchCache->candidates)
+            {
+                const auto &model = _registry.get<Model>(candidate.handle);
+                if (model.castShadow && isStatic(candidate))
+                    if (auto* asset = AssetManager::GetModel(ShadowModelId(candidate.handle, model)))
+                        staticCasters.push_back({asset, asset->GetGeometryRevision(), model.nodeIndex,
+                            model.applyNodeTransform, RenderMatrix(candidate.handle, _registry.get<Transform>(candidate.handle))});
             }
-        }
-        const bool cacheHit=cacheEnabled && m_staticShadowValid && staticCasters==m_staticShadowCasters &&
-            m_shadowLightSpaceMatrix==m_staticShadowMatrix && m_staticShadowProgram==m_shadowShader->GetProgramID();
+        const bool cacheHit=cacheEnabled && _map.cacheValid && staticCasters==_map.cachedCasters &&
+            _map.matrix==_map.cacheMatrix && _map.cacheProgram==m_shadowShader->GetProgramID();
         if(cacheHit) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER,m_staticShadowFramebuffer);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,m_shadowFramebuffer);
-            glBlitFramebuffer(0,0,m_shadowMapSize,m_shadowMapSize,0,0,m_shadowMapSize,m_shadowMapSize,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER,m_shadowFramebuffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,_map.cacheFramebuffer);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,_map.framebuffer);
+            glBlitFramebuffer(0,0,_map.size,_map.size,0,0,_map.size,_map.size,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER,_map.framebuffer);
         }
-        m_batchCache->visibility.Query(m_shadowLightSpaceMatrix,m_batchCache->candidates.size(),m_batchCache->hiddenCandidates);
+        else glClear(GL_DEPTH_BUFFER_BIT);
+        m_batchCache->visibility.Query(_map.matrix,m_batchCache->candidates.size(),m_batchCache->hiddenCandidates);
         // Cache contains only static depth; dynamic casters are composed every frame.
         for(int phase=0;phase<2;++phase) {
         if(phase==0 && cacheHit)continue;
@@ -1427,15 +1382,17 @@ namespace Canis
             const auto entityHandle = candidate.handle;
             Transform &transform = modelView.get<Transform>(entityHandle);
             Model &modelRenderer = modelView.get<Model>(entityHandle);
-            ModelAsset *model = AssetManager::GetModel(ShadowModelId(entityHandle,modelRenderer));
             if (!modelRenderer.castShadow || isStatic(candidate)!=(phase==0)) continue;
 
-            if (hidden || (candidate.cullable && BoundsOutsideFrustum(m_shadowLightSpaceMatrix*RenderMatrix(entityHandle,transform),candidate.minimum,candidate.maximum))) {
+            if (hidden || (candidate.cullable && BoundsOutsideFrustum(_map.matrix*RenderMatrix(entityHandle,transform),candidate.minimum,candidate.maximum))) {
                 RenderMetrics::Cull(true);continue;
             }
+            const int shadowModel = ShadowModelId(entityHandle, modelRenderer);
+            auto *model = AssetManager::GetModel(shadowModel);
+            if (!model) continue;
             if (shadowInstancing && !model->HasDeformingGeometry() &&
                 !_registry.try_get<ModelAnimation>(entityHandle)) {
-                shadowBatches[{ShadowModelId(entityHandle,modelRenderer),modelRenderer.nodeIndex,modelRenderer.applyNodeTransform}].push_back(RenderMatrix(entityHandle,transform));
+                shadowBatches[{shadowModel,modelRenderer.nodeIndex,modelRenderer.applyNodeTransform}].push_back(RenderMatrix(entityHandle,transform));
                 continue;
             }
 
@@ -1471,15 +1428,15 @@ namespace Canis
             if(auto* model=AssetManager::GetModel(std::get<0>(key)))
                 model->DrawInstanced(*m_shadowShader,matrices,-1,Color(1.f),std::get<1>(key),std::get<2>(key));
         if(phase==0 && cacheEnabled) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER,m_shadowFramebuffer);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,m_staticShadowFramebuffer);
-            glBlitFramebuffer(0,0,m_shadowMapSize,m_shadowMapSize,0,0,m_shadowMapSize,m_shadowMapSize,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER,m_shadowFramebuffer);
-            m_staticShadowCasters=staticCasters;m_staticShadowMatrix=m_shadowLightSpaceMatrix;
-            m_staticShadowProgram=m_shadowShader->GetProgramID();m_staticShadowValid=true;
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,_map.framebuffer);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,_map.cacheFramebuffer);
+            glBlitFramebuffer(0,0,_map.size,_map.size,0,0,_map.size,_map.size,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER,_map.framebuffer);
+            _map.cachedCasters=std::move(staticCasters);_map.cacheMatrix=_map.matrix;
+            _map.cacheProgram=m_shadowShader->GetProgramID();_map.cacheValid=true;
         }
         }
-        if(!cacheEnabled)m_staticShadowValid=false;
+        if(!cacheEnabled)_map.cacheValid=false;
         RenderMetrics::ShadowPass(false);
         m_shadowShader->UnUse();
 
@@ -1504,7 +1461,8 @@ namespace Canis
             glDisable(GL_DEPTH_TEST);
 
         glCullFace(GL_BACK);
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDrawFramebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
         glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
         if (scissorWasEnabled) glEnable(GL_SCISSOR_TEST);
 #ifndef __EMSCRIPTEN__
@@ -1606,7 +1564,7 @@ namespace Canis
         // The sky runs after opaque depth and before transparent rain. Preserve
         // material samplers/program state when called between those passes.
         GLint samplers[3]{}, previousNoise = 0;
-        for (int unit = 0; unit < 3; ++unit) { glGetIntegeri_v(GL_SAMPLER_BINDING, unit, &samplers[unit]); glBindSampler(unit, 0); }
+        for (int unit = 0; unit < 3; ++unit) { samplers[unit] = TextureSamplerBinding(unit); glBindSampler(unit, 0); }
         glActiveTexture(GL_TEXTURE2);
         glGetIntegerv(GL_TEXTURE_BINDING_3D, &previousNoise);
         if (drawClouds) CreateCloudNoiseTexture();
@@ -1699,11 +1657,11 @@ namespace Canis
 #if !defined(__EMSCRIPTEN__)
                     if(GLEW_VERSION_4_0 || GLEW_ARB_texture_cube_map_array)glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP_ARRAY,&arrays[i]);
 #endif
-                    glGetIntegeri_v(GL_SAMPLER_BINDING,8+i,&samplers[i]);
+                    samplers[i] = TextureSamplerBinding(8+i);
                 }
 #if !defined(__EMSCRIPTEN__)
                 glActiveTexture(GL_TEXTURE14);glGetIntegerv(GL_TEXTURE_BINDING_BUFFER,&lightingBuffer);
-                glGetIntegeri_v(GL_SAMPLER_BINDING,14,&lightingSampler);
+                lightingSampler = TextureSamplerBinding(14);
 #endif
                 glActiveTexture(active);
             }
@@ -1743,24 +1701,45 @@ namespace Canis
         struct MaterialSamplerScope
         {
             GLint previous[6]{};
-            GLint previousShadowSampler = 0;
-            explicit MaterialSamplerScope(GLuint sampler)
+            GLint previousShadowSampler = 0, previousNearSampler = 0, previousNearTexture = 0;
+            bool nearShadow;
+            explicit MaterialSamplerScope(GLuint sampler, unsigned int nearTexture) : nearShadow(nearTexture != 0)
             {
                 // Imported normal maps occupy unit 5 and need the same smooth
                 // filtering as albedo/PBR maps, especially on wet highlights.
                 for (GLuint unit = 0; unit < 6; ++unit)
                 {
-                    glGetIntegeri_v(GL_SAMPLER_BINDING, unit, &previous[unit]);
+                    previous[unit] = TextureSamplerBinding(unit);
                     glBindSampler(unit, sampler);
                 }
-                glGetIntegeri_v(GL_SAMPLER_BINDING, 6, &previousShadowSampler);
+                previousShadowSampler = TextureSamplerBinding(6);
                 glBindSampler(6, 0);
+                if (nearShadow)
+                {
+                    GLint active = 0;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                    glActiveTexture(GL_TEXTURE12);
+                    previousNearSampler = TextureSamplerBinding(12);
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousNearTexture);
+                    glBindSampler(12, 0);
+                    glBindTexture(GL_TEXTURE_2D, nearTexture);
+                    glActiveTexture(active);
+                }
             }
             ~MaterialSamplerScope()
             {
                 for (GLuint unit = 0; unit < 6; ++unit)
                     glBindSampler(unit, static_cast<GLuint>(previous[unit]));
                 glBindSampler(6, static_cast<GLuint>(previousShadowSampler));
+                if (nearShadow)
+                {
+                    GLint active = 0;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                    glActiveTexture(GL_TEXTURE12);
+                    glBindTexture(GL_TEXTURE_2D, previousNearTexture);
+                    glBindSampler(12, previousNearSampler);
+                    glActiveTexture(active);
+                }
             }
         };
         if(!m_batchCache)m_batchCache=std::make_shared<MeshRendererCache>();
@@ -1928,35 +1907,61 @@ namespace Canis
             directionalLight.mode=LightMode::Baked;
         }
         std::vector<PointLightState> pointLights = GatherPointLights(_registry, cameraPosition);
-        const int requestedShadowSize = scene->GetVRCamera().enabled
-            ? 2048 : std::clamp(GetGraphicsSettings().shadowMapSize, 0, 2048);
-        if (requestedShadowSize != m_shadowMapSize)
+        const auto& graphics = GetGraphicsSettings();
+        const bool vr = scene->GetVRCamera().enabled;
+        const bool stereo = m_stereoFrame && vr;
+        const int shadowSize = vr ? 2048 : std::clamp(graphics.shadowMapSize, 0, 2048);
+        const bool renderShadows = shadowSize > 0 && directionalLight.enabled &&
+            directionalLight.mode != LightMode::Baked && m_shadowShader;
+        if (renderShadows && !m_shadowShader->IsLinked())
         {
-            GLint draw = 0, read = 0;
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-            DestroyShadowMap();
-            m_shadowMapSize = requestedShadowSize;
-            if (m_shadowMapSize > 0) CreateShadowMap();
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+            m_shadowShader->AddAttribute("vertexPosition");
+            m_shadowShader->AddAttribute("vertexNormal");
+            m_shadowShader->AddAttribute("vertexUV");
+            m_shadowShader->Link();
         }
-        const bool directionalShadows = m_shadowMapSize > 0 && directionalLight.enabled &&
-            directionalLight.mode != LightMode::Baked;
 
-        const bool stereo = m_stereoFrame && scene->GetVRCamera().enabled;
+        const float automaticReach = std::clamp(cameraFarClip * .5f, 40.f, 120.f);
+        const bool useViewportShadows = !vr && !m_capturingProbe;
+        const float reach = std::min(cameraFarClip, useViewportShadows &&
+            std::isfinite(graphics.shadowDistance) && graphics.shadowDistance > 0.f
+                ? std::max(1.f, graphics.shadowDistance) : automaticReach);
+        const float nearEnd = std::min(24.f, reach / 3.f);
+
+        // Texture unit 12 is available when reflection probes share one cube
+        // array. Keep one shadow map on the individual-probe and stereo paths.
+        bool requestNear = false;
+#if !defined(__EMSCRIPTEN__)
+        requestNear = useViewportShadows && graphics.shadowCascades > 1 && reach >= 12.f &&
+            (GLEW_VERSION_4_0 || GLEW_ARB_texture_cube_map_array);
+#endif
         if (!stereo || !m_stereoShadowReady)
         {
-            RenderDirectionalShadowMap(
-                _registry,
-                projection,
-                view,
-                stereo ? m_stereoShadowCenter : cameraPosition,
-                cameraFarClip,
-                directionalLight.direction,
-                directionalShadows);
+            RenderMetrics::Scope timing("Directional shadows");
+            if (renderShadows || !m_capturingProbe)
+                ResizeShadowMap(m_farShadow, renderShadows ? shadowSize : 0);
+            // Probe captures are nested and should not discard the main view's allocation.
+            if (!m_capturingProbe)
+                ResizeShadowMap(m_nearShadow, renderShadows && requestNear ? shadowSize : 0);
+            if (renderShadows && m_farShadow.texture)
+            {
+                const Matrix4 inverseProjection = glm::inverse(projection);
+                const Matrix4 inverseView = glm::inverse(view);
+                RenderDirectionalShadowMap(m_farShadow, _registry, inverseProjection, inverseView,
+                    stereo ? m_stereoShadowCenter : cameraPosition, directionalLight.direction, reach, 20.f, 8.f, 50.f);
+                if (requestNear && m_nearShadow.texture)
+                    RenderDirectionalShadowMap(m_nearShadow, _registry, inverseProjection, inverseView,
+                        cameraPosition, directionalLight.direction, nearEnd, 4.f, 2.f, (m_farShadow.scale.y + .1f) * .5f);
+            }
             if (stereo) m_stereoShadowReady = true;
         }
+        const bool directionalShadows = renderShadows && m_farShadow.texture != 0;
+        const bool nearShadowReady = directionalShadows && requestNear && m_nearShadow.texture != 0;
+        const Matrix4 worldFromShadow = directionalShadows && useViewportShadows ? glm::inverse(m_farShadow.matrix) : Matrix4(1);
+        const Matrix4 nearFromFar = nearShadowReady ? m_nearShadow.matrix * worldFromShadow : Matrix4(1);
+        const Vector4 shadowViewDepth = -glm::transpose(view * worldFromShadow)[2];
+        const float shadowSoftness = std::isfinite(graphics.shadowSoftness) && useViewportShadows
+            ? std::clamp(graphics.shadowSoftness, 0.f, .1f) : 0.f;
 
 #ifndef __EMSCRIPTEN__
         if (m_stereoPass == 1) {
@@ -1971,7 +1976,7 @@ namespace Canis
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-        MaterialSamplerScope materialSamplers(m_materialSampler);
+        MaterialSamplerScope materialSamplers(m_materialSampler, nearShadowReady ? m_nearShadow.texture : 0);
 
         Shader *currentShader = nullptr;
         bool softDepthReady = false, softColorReady = false;
@@ -2113,19 +2118,34 @@ namespace Canis
                 currentShader->SetVec3("directionalLightDirection", directionalLight.direction);
                 currentShader->SetVec3("directionalLightColor", directionalLight.color);
                 currentShader->SetFloat("directionalLightIntensity", directionalLight.intensity);
-                currentShader->SetBool("useDirectionalShadow", directionalShadows && m_shadowDepthTexture != 0);
-                currentShader->SetMat4("directionalLightSpaceMatrix", m_shadowLightSpaceMatrix);
-                // Material maps occupy 0-5, embedded emission uses 7 and probes
-                // use 8-11. Normal maps must never replace the shadow texture.
+                currentShader->SetBool("useDirectionalShadow", directionalShadows);
+                currentShader->SetMat4("directionalLightSpaceMatrix", m_farShadow.matrix);
+                // Material maps occupy 0–5 and embedded emission uses 7.
                 currentShader->SetInt("directionalShadowMap", 6);
                 glActiveTexture(GL_TEXTURE6);
-                glBindTexture(GL_TEXTURE_2D, m_shadowDepthTexture);
+                glBindTexture(GL_TEXTURE_2D, m_farShadow.texture);
                 // Raw depth/manual PCF and hardware comparison samplers require
                 // different texture state. Mixing them produces undefined reads.
                 const bool comparison = currentShader->GetUniformType("directionalShadowMap") == GL_SAMPLER_2D_SHADOW;
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, comparison ? GL_COMPARE_REF_TO_TEXTURE : GL_NONE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, comparison ? GL_LINEAR : GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, comparison ? GL_LINEAR : GL_NEAREST);
+                if (m_farShadow.texture)
+                {
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, comparison ? GL_COMPARE_REF_TO_TEXTURE : GL_NONE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, comparison ? GL_LINEAR : GL_NEAREST);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, comparison ? GL_LINEAR : GL_NEAREST);
+                }
+                if (currentShader->GetUniformType("canisNearShadowMap") == GL_SAMPLER_2D)
+                {
+                    const bool useNear = nearShadowReady && !comparison &&
+                        currentShader->GetUniformType("canisProbeMap4") != GL_SAMPLER_CUBE;
+                    currentShader->SetInt("canisNearShadowMap", useNear ? 12 : 6);
+                    currentShader->SetMat4("canisNearShadowFromFar", nearFromFar);
+                    currentShader->SetVec4("canisShadowViewDepth", shadowViewDepth);
+                    currentShader->SetVec4("canisShadowRanges", Vector4(
+                        useNear ? nearEnd * .75f : 0.f, useNear ? nearEnd : 0.f,
+                        reach * .85f, useViewportShadows ? reach : 0.f));
+                    currentShader->SetVec4("canisShadowScale", Vector4(m_farShadow.scale, m_nearShadow.scale));
+                    currentShader->SetFloat("canisShadowSoftness", shadowSoftness);
+                }
 
                 currentShader->SetInt("pointLightCount", static_cast<int>(pointLights.size()));
                 for (size_t lightIndex = 0; lightIndex < pointLights.size(); ++lightIndex)
@@ -2833,10 +2853,10 @@ namespace Canis
             glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&savedRead);
             glGetIntegerv(GL_ACTIVE_TEXTURE,&savedActive);
             glActiveTexture(GL_TEXTURE14);glGetIntegerv(GL_TEXTURE_BINDING_2D,&savedColorTexture);
-            glGetIntegeri_v(GL_SAMPLER_BINDING,14,&savedColorSampler);
+            savedColorSampler = TextureSamplerBinding(14);
             if(wantsColor)glBindSampler(14,0);
             glActiveTexture(GL_TEXTURE15);glGetIntegerv(GL_TEXTURE_BINDING_2D,&savedTexture);
-            glGetIntegeri_v(GL_SAMPLER_BINDING,15,&savedSampler);glBindSampler(15,0);
+            savedSampler = TextureSamplerBinding(15);glBindSampler(15,0);
             if(samples<=1 && softDepthViewport[2]>0 && softDepthViewport[3]>0) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,drawFramebuffer);
                 if(wantsColor) {

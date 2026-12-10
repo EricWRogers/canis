@@ -6,6 +6,7 @@
 #include <Canis/Yaml.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/OpenGL.hpp>
+#include "TextureSamplerBinding.hpp"
 #include <Canis/IOManager.hpp>
 #include <Canis/AssetManager.hpp>
 #include <Canis/ShaderGraph.hpp>
@@ -3412,7 +3413,7 @@ namespace Canis
             {
                 if (!binding.captured)
                 {
-                    glGetIntegeri_v(GL_SAMPLER_BINDING, unit, &binding.previous);
+                    binding.previous = TextureSamplerBinding(unit);
                     binding.captured = true;
                 }
                 if (binding.previous && !binding.overridden)

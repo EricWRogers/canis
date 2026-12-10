@@ -574,7 +574,37 @@ namespace Canis
 
             ExpressionResult result = {};
 
-            if (_node.type == "ToonLighting" || _node.type == "Fresnel")
+            if (_node.type == "ProbeReflection")
+            {
+                if (_context.stage != ShaderGraphBuildStage::Fragment)
+                    throw std::runtime_error("ProbeReflection is only available in the fragment stage.");
+                const auto normal = BuildLinkExpression(_context, _node.inputA,
+                    {ShaderGraphValueType::VEC3, "fragmentNormal"});
+                const auto roughness = BuildLinkExpression(_context, _node.inputB,
+                    {ShaderGraphValueType::FLOAT, FormatFloatLiteral(_node.floatValue)});
+                const auto reflectance = BuildLinkExpression(_context, _node.inputT,
+                    {ShaderGraphValueType::FLOAT, "0.04"});
+                result = {ShaderGraphValueType::VEC4,
+                    "vec4(CanisProbeLighting(fragmentWorldPos, normalize(" +
+                        ConvertExpression(normal, ShaderGraphValueType::VEC3) +
+                        "), normalize(cameraPosition - fragmentWorldPos), vec3(0.0), " +
+                        ConvertExpression(roughness, ShaderGraphValueType::FLOAT) +
+                        ", vec3(clamp(" + ConvertExpression(reflectance, ShaderGraphValueType::FLOAT) +
+                        ", 0.0, 1.0)), 0.0), 0.0)"};
+            }
+            else if (_node.type == "SpecularLighting")
+            {
+                if (_context.stage != ShaderGraphBuildStage::Fragment)
+                    throw std::runtime_error("SpecularLighting is only available in the fragment stage.");
+                const auto normal = BuildLinkExpression(_context, _node.inputA,
+                    {ShaderGraphValueType::VEC3, "normalize(fragmentNormal)"});
+                const auto power = BuildLinkExpression(_context, _node.inputB,
+                    {ShaderGraphValueType::FLOAT, FormatFloatLiteral(_node.floatValue)});
+                result = {ShaderGraphValueType::VEC4,
+                    "vec4(sgSpecularLighting(" + ConvertExpression(normal, ShaderGraphValueType::VEC3) +
+                        ", " + ConvertExpression(power, ShaderGraphValueType::FLOAT) + "), 0.0)"};
+            }
+            else if (_node.type == "ToonLighting" || _node.type == "Fresnel")
             {
                 if(_context.stage!=ShaderGraphBuildStage::Fragment)
                     throw std::runtime_error(_node.type+" is only available in the fragment stage.");
@@ -922,6 +952,11 @@ namespace Canis
                 << "uniform float ambientLightIntensity;\n"
                 << "uniform float TIME;\n";
 
+            if (std::any_of(_document.nodes.begin(), _document.nodes.end(), [](const ShaderGraphNode &node) {
+                    return node.type == "ProbeReflection";
+                }))
+                shader << "[CANIS PROBE LIGHTING]\n";
+
             for (const TextureUniformInfo &uniform : context.textureUniforms)
                 shader << "uniform sampler2D " << uniform.uniformName << ";\n";
             for (const PropertyUniformInfo &uniform : context.propertyUniforms)
@@ -969,6 +1004,7 @@ vec4 sgSceneColor(vec2 uv) {
             shader
                 << R"GLSL(
 [CANIS DIRECT LIGHTING]
+[CANIS SHADOW SAMPLING]
 uniform vec3 cameraPosition;
 uniform bool useDirectionalLight;
 uniform bool useDirectionalShadow;
@@ -976,7 +1012,7 @@ uniform vec3 directionalLightDirection;
 uniform vec3 directionalLightColor;
 uniform float directionalLightIntensity;
 uniform mat4 directionalLightSpaceMatrix;
-uniform highp sampler2DShadow directionalShadowMap;
+uniform sampler2D directionalShadowMap;
 uniform int pointLightCount;
 uniform vec3 pointLightPositions[CANIS_MAX_POINT_LIGHTS];
 uniform vec3 pointLightColors[CANIS_MAX_POINT_LIGHTS];
@@ -986,9 +1022,8 @@ float sgShadow(vec3 n, vec3 l) {
     if(!useDirectionalShadow)return 1.0;
     vec4 p=directionalLightSpaceMatrix*vec4(fragmentWorldPos,1.0);
     vec3 q=p.xyz/max(p.w,0.00001)*0.5+0.5;
-    if(any(lessThan(q,vec3(0.0))) || any(greaterThan(q,vec3(1.0))))return 1.0;
-    float bias=max(0.00005*(1.0-clamp(dot(n,l),0.0,1.0)),0.00001);
-    return texture(directionalShadowMap,vec3(q.xy,q.z-bias));
+    float bias=max(0.0008*(1.0-dot(n,l)),0.0006);
+    return 1.0-CanisSampleDirectionalShadow(directionalShadowMap,q,bias);
 }
 float sgBand(float value,float bands) {
     float steps=max(floor(bands),2.0)-1.0;
@@ -1015,7 +1050,43 @@ vec3 sgToonLighting(vec3 normal,float bands,float pointSoftness) {
 vec3 sgToonLighting(vec3 normal,float bands) {
     return sgToonLighting(normal,bands,0.0);
 }
-)GLSL"
+)GLSL";
+
+            if (std::any_of(_document.nodes.begin(), _document.nodes.end(), [](const ShaderGraphNode &node) {
+                    return node.type == "SpecularLighting";
+                }))
+                shader << R"GLSL(
+float sgSpecularTerm(vec3 n, vec3 viewDir, vec3 lightDir, float power) {
+    vec3 halfway = viewDir + lightDir;
+    halfway *= inversesqrt(max(dot(halfway, halfway), 0.000001));
+    float facingLight = max(dot(n, lightDir), 0.0);
+    return pow(max(dot(n, halfway), 0.0), power) * facingLight;
+}
+vec3 sgSpecularLighting(vec3 normal, float power) {
+    vec3 n = normalize(normal);
+    vec3 viewDir = normalize(cameraPosition - fragmentWorldPos);
+    power = clamp(power, 1.0, 256.0);
+    vec3 highlight = vec3(0.0);
+    if (useDirectionalLight && CanisDirectLightVisible(directionalLightMode, false)) {
+        vec3 l = normalize(-directionalLightDirection);
+        highlight += directionalLightColor * directionalLightIntensity *
+            sgSpecularTerm(n, viewDir, l, power) * sgShadow(n, l);
+    }
+    for (int i = 0; i < pointLightCount && i < CANIS_MAX_POINT_LIGHTS; ++i) {
+        vec3 delta = pointLightPositions[i] - fragmentWorldPos;
+        float distanceToLight = length(delta);
+        float falloff = max(1.0 - distanceToLight / max(pointLightRanges[i], 0.001), 0.0);
+        if (falloff <= 0.0)
+            continue;
+        vec3 l = delta / max(distanceToLight, 0.001);
+        highlight += pointLightColors[i] * pointLightIntensities[i] * falloff * falloff *
+            sgSpecularTerm(n, viewDir, l, power) * CanisLightAttenuation(i, delta, false);
+    }
+    return highlight;
+}
+)GLSL";
+
+            shader
                 << "\n"
                 << "out vec4 color;\n\n"
                 << "void main()\n"
@@ -1128,6 +1199,8 @@ vec3 sgToonLighting(vec3 normal,float bands) {
         node.type = _type;
         node.position = _position;
         if(_type=="ToonLighting" || _type=="Posterize" || _type=="Fresnel")node.floatValue=3.0f;
+        if (_type == "SpecularLighting") node.floatValue = 24.0f;
+        if (_type == "ProbeReflection") node.floatValue = 0.2f;
 
         if (_type == "Float")
         {
@@ -1525,6 +1598,8 @@ vec3 sgToonLighting(vec3 normal,float bands) {
         if (_type == "Divide") return "Divide";
         if (_type == "Step") return "Step";
         if (_type == "ToonLighting") return "Toon Lighting";
+        if (_type == "SpecularLighting") return "Specular Lighting";
+        if (_type == "ProbeReflection") return "Probe Reflection";
         if (_type == "Posterize") return "Posterize";
         if (_type == "Fresnel") return "Fresnel";
         if (_type == "Float") return "Float";
@@ -1604,8 +1679,10 @@ vec3 sgToonLighting(vec3 normal,float bands) {
             return {{"a", ShaderGraphValueType::UNKNOWN}, {"b", ShaderGraphValueType::UNKNOWN}};
         if(_node.type=="ToonLighting")
             return {{"a",ShaderGraphValueType::VEC3},{"b",ShaderGraphValueType::FLOAT},{"pointSoftness",ShaderGraphValueType::FLOAT}};
-        if(_node.type=="Fresnel")
+        if (_node.type == "Fresnel" || _node.type == "SpecularLighting")
             return {{"a",ShaderGraphValueType::VEC3},{"b",ShaderGraphValueType::FLOAT}};
+        if (_node.type == "ProbeReflection")
+            return {{"a", ShaderGraphValueType::VEC3}, {"b", ShaderGraphValueType::FLOAT}, {"t", ShaderGraphValueType::FLOAT}};
         if(_node.type=="Posterize")
             return {{"a",ShaderGraphValueType::UNKNOWN},{"b",ShaderGraphValueType::FLOAT}};
         if (_node.type == "Property" && _node.propertyType == ShaderGraphPropertyType::TEXTURE)
@@ -1646,6 +1723,8 @@ vec3 sgToonLighting(vec3 normal,float bands) {
         if (_node.type == "SceneDepthDifference" || _node.type == "Length") return {{"value", ShaderGraphValueType::FLOAT}};
         if(_node.type=="ToonLighting")return {{"value",ShaderGraphValueType::VEC3}};
         if(_node.type=="Fresnel")return {{"value",ShaderGraphValueType::FLOAT}};
+        if (_node.type == "SpecularLighting" || _node.type == "ProbeReflection")
+            return {{"color", ShaderGraphValueType::VEC4}};
         if (_node.type == "Property")
         {
             if (_node.propertyType == ShaderGraphPropertyType::TEXTURE)

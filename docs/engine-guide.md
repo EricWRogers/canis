@@ -762,19 +762,31 @@ matrix and shadow shader program. Moving/removing a static object or changing th
 light direction rebuilds the map. Coverage fits a bounded slice of the visible
 frustum, including room for snapping, so orbit cameras keep the viewed scene
 inside the shadow map. A rotation-independent sphere preserves stable sizing.
-The camera/light-space volume advances in
-approximately 8m blocks aligned to complete shadow texels, allowing ordinary head
-motion within a block to reuse the bake. The first frame and a volume transition
-still require a full static shadow render; this is a runtime cache, not a saved
-irradiance atlas. The cache adds one 2048² D24 texture and framebuffer to the existing combined
-shadow target.
+The far map advances in approximately 8 m blocks aligned to complete shadow
+texels. The near map uses approximately 2 m blocks to keep its tighter fit. Each
+map caches static depth independently and rebuilds it after a volume transition.
+
+Compatible desktop renderers use a second depth map at the configured shadow
+resolution to give nearby shadows more detail. The last quarter of the near
+range blends into the far map. Shadows fade over the last 15% of their range.
+WebGL, VR, and reflection captures use a single map. Materials using
+`[CANIS SHADOW SAMPLING]` and generated
+Shader Graph materials receive the shared shadow filter. The default filter
+weights each depth comparison by the receiver's sub-texel position for smooth
+shadow edges, and uses the receiver plane slope when comparing depth.
+
+Set `GraphicsSettings::shadowDistance` to override the automatic shadow range.
+Set `CANIS_SHADOW_CASCADES=1` to compare with the single-map path. Set
+`CANIS_SHADOW_SOFTNESS=0.025` to enable optional contact-hardening soft shadows.
+This value is the light's angular radius in radians. The filter uses a five-tap
+blocker search and caps its filter radius at four texels. The default is zero.
 
 Set `CANIS_DISABLE_STATIC_SHADOW_CACHE=1` to compare full shadow rendering with
 identical light-space projection. Dynamic models must not be opted into visibility
 bakes; movement of an ordinary `static` model still invalidates its shadow cache.
 
-Directional shadow depth uses texture unit 6, separate from imported normal maps
-on unit 5, embedded emission on unit 7 and reflection probes on units 8–11. Shader
+Directional shadow depth uses texture unit 6. The desktop near map uses unit 12
+when the renderer stores reflection probes in a cube array. Shader
 linking caches active uniform types; the renderer uses nearest raw-depth sampling
 for `sampler2D` and linear comparison sampling for `sampler2DShadow`. The shadow
 unit's prior sampler binding is restored after rendering. These modes must agree
