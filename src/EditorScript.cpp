@@ -431,7 +431,7 @@ namespace Canis
                     {
                         // Ordinary helper headers do not have script source pairs.
                         if (headerText.find("ScriptName") == std::string::npos) continue;
-                        return fail("Header sync: " + source.error + ". Create a script pair with New Script first.");
+                        return fail("Header sync: " + source.error + ". Use Create Script in the Scripts panel to create a script pair.");
                     }
                     staged.push_back(std::move(source));
                     sourceIt = std::prev(staged.end());

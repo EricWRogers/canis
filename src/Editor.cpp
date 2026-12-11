@@ -2683,6 +2683,15 @@ namespace Canis
                 filename == "RegisterScripts.generated.hpp";
         }
 
+        bool CompareDirectoryEntries(const std::filesystem::directory_entry &a, const std::filesystem::directory_entry &b)
+        {
+            const bool aIsDirectory = a.is_directory();
+            const bool bIsDirectory = b.is_directory();
+            if (aIsDirectory != bIsDirectory)
+                return aIsDirectory;
+            return a.path().filename().string() < b.path().filename().string();
+        }
+
         std::filesystem::path GetPairedScriptPath(
             const std::filesystem::path &_includeRoot,
             const std::filesystem::path &_sourceRoot,
@@ -17547,12 +17556,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const auto &entry : fs::directory_iterator(path))
             entries.push_back(entry);
 
-        std::sort(entries.begin(), entries.end(), [](const fs::directory_entry &_a, const fs::directory_entry &_b)
-        {
-            if (_a.is_directory() != _b.is_directory())
-                return _a.is_directory();
-            return _a.path().filename().string() < _b.path().filename().string();
-        });
+        std::sort(entries.begin(), entries.end(), CompareDirectoryEntries);
 
         int assetCardIndex = 0;
         int assetCardColumns = 0;
@@ -18009,6 +18013,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const auto &entry : fs::directory_iterator(_currentDir))
             entries.push_back(entry);
 
+        std::sort(entries.begin(), entries.end(), CompareDirectoryEntries);
+
         for (const auto &entry : entries)
         {
             if (ShouldHideScriptBrowserEntry(entry.path()))
@@ -18179,22 +18185,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const fs::path includeRoot = gameCodeRoot / "game" / "include";
         const fs::path sourceRoot = gameCodeRoot / "game" / "src";
 
-        if (ImGui::Button("New Script"))
         {
-            m_scriptCreateTargetDir = includeRoot.string();
-            std::snprintf(m_scriptCreateNameBuffer, sizeof(m_scriptCreateNameBuffer), "%s", "NewScript");
-            m_scriptCreateError.clear();
-            m_focusScriptCreateNameInput = true;
-            m_openScriptCreatePopup = true;
+            ScopedEditorFont treeFont(14.0f);
+            DrawScriptDirectoryRecursive(includeRoot, includeRoot, sourceRoot);
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Script Editor")) m_showScriptEditor = true;
-        ImGui::TextDisabled("Double-click a script to edit its header and source.");
-        {
-            ScopedEditorFont detailFont(13.0f);
-            ImGui::TextWrapped("Path: %s", includeRoot.string().c_str());
-        }
-        ImGui::Separator();
 
         if (ImGui::BeginPopupContextWindow("scripts_root_ctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
         {
@@ -18228,11 +18222,6 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
 
             ImGui::EndPopup();
-        }
-
-        {
-            ScopedEditorFont treeFont(14.0f);
-            DrawScriptDirectoryRecursive(includeRoot, includeRoot, sourceRoot);
         }
 
         if (m_openScriptCreatePopup)
