@@ -116,6 +116,39 @@ int main()
         std::array move{handle, Encode(Vector3(1,2,3))};
         registry.Invoke("Transform.SetPosition",move);
         Check(entity->GetComponent<Transform>().position == Vector3(1,2,3),"Managed facade did not write native ECS");
+        const auto& operations = GetSceneOperations();
+        const uint64_t id = Decode<uint64_t>(handle);
+        std::array transformArgs{handle, Encode(std::string("Transform"))};
+        const auto transformToken = Decode<uint64_t>(registry.Invoke("Component.Token", transformArgs));
+        SceneTransformValue position{};
+        Check(operations.transform(id, transformToken, TransformField::Position, 0, &position, nullptr, 0) == SceneCallResult::Success &&
+            position.x == 1 && position.y == 2 && position.z == 3, "Typed transform position did not match generic binding");
+        position = {7, 8, 9, 0};
+        Check(operations.transform(id, transformToken, TransformField::Position, 1, &position, nullptr, 0) == SceneCallResult::Success &&
+            Decode<Vector3>(registry.Invoke("Transform.Position", {&handle, 1})) == Vector3(7,8,9),
+            "Typed transform position failed to update the ECS");
+        SceneTransformValue rotation{0.1f, 0.2f, 0.3f, 0.5f};
+        Check(operations.transform(id, transformToken, TransformField::LocalRotation, 1, &rotation, nullptr, 0) == SceneCallResult::Success,
+            "Typed local rotation write failed");
+        const auto expectedRotation = glm::normalize(Quaternion(0.5f, 0.1f, 0.2f, 0.3f));
+        Check(entity->GetComponent<Transform>().rotation == expectedRotation, "Typed quaternion reordered coordinates");
+        rotation = {};
+        char detail[64];
+        Check(operations.transform(id, transformToken, TransformField::LocalRotation, 1, &rotation, detail, sizeof(detail)) == SceneCallResult::Error &&
+            std::string(detail) == "Invalid quaternion", "Typed path failed to report native input validation");
+        SceneRaycastRequest ray{0, {0, 0, 0}, {0, 0, -1}, 100};
+        SceneRaycastResult hit{};
+        Check(operations.raycast(&ray, &hit, detail, sizeof(detail)) == SceneCallResult::Missing,
+            "Typed raycast reported a hit without a physics body");
+        ray.direction = {};
+        Check(operations.raycast(&ray, &hit, detail, sizeof(detail)) == SceneCallResult::Error,
+            "Typed raycast accepted a zero direction");
+        app.scene.GetRegistry().remove<Transform>(entity->GetHandle());
+        entity->AddComponent<Transform>();
+        const auto newToken = Decode<uint64_t>(registry.Invoke("Component.Token", transformArgs));
+        Check(newToken != transformToken &&
+            operations.transform(id, transformToken, TransformField::Validate, 0, nullptr, nullptr, 0) == SceneCallResult::Missing,
+            "Typed transform binding revived a removed attachment");
         entity->AddComponent<PointLight>();
         std::array lightArgs{handle, Encode(std::string("PointLight"))};
         const auto lightToken = Decode<uint64_t>(registry.Invoke("Component.Token", lightArgs));
@@ -126,6 +159,8 @@ int main()
             "Native ECS removal revived an old component wrapper");
         entity.Destroy();
         Check(!Decode<bool>(registry.Invoke("Scene.IsValid",{&handle,1})),"Destroyed entity still valid");
+        Check(operations.transform(id, newToken, TransformField::Validate, 0, nullptr, nullptr, 0) == SceneCallResult::Missing,
+            "Typed transform binding accessed a destroyed entity");
         entity = app.scene.CreateEntity("BoundEntity");
         name = Encode(std::string("BoundEntity"));
         auto replacement = registry.Invoke("Scene.Find",{&name,1});

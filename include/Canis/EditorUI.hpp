@@ -53,7 +53,7 @@ namespace Canis::EditorUI
         return std::max(1.0f, std::min(ImGui::GetFontSize() * 12.0f, available * 0.42f));
     }
 
-    inline void PropertyLabel(const char* label)
+    inline void PropertyLabel(const char* label, const char* tooltip = nullptr)
     {
         label = label ? label : "";
         const float width = LabelWidth();
@@ -67,8 +67,13 @@ namespace Canis::EditorUI
         ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(position.x, position.y + style.FramePadding.y),
             ImGui::GetColorU32(ImGuiCol_Text), label, nullptr, 0.0f, &clip);
-        if (ImGui::IsItemHovered() && ImGui::CalcTextSize(label).x > textWidth)
-            ImGui::SetTooltip("%s", label);
+        if (ImGui::IsItemHovered())
+        {
+            if (tooltip && *tooltip)
+                ImGui::SetTooltip("%s", tooltip);
+            else if (ImGui::CalcTextSize(label).x > textWidth)
+                ImGui::SetTooltip("%s", label);
+        }
         ImGui::SameLine(0.0f, style.ItemSpacing.x);
         PropertyWidth();
     }

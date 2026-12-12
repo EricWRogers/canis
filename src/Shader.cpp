@@ -1,6 +1,7 @@
 #include <Canis/ProbeLightingGLSL.hpp>
 #include <Canis/SkinningGLSL.hpp>
 #include <Canis/DirectLightingGLSL.hpp>
+#include <Canis/ShadowSamplingGLSL.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/OpenGL.hpp>
@@ -158,6 +159,9 @@ namespace Canis
         const std::string directMarker="[CANIS DIRECT LIGHTING]";
         if(auto at=expandedFragment.find(directMarker);at!=std::string::npos)
             expandedFragment.replace(at,directMarker.size(),DirectLightingGLSL);
+        const std::string shadowMarker = "[CANIS SHADOW SAMPLING]";
+        if (const auto at = expandedFragment.find(shadowMarker); at != std::string::npos)
+            expandedFragment.replace(at, shadowMarker.size(), ShadowSamplingGLSL);
         m_fragmentSource=expandedFragment;
         CompileShaderSource(expandedFragment, name+":fragment", m_fragmentShaderId);
     }
@@ -481,7 +485,10 @@ namespace Canis
         if (!HasActivePrecisionQualifier(shaderFileCode))
         {
             const size_t firstNewline = shaderFileCode.find('\n');
-            const std::string precisionBlock = "\nprecision mediump float;\nprecision mediump int;\n";
+            // Match desktop precision for transforms and shadow coordinates.
+            // Raw shadow depth also needs a high precision sampler in GLSL ES.
+            const std::string precisionBlock =
+                "\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
 
             if (firstNewline == std::string::npos)
                 shaderFileCode += precisionBlock;

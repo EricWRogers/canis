@@ -149,6 +149,7 @@ namespace Canis
         unsigned int GetVBO() { return m_vbo; }
         unsigned int GetFontSize() { return m_fontSize; }
         bool IsSignedDistance() const { return m_sdf; }
+        bool UsesFixedStrike() const;
         std::string GetPath() { return m_path; }
     };
 
@@ -197,6 +198,7 @@ namespace Canis
             SHADERGRAPH,
             TERRAIN,
             CSHARP,
+            TILETERRAIN,
         };
 
         MetaFileAsset() {}

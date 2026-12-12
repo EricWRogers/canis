@@ -101,6 +101,8 @@ namespace Canis
             ShaderGraphTemplate_VertexOutput,
             ShaderGraphTemplate_Output,
             ShaderGraphTemplate_ToonLighting,
+            ShaderGraphTemplate_SpecularLighting,
+            ShaderGraphTemplate_ProbeReflection,
             ShaderGraphTemplate_Posterize,
             ShaderGraphTemplate_Fresnel,
             ShaderGraphTemplate_Dot,
@@ -121,6 +123,7 @@ namespace Canis
         const char *kToonInputs[] = { "Normal", "Bands", "Point Softness" };
         const char *kPosterizeInputs[] = { "Value", "Steps" };
         const char *kFresnelInputs[] = { "Normal", "Power" };
+        const char *kProbeReflectionInputs[] = { "Normal", "Roughness", "Reflectance" };
         const char *kTextureOutputNames[] = { "Color" };
         const char *kMathInputNames[] = { "A", "B" };
         const char *kMathOutputNames[] = { "Value" };
@@ -150,6 +153,7 @@ namespace Canis
         ImU32 kSingleOutputVec2Colors[] = { IM_COL32(96, 156, 255, 255) };
         ImU32 kSingleOutputVec3Colors[] = { IM_COL32(90, 208, 160, 255) };
         ImU32 kSingleOutputVec4Colors[] = { IM_COL32(255, 182, 82, 255) };
+        ImU32 kProbeReflectionInputColors[] = { IM_COL32(90, 208, 160, 255), IM_COL32(205, 160, 255, 255), IM_COL32(205, 160, 255, 255) };
         ImU32 kVertexOutputInputColors[] = { IM_COL32(90, 208, 160, 255), IM_COL32(90, 208, 160, 255) };
         ImU32 kOutputInputColors[] = { IM_COL32(255, 182, 82, 255), IM_COL32(205, 160, 255, 255) };
 
@@ -1269,6 +1273,12 @@ shader_graph_preview_footer:
                     return MakeTemplate(IM_COL32(220, 116, 76, 255), IM_COL32(76, 48, 40, 255), IM_COL32(92, 58, 48, 255), 1, kTextureUvInputNames, kTextureInputColors, 1, kTextureOutputNames, kTextureOutputColors);
                 case ShaderGraphTemplate_Texture2D:
                     return MakeTemplate(IM_COL32(182, 148, 46, 255), IM_COL32(106, 86, 26, 255), IM_COL32(124, 100, 30, 255), 1, kTextureUvInputNames, kTextureInputColors, 1, kTextureOutputNames, kTextureOutputColors);
+                case ShaderGraphTemplate_SpecularLighting:
+                    return MakeTemplate(IM_COL32(142, 78, 62, 255), IM_COL32(84, 44, 34, 255), IM_COL32(100, 52, 40, 255),
+                        2, kFresnelInputs, kMathInputColors, 1, kColorOutputNames, kSingleOutputVec4Colors);
+                case ShaderGraphTemplate_ProbeReflection:
+                    return MakeTemplate(IM_COL32(90, 126, 164, 255), IM_COL32(40, 62, 86, 255), IM_COL32(52, 78, 102, 255),
+                        3, kProbeReflectionInputs, kProbeReflectionInputColors, 1, kColorOutputNames, kSingleOutputVec4Colors);
                 case ShaderGraphTemplate_Add:
                 case ShaderGraphTemplate_ToonLighting:
                 case ShaderGraphTemplate_Posterize:
@@ -1321,6 +1331,8 @@ shader_graph_preview_footer:
             if (_node.type == "Divide") return ShaderGraphTemplate_Divide;
             if (_node.type == "Step") return ShaderGraphTemplate_Step;
             if(_node.type=="ToonLighting")return ShaderGraphTemplate_ToonLighting;
+            if (_node.type == "SpecularLighting") return ShaderGraphTemplate_SpecularLighting;
+            if (_node.type == "ProbeReflection") return ShaderGraphTemplate_ProbeReflection;
             if(_node.type=="Posterize")return ShaderGraphTemplate_Posterize;
             if(_node.type=="Fresnel")return ShaderGraphTemplate_Fresnel;
             if (_node.type == "Property")
@@ -1410,6 +1422,10 @@ shader_graph_preview_footer:
 
         const char *GetShaderGraphNodeTitleTooltip(const ShaderGraphNode &_node)
         {
+            if (_node.type == "SpecularLighting")
+                return "Adds view-dependent highlights from scene lights. Add its color to the surface color to preserve opacity.";
+            if (_node.type == "ProbeReflection")
+                return "Samples local reflection probes. Add its color to the surface color to preserve opacity.";
             if (_node.type == "Dot")
                 return "Dot product of two vectors. Dot with an axis to extract a coordinate.";
             if (_node.type == "ObjectToWorldPosition")
@@ -2711,6 +2727,16 @@ shader_graph_preview_footer:
                         _semanticChanged = true;
                     }
                 }
+                else if (selectedNode->type == "ProbeReflection")
+                {
+                    if (ImGui::DragFloat("Roughness", &selectedNode->floatValue, 0.01f, 0.0f, 1.0f))
+                        _documentChanged = _semanticChanged = true;
+                }
+                else if (selectedNode->type == "SpecularLighting")
+                {
+                    if (ImGui::DragFloat("Power", &selectedNode->floatValue, 0.5f, 1.0f, 256.0f))
+                        _documentChanged = _semanticChanged = true;
+                }
                 else if(selectedNode->type=="ToonLighting" || selectedNode->type=="Posterize" || selectedNode->type=="Fresnel")
                 {
                     if(ImGui::DragFloat(selectedNode->type=="Fresnel"?"Power":"Bands",&selectedNode->floatValue,0.1f,1.0f,16.0f))
@@ -3139,6 +3165,8 @@ shader_graph_preview_footer:
                 addNodeMenuItem("Divide", "Divide");
                 addNodeMenuItem("Step", "Step");
                 addNodeMenuItem("Toon Lighting", "ToonLighting");
+                addNodeMenuItem("Specular Lighting", "SpecularLighting");
+                addNodeMenuItem("Probe Reflection", "ProbeReflection");
                 addNodeMenuItem("Posterize", "Posterize");
                 addNodeMenuItem("Fresnel", "Fresnel");
                 addNodeMenuItem("UV", "UV");

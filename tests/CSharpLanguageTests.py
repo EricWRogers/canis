@@ -32,10 +32,10 @@ with tempfile.TemporaryDirectory() as tmp:
   assert response.get('result')==expected,(response,expected)
   return expected
  result=request('textDocument/completion',text,text.index('entity. }')+7)
- assert any(i['label']=='Transform' for i in result['items']),result
+ assert any(i['label']=='transform' for i in result['items']),result
  text='using Canis; public class Probe { void Run(Entity entity) { entity.tr } }'
  result=request('textDocument/completion',text,text.index('entity.tr')+9)
- assert result['items'][0]['label']=='Transform' and all(i['label'].lower().startswith('tr') for i in result['items']),result
+ assert result['items'][0]['label']=='transform' and all(i['label'].lower().startswith('tr') for i in result['items']),result
  text='using Canis; public class Probe { string text = "entity.tr"; }'
  assert not request('textDocument/completion',text,text.index('entity.tr')+9)['items']
  text='using Canis; public class Probe { // entity.tr\n }'

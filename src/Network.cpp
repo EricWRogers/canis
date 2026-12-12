@@ -5,9 +5,16 @@
 #include <Canis/FloatConversion.hpp>
 
 #include <SDL3/SDL.h>
+#ifdef __EMSCRIPTEN__
+#include "WebRelayLink.hpp"
+#else
 #include <SDL3_net/SDL_net.h>
+#endif
 
 #include <algorithm>
+#include <array>
+#include <memory>
+#include <string_view>
 #include <charconv>
 #include <cstdint>
 #include <sstream>
@@ -18,6 +25,7 @@ namespace Canis
 {
     namespace
     {
+#ifndef __EMSCRIPTEN__
         struct NetworkEndpoint
         {
             NET_Address *address = nullptr;
@@ -51,6 +59,8 @@ namespace Canis
             const char *addressText = (_address != nullptr) ? NET_GetAddressString(_address) : nullptr;
             return std::string(addressText != nullptr ? addressText : "unknown") + ":" + std::to_string(_port);
         }
+
+#endif
 
         std::vector<std::string> Split(const std::string &_text, char _delimiter)
         {
@@ -106,7 +116,8 @@ namespace Canis
             KeepAlive = 6,
             Leave = 7,
             Error = 8,
-            LobbyClosed = 9
+            LobbyClosed = 9,
+            ParticipantLeft = 12
         };
 
         void AppendU16(std::vector<std::uint8_t> &_bytes, std::uint16_t _value)
@@ -174,15 +185,218 @@ namespace Canis
             bytes.insert(bytes.end(), _payload.begin(), _payload.end());
             return bytes;
         }
+        enum class LinkStatus { Connecting, Ready, Failed };
+        using IncomingPacket = std::pair<std::string, std::string>;
+
+        class PacketTransport
+        {
+        public:
+            virtual ~PacketTransport() = default;
+            virtual bool OpenDirect(std::uint16_t _port) = 0;
+            virtual bool ResolveServer(const std::string &_address, std::uint16_t _port) = 0;
+            virtual bool OpenRelay(const std::string &_address, std::uint16_t _port) = 0;
+            virtual bool IsServer(const std::string &_sender) const = 0;
+            virtual void Send(const std::string &_recipient, std::string_view _bytes) = 0;
+            virtual std::optional<IncomingPacket> Receive() = 0;
+            virtual LinkStatus Status() const = 0;
+            virtual void Forget(const std::string &_sender) = 0;
+            virtual void Close() = 0;
+        };
+
+#ifdef __EMSCRIPTEN__
+        class WebRtcTransport final : public PacketTransport
+        {
+        public:
+            ~WebRtcTransport() override { Close(); }
+            bool OpenDirect(std::uint16_t) override { return false; }
+            bool ResolveServer(const std::string &, std::uint16_t) override { return false; }
+
+            bool OpenRelay(const std::string &_address, std::uint16_t) override
+            {
+                Close();
+                if (_address.empty())
+                    return false;
+                std::string endpoint = _address;
+                if (endpoint.find("://") == std::string::npos)
+                    endpoint.insert(0, "https://");
+                while (endpoint.ends_with('/'))
+                    endpoint.pop_back();
+                endpoint += "/webrtc/offer";
+                m_id = OpenBrowserRelay(endpoint.c_str());
+                return m_id != 0;
+            }
+
+            bool IsServer(const std::string &_sender) const override { return _sender == "relay"; }
+            void Forget(const std::string &) override {}
+
+            void Send(const std::string &, std::string_view _bytes) override
+            {
+                if (_bytes.size() < RelayHeaderLength || _bytes.size() > RelayMaxDatagram)
+                    return;
+                const auto payload = _bytes.substr(RelayHeaderLength);
+                const bool transient = static_cast<unsigned char>(_bytes[5]) ==
+                    static_cast<unsigned char>(RelayPacketKind::Data) &&
+                    (payload.starts_with("GAMEACTION|") || payload.starts_with("GAMESTATE|"));
+                SendBrowserRelay(m_id, reinterpret_cast<const unsigned char *>(_bytes.data()),
+                    static_cast<int>(_bytes.size()), transient);
+            }
+
+            std::optional<IncomingPacket> Receive() override
+            {
+                std::array<unsigned char, RelayMaxDatagram> bytes{};
+                const int size = ReceiveBrowserRelay(m_id, bytes.data());
+                if (size <= 0)
+                    return std::nullopt;
+                return IncomingPacket{std::string(reinterpret_cast<const char *>(bytes.data()), size), "relay"};
+            }
+
+            LinkStatus Status() const override
+            {
+                const int status = BrowserRelayStatus(m_id);
+                return status > 0 ? LinkStatus::Ready : status == 0 ? LinkStatus::Connecting : LinkStatus::Failed;
+            }
+
+            void Close() override
+            {
+                if (m_id)
+                    CloseBrowserRelay(std::exchange(m_id, 0));
+            }
+
+        private:
+            int m_id = 0;
+        };
+
+        std::unique_ptr<PacketTransport> MakePacketTransport()
+        {
+            return std::make_unique<WebRtcTransport>();
+        }
+#else
+        class UdpTransport final : public PacketTransport
+        {
+        public:
+            ~UdpTransport() override
+            {
+                Close();
+                if (m_initialized)
+                    NET_Quit();
+            }
+
+            bool OpenDirect(std::uint16_t _port) override
+            {
+                Close();
+                if (!m_initialized)
+                    m_initialized = NET_Init();
+                if (!m_initialized)
+                    return false;
+                m_socket = NET_CreateDatagramSocket(nullptr, _port);
+                return m_socket != nullptr;
+            }
+
+            bool ResolveServer(const std::string &_address, std::uint16_t _port) override
+            {
+                NET_Address *address = NET_ResolveHostname(_address.c_str());
+                if (!address)
+                    return false;
+                const bool resolved = NET_WaitUntilResolved(address, 2000) == NET_SUCCESS;
+                if (resolved)
+                    AssignEndpoint(m_server, address, _port);
+                NET_UnrefAddress(address);
+                return resolved;
+            }
+
+            bool OpenRelay(const std::string &_address, std::uint16_t _port) override
+            {
+                m_relay = OpenDirect(0) && ResolveServer(_address.empty() ? "127.0.0.1" : _address, _port);
+                return m_relay;
+            }
+
+            bool IsServer(const std::string &_sender) const override
+            {
+                return m_server.address && _sender == AddressKey(m_server.address, m_server.port);
+            }
+
+            void Send(const std::string &_recipient, std::string_view _bytes) override
+            {
+                const auto peer = m_peers.find(_recipient);
+                const NetworkEndpoint *endpoint = _recipient.empty() ? &m_server :
+                    peer == m_peers.end() ? nullptr : &peer->second;
+                if (m_socket && endpoint && endpoint->address && !_bytes.empty())
+                    NET_SendDatagram(m_socket, endpoint->address, endpoint->port,
+                        _bytes.data(), static_cast<int>(_bytes.size()));
+            }
+
+            std::optional<IncomingPacket> Receive() override
+            {
+                if (!m_socket)
+                    return std::nullopt;
+                NET_Datagram *packet = nullptr;
+                if (!NET_ReceiveDatagram(m_socket, &packet) || !packet)
+                    return std::nullopt;
+
+                const auto sender = AddressKey(packet->addr, packet->port);
+                if (!m_relay)
+                    AssignEndpoint(m_peers[sender], packet->addr, packet->port);
+                IncomingPacket result{std::string(reinterpret_cast<const char *>(packet->buf), packet->buflen), sender};
+                NET_DestroyDatagram(packet);
+                return result;
+            }
+
+            LinkStatus Status() const override
+            {
+                return m_socket ? LinkStatus::Ready : LinkStatus::Failed;
+            }
+
+            void Forget(const std::string &_sender) override
+            {
+                const auto peer = m_peers.find(_sender);
+                if (peer != m_peers.end())
+                {
+                    ResetEndpoint(peer->second);
+                    m_peers.erase(peer);
+                }
+            }
+
+            void Close() override
+            {
+                if (m_socket)
+                    NET_DestroyDatagramSocket(std::exchange(m_socket, nullptr));
+                ResetEndpoint(m_server);
+                for (auto &[_, endpoint] : m_peers)
+                    ResetEndpoint(endpoint);
+                m_peers.clear();
+                m_relay = false;
+            }
+
+        private:
+            bool m_initialized = false;
+            bool m_relay = false;
+            NET_DatagramSocket *m_socket = nullptr;
+            NetworkEndpoint m_server;
+            std::unordered_map<std::string, NetworkEndpoint> m_peers;
+        };
+
+        std::unique_ptr<PacketTransport> MakePacketTransport()
+        {
+            return std::make_unique<UdpTransport>();
+        }
+#endif
+
+    }
+
+    namespace
+    {
+        constexpr std::string_view heartbeatCapability = "heartbeat";
+
+        std::string HelloMessage(const std::string &_name, const std::string &_scene)
+        {
+            return "HELLO|" + _name + "|" + _scene + "|" + std::string(heartbeatCapability);
+        }
     }
 
     struct NetworkSession::Impl
     {
-        bool initialized = false;
-        NET_DatagramSocket *socket = nullptr;
-        NetworkEndpoint serverEndpoint = {};
-        std::unordered_map<std::string, NetworkEndpoint> peers = {};
-        std::unordered_map<NetworkClientId, std::string> clientPeerKeys = {};
+        std::unique_ptr<PacketTransport> link = MakePacketTransport();
+        std::unordered_map<NetworkClientId, std::string> clientPeerKeys;
         bool relayTransport = false;
         bool relayReady = false;
         std::uint32_t relayLobbyCode = 0;
@@ -192,53 +406,14 @@ namespace Canis
 
         struct RelayFragments
         {
-            std::vector<std::string> chunks = {};
+            std::vector<std::string> chunks;
             std::size_t received = 0;
         };
-        std::unordered_map<std::string, RelayFragments> relayFragments = {};
-
-        ~Impl()
-        {
-            Close();
-            if (initialized)
-                NET_Quit();
-        }
-
-        bool EnsureInitialized()
-        {
-            if (initialized)
-                return true;
-
-            initialized = NET_Init();
-            return initialized;
-        }
-
-        bool Open(std::uint16_t _port)
-        {
-            if (!EnsureInitialized())
-                return false;
-
-            CloseSocket();
-            socket = NET_CreateDatagramSocket(nullptr, static_cast<Uint16>(_port));
-            return socket != nullptr;
-        }
-
-        void CloseSocket()
-        {
-            if (socket != nullptr)
-            {
-                NET_DestroyDatagramSocket(socket);
-                socket = nullptr;
-            }
-        }
+        std::unordered_map<std::string, RelayFragments> relayFragments;
 
         void Close()
         {
-            CloseSocket();
-            ResetEndpoint(serverEndpoint);
-            for (auto &[_, peer] : peers)
-                ResetEndpoint(peer);
-            peers.clear();
+            link->Close();
             clientPeerKeys.clear();
             relayTransport = false;
             relayReady = false;
@@ -249,60 +424,17 @@ namespace Canis
             relayFragments.clear();
         }
 
-        bool IsOpen() const
+        void SendBytes(const std::vector<std::uint8_t> &_bytes)
         {
-            return socket != nullptr;
-        }
-
-        bool ResolveServer(const std::string &_address, std::uint16_t _port)
-        {
-            if (!EnsureInitialized())
-                return false;
-
-            NET_Address *resolved = NET_ResolveHostname(_address.c_str());
-            if (resolved == nullptr)
-                return false;
-
-            const NET_Status status = NET_WaitUntilResolved(resolved, 2000);
-            if (status != NET_SUCCESS)
-            {
-                NET_UnrefAddress(resolved);
-                return false;
-            }
-
-            AssignEndpoint(serverEndpoint, resolved, static_cast<Uint16>(_port));
-            NET_UnrefAddress(resolved);
-            return true;
-        }
-
-        void RememberPeer(const std::string &_peerKey, NET_Address *_address, Uint16 _port)
-        {
-            AssignEndpoint(peers[_peerKey], _address, _port);
-        }
-
-        void SendTo(const NetworkEndpoint &_endpoint, const std::string &_message)
-        {
-            if (socket == nullptr || _endpoint.address == nullptr || _message.empty())
-                return;
-
-            if (!NET_SendDatagram(socket, _endpoint.address, _endpoint.port, _message.data(), static_cast<int>(_message.size())))
-            {
-                // Keep the session alive; transient send failures are okay for this prototype.
-            }
-        }
-
-        void SendBytes(const NetworkEndpoint &_endpoint, const std::vector<std::uint8_t> &_bytes)
-        {
-            if (socket == nullptr || _endpoint.address == nullptr || _bytes.empty())
-                return;
-            NET_SendDatagram(socket, _endpoint.address, _endpoint.port, _bytes.data(), static_cast<int>(_bytes.size()));
+            if (!_bytes.empty())
+                link->Send({}, {reinterpret_cast<const char *>(_bytes.data()), _bytes.size()});
         }
 
         void SendRelayControl(RelayPacketKind _kind, std::uint32_t _requestId, std::uint32_t _lobbyCode, std::uint8_t _capacity = 0)
         {
             const std::string payload = _kind == RelayPacketKind::Create
                 ? std::string(1, static_cast<char>(_capacity)) : std::string();
-            SendBytes(serverEndpoint, BuildRelayPacket(
+            SendBytes(BuildRelayPacket(
                 _kind, 0, _requestId, _lobbyCode, 0, 0, 0, payload));
         }
 
@@ -310,7 +442,7 @@ namespace Canis
         {
             if (!relayReady)
                 return;
-            SendBytes(serverEndpoint, BuildRelayPacket(
+            SendBytes(BuildRelayPacket(
                 _kind, 0, 0, relayLobbyCode, relayParticipantId, 0,
                 relaySessionToken, {}));
         }
@@ -330,7 +462,7 @@ namespace Canis
                     ? _message
                     : messagePrefix + std::to_string(index) + "|" + std::to_string(count) + "|" +
                         _message.substr(index * maximumChunk, maximumChunk);
-                SendBytes(serverEndpoint, BuildRelayPacket(
+                SendBytes(BuildRelayPacket(
                     RelayPacketKind::Data,
                     _broadcast ? RelayBroadcastFlag : 0,
                     0,
@@ -349,8 +481,7 @@ namespace Canis
                 SendRelayData(ParseNumber<std::uint32_t>(_peerKey.substr(6), 0), false, _message);
                 return;
             }
-            if (auto peerIt = peers.find(_peerKey); peerIt != peers.end())
-                SendTo(peerIt->second, _message);
+            link->Send(_peerKey, _message);
         }
 
         std::optional<std::string> AcceptRelayFragment(
@@ -391,73 +522,58 @@ namespace Canis
 
         std::vector<std::pair<std::string, std::string>> Poll()
         {
-            std::vector<std::pair<std::string, std::string>> packets = {};
-            if (socket == nullptr)
-                return packets;
-
-            for (;;)
+            std::vector<std::pair<std::string, std::string>> packets;
+            for (unsigned int index = 0; index < 4096; ++index)
             {
-                NET_Datagram *datagram = nullptr;
-                if (!NET_ReceiveDatagram(socket, &datagram))
-                {
-                    Debug::Warning("SDL3_net receive error: %s", SDL_GetError());
+                auto packet = link->Receive();
+                if (!packet)
                     break;
+                if (!relayTransport)
+                {
+                    packets.push_back(std::move(*packet));
+                    continue;
                 }
 
-                if (datagram == nullptr)
-                    break;
+                const auto &[raw, sender] = *packet;
+                if (!link->IsServer(sender) || raw.size() < RelayHeaderLength ||
+                    raw.compare(0, 5, "CRLY\1", 5) != 0)
+                    continue;
 
-                const std::uint8_t *bytes = reinterpret_cast<const std::uint8_t *>(datagram->buf);
-                if (relayTransport)
+                const auto *bytes = reinterpret_cast<const std::uint8_t *>(raw.data());
+                const RelayPacketKind kind = static_cast<RelayPacketKind>(bytes[5]);
+                const auto requestId = ReadU32(bytes + 8);
+                const auto lobbyCode = ReadU32(bytes + 12);
+                const auto participantId = ReadU32(bytes + 16);
+                const auto payloadLength = ReadU16(bytes + 32);
+                if (RelayHeaderLength + payloadLength != raw.size())
+                    continue;
+
+                const std::string payload = raw.substr(RelayHeaderLength);
+                if (kind == RelayPacketKind::Created || kind == RelayPacketKind::Joined)
                 {
-                    const bool fromRelay = datagram->port == serverEndpoint.port &&
-                        AddressKey(datagram->addr, datagram->port) ==
-                            AddressKey(serverEndpoint.address, serverEndpoint.port);
-                    if (fromRelay && datagram->buflen >= static_cast<int>(RelayHeaderLength) &&
-                        bytes[0] == 'C' && bytes[1] == 'R' && bytes[2] == 'L' && bytes[3] == 'Y' && bytes[4] == 1)
-                    {
-                        const RelayPacketKind kind = static_cast<RelayPacketKind>(bytes[5]);
-                        const std::uint32_t requestId = ReadU32(bytes + 8);
-                        const std::uint32_t lobbyCode = ReadU32(bytes + 12);
-                        const std::uint32_t participantId = ReadU32(bytes + 16);
-                        const std::uint64_t token = ReadU64(bytes + 24);
-                        const std::uint16_t payloadLength = ReadU16(bytes + 32);
-                        if (RelayHeaderLength + payloadLength == static_cast<std::size_t>(datagram->buflen))
-                        {
-                            const std::string payload(reinterpret_cast<const char *>(bytes + RelayHeaderLength), payloadLength);
-                            if (kind == RelayPacketKind::Created || kind == RelayPacketKind::Joined)
-                            {
-                                relayReady = true;
-                                relayLobbyCode = lobbyCode;
-                                relayParticipantId = participantId;
-                                relaySessionToken = token;
-                                packets.push_back({
-                                    kind == RelayPacketKind::Created
-                                        ? "@RELAY_CREATED|" + std::to_string(lobbyCode)
-                                        : "@RELAY_JOINED|" + std::to_string(lobbyCode),
-                                    "relay" });
-                            }
-                            else if (kind == RelayPacketKind::Data)
-                            {
-                                if (std::optional<std::string> message = AcceptRelayFragment(participantId, payload))
-                                    packets.push_back({*message, "relay:" + std::to_string(participantId)});
-                            }
-                            else if (kind == RelayPacketKind::Error)
-                                packets.push_back({"@RELAY_ERROR|" + std::to_string(requestId) + "|" + (payload.empty() ? "0" : std::to_string(static_cast<unsigned char>(payload[0]))), "relay"});
-                            else if (kind == RelayPacketKind::LobbyClosed)
-                                packets.push_back({"@RELAY_CLOSED", "relay"});
-                        }
-                    }
+                    if (relayReady)
+                        continue;
+                    relayReady = true;
+                    relayLobbyCode = lobbyCode;
+                    relayParticipantId = participantId;
+                    relaySessionToken = ReadU64(bytes + 24);
+                    packets.push_back({
+                        (kind == RelayPacketKind::Created ? "@RELAY_CREATED|" : "@RELAY_JOINED|") +
+                            std::to_string(lobbyCode), "relay"});
                 }
-                else
+                else if (kind == RelayPacketKind::Data)
                 {
-                    const std::string key = AddressKey(datagram->addr, datagram->port);
-                    RememberPeer(key, datagram->addr, datagram->port);
-                    packets.push_back({ std::string(reinterpret_cast<const char *>(datagram->buf), static_cast<std::size_t>(datagram->buflen)), key });
+                    if (auto message = AcceptRelayFragment(participantId, payload))
+                        packets.push_back({std::move(*message), "relay:" + std::to_string(participantId)});
                 }
-                NET_DestroyDatagram(datagram);
+                else if (kind == RelayPacketKind::ParticipantLeft)
+                    packets.push_back({"BYE", "relay:" + std::to_string(participantId)});
+                else if (kind == RelayPacketKind::Error)
+                    packets.push_back({"@RELAY_ERROR|" + std::to_string(requestId) + "|" +
+                        std::to_string(payload.empty() ? 0 : static_cast<unsigned char>(payload[0])), "relay"});
+                else if (kind == RelayPacketKind::LobbyClosed)
+                    packets.push_back({"@RELAY_CLOSED", "relay"});
             }
-
             return packets;
         }
     };
@@ -466,8 +582,6 @@ namespace Canis
         : m_app(_app)
         , m_impl(new Impl())
     {
-        if (!m_impl->EnsureInitialized())
-            Debug::Warning("SDL3_net failed to initialize: %s", SDL_GetError());
     }
 
     NetworkSession::~NetworkSession()
@@ -498,7 +612,7 @@ namespace Canis
         m_gameActions.clear();
         m_players.push_back(NetworkPlayer{ .id = 1, .name = m_playerName, .ready = true, .host = true, .connected = true });
 
-        if (!m_impl->Open(_port))
+        if (!m_impl->link->OpenDirect(_port))
         {
             m_lastNetworkError = "Could not open host port (already in use?)";
             Disconnect();
@@ -532,14 +646,14 @@ namespace Canis
 
         const std::string address = _address.empty() ? "127.0.0.1" : _address;
 
-        if (!m_impl->Open(0))
+        if (!m_impl->link->OpenDirect(0))
         {
             m_lastNetworkError = "Could not open client socket";
             Disconnect();
             return false;
         }
 
-        if (!m_impl->ResolveServer(address, _port))
+        if (!m_impl->link->ResolveServer(address, _port))
         {
             m_lastNetworkError = "Could not resolve host address";
             Debug::Warning("NetworkSession could not resolve host '%s:%u' through SDL3_net.", address.c_str(), static_cast<unsigned int>(_port));
@@ -547,7 +661,7 @@ namespace Canis
             return false;
         }
 
-        SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+        SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
         Debug::Log(
             "Connecting to network host %s:%u.",
             address.c_str(),
@@ -577,14 +691,15 @@ namespace Canis
         m_relayCapacity = std::clamp<std::uint8_t>(_capacity, 2, 64);
         m_players = {NetworkPlayer{ .id = 1, .name = m_playerName, .ready = true, .host = true, .connected = true }};
 
-        if (!m_impl->Open(0) || !m_impl->ResolveServer(_relayAddress.empty() ? "127.0.0.1" : _relayAddress, _relayPort))
+        if (!m_impl->link->OpenRelay(_relayAddress, _relayPort))
         {
             m_lastNetworkError = "Could not connect to relay";
             Disconnect();
             return false;
         }
         m_impl->relayTransport = true;
-        m_impl->SendRelayControl(RelayPacketKind::Create, m_relayRequestId, 0, m_relayCapacity);
+        if (m_impl->link->Status() == LinkStatus::Ready)
+            m_impl->SendRelayControl(RelayPacketKind::Create, m_relayRequestId, 0, m_relayCapacity);
         Debug::Log("Creating relay lobby through %s:%u.", _relayAddress.c_str(), static_cast<unsigned int>(_relayPort));
         return true;
     }
@@ -613,21 +728,22 @@ namespace Canis
         m_relayRequestId = 1;
         m_relayControlAttempts = 1;
 
-        if (!m_impl->Open(0) || !m_impl->ResolveServer(_relayAddress.empty() ? "127.0.0.1" : _relayAddress, _relayPort))
+        if (!m_impl->link->OpenRelay(_relayAddress, _relayPort))
         {
             m_lastNetworkError = "Could not connect to relay";
             Disconnect();
             return false;
         }
         m_impl->relayTransport = true;
-        m_impl->SendRelayControl(RelayPacketKind::Join, m_relayRequestId, _lobbyCode);
+        if (m_impl->link->Status() == LinkStatus::Ready)
+            m_impl->SendRelayControl(RelayPacketKind::Join, m_relayRequestId, _lobbyCode);
         Debug::Log("Joining relay lobby %06u through %s:%u.", _lobbyCode, _relayAddress.c_str(), static_cast<unsigned int>(_relayPort));
         return true;
     }
 
     void NetworkSession::Disconnect()
     {
-        if (m_impl != nullptr && m_impl->socket != nullptr)
+        if (m_impl != nullptr && m_impl->link->Status() == LinkStatus::Ready)
         {
             if (m_transport == NetworkTransport::Relay)
                 m_impl->SendRelaySessionPacket(RelayPacketKind::Leave);
@@ -644,6 +760,9 @@ namespace Canis
         m_localClientId = 0;
         m_nextClientId = 2;
         m_players.clear();
+        m_departedPlayers.clear();
+        m_rosterSerial = 0;
+        m_sawLocalRosterEntry = false;
         m_matchScenePath.clear();
         m_matchRemainingSeconds = 0.0f;
         m_transformStates.clear();
@@ -677,6 +796,15 @@ namespace Canis
 
         if (m_transport == NetworkTransport::Relay && m_impl != nullptr)
         {
+            const auto status = m_impl->link->Status();
+            if (status == LinkStatus::Failed)
+            {
+                m_lastNetworkError = "Relay transport connection failed";
+                Disconnect();
+                return;
+            }
+            if (status == LinkStatus::Connecting)
+                return;
             if (!m_impl->relayReady)
             {
                 m_relayControlTimer += _deltaTime;
@@ -706,7 +834,7 @@ namespace Canis
             }
         }
 
-        if (m_mode == NetworkMode::Client && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Client)
         {
             if (m_timeSeconds - m_lastServerPacket > 12.f)
             {
@@ -721,7 +849,7 @@ namespace Canis
                 SendMessageToServer("PING");
             }
         }
-        if (m_mode == NetworkMode::Host && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Host)
         {
             std::vector<std::string> expired;
             for (const auto& [peer,time] : m_peerLastPacket)
@@ -729,13 +857,13 @@ namespace Canis
             for (const auto& peer : expired) HandlePacket("BYE", peer);
         }
 
-        if (m_transport == NetworkTransport::Direct && m_mode == NetworkMode::Client && m_localClientId == 0)
+        if (m_mode == NetworkMode::Client && m_localClientId == 0)
         {
             m_broadcastTimer += _deltaTime;
             if (m_broadcastTimer >= 0.5f)
             {
                 m_broadcastTimer = 0.0f;
-                SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+                SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
             }
             return;
         }
@@ -1089,8 +1217,9 @@ namespace Canis
         if (_message.rfind("@RELAY_JOINED|", 0) == 0)
         {
             m_relayLobbyCode = ParseNumber<std::uint32_t>(_message.substr(14), m_relayLobbyCode);
+            m_lastServerPacket = m_timeSeconds;
             m_lastNetworkError.clear();
-            SendMessageToServer("HELLO|" + m_playerName + "|" + m_lobbyScenePath);
+            SendMessageToServer(HelloMessage(m_playerName, m_lobbyScenePath));
             return;
         }
         if (_message.rfind("@RELAY_ERROR|", 0) == 0)
@@ -1105,7 +1234,7 @@ namespace Canis
         }
         if (_message == "@RELAY_CLOSED")
         {
-            m_lastNetworkError = "Relay lobby closed";
+            m_lastNetworkError = "The host left or the relay lobby closed";
             Disconnect();
             return;
         }
@@ -1115,9 +1244,12 @@ namespace Canis
             return;
 
         const std::string &type = parts[0];
-        if (m_mode == NetworkMode::Client && m_transport == NetworkTransport::Direct)
+        if (m_mode == NetworkMode::Client)
         {
-            if (_peerKey != AddressKey(m_impl->serverEndpoint.address, m_impl->serverEndpoint.port)) return;
+            const bool fromHost = m_transport == NetworkTransport::Relay ? _peerKey == "relay:1" :
+                                                                          m_impl->link->IsServer(_peerKey);
+            if (!fromHost)
+                return;
             m_lastServerPacket = m_timeSeconds;
         }
         if (m_mode == NetworkMode::Host)
@@ -1125,13 +1257,16 @@ namespace Canis
             bool known = false;
             for (const auto& [id, peer] : m_impl->clientPeerKeys) if (peer == _peerKey) known = true;
             if (!known && type != "HELLO") return;
-            if (known && type != "BYE") m_peerLastPacket[_peerKey] = m_timeSeconds;
+            if (known && type != "BYE" &&
+                (m_transport == NetworkTransport::Direct || m_peerLastPacket.contains(_peerKey) || type == "PING"))
+                m_peerLastPacket[_peerKey] = m_timeSeconds;
         }
 
         if (m_mode == NetworkMode::Host)
         {
             if (type == "HELLO" && parts.size() >= 2u)
             {
+                const std::size_t capacity = m_transport == NetworkTransport::Relay ? m_relayCapacity : 4u;
                 NetworkClientId clientId = 0;
                 for (const auto &entry : m_impl->clientPeerKeys)
                 {
@@ -1144,7 +1279,7 @@ namespace Canis
 
                 if (clientId == 0)
                 {
-                    if (m_players.size() >= 4u)
+                    if (m_players.size() >= capacity)
                     {
                         m_impl->SendToPeer(_peerKey, "REJECT|Lobby_full");
                         return;
@@ -1152,14 +1287,18 @@ namespace Canis
                     clientId = m_nextClientId++;
                     m_impl->clientPeerKeys[clientId] = _peerKey;
                 }
-                m_peerLastPacket[_peerKey] = m_timeSeconds;
+                // Older relay clients already use relay-side keepalives.
+                if (m_transport == NetworkTransport::Direct ||
+                    (parts.size() >= 4u && parts[3] == heartbeatCapability))
+                    m_peerLastPacket[_peerKey] = m_timeSeconds;
 
                 AddOrUpdatePlayer(NetworkPlayer{ .id = clientId, .name = parts[1], .ready = true, .host = false, .connected = true });
                 Debug::Log(
-                    "Network client %u ('%s') joined; lobby now has %zu/4 players.",
+                    "Network client %u ('%s') joined; lobby now has %zu/%zu players.",
                     static_cast<unsigned int>(clientId),
                     parts[1].c_str(),
-                    m_players.size());
+                    m_players.size(),
+                    capacity);
 
                 m_impl->SendToPeer(_peerKey, "WELCOME|" + std::to_string(clientId) + "|" + m_lobbyScenePath);
                 BroadcastPlayers();
@@ -1248,6 +1387,8 @@ namespace Canis
                 }
                 if (departingId != 0)
                 {
+                    if (const auto *player = FindPlayer(departingId))
+                        RememberDeparture(*player);
                     m_players.erase(
                         std::remove_if(
                             m_players.begin(),
@@ -1255,7 +1396,7 @@ namespace Canis
                             [&](const NetworkPlayer &player) { return player.id == departingId; }),
                         m_players.end());
                     m_impl->clientPeerKeys.erase(departingId);
-                    m_impl->peers.erase(_peerKey);
+                    m_impl->link->Forget(_peerKey);
                     m_peerLastPacket.erase(_peerKey);
                     BroadcastPlayers();
                 }
@@ -1279,6 +1420,11 @@ namespace Canis
             }
             else if (type == "PLAYERS" && parts.size() >= 2u)
             {
+                const auto serial = parts.size() >= 3u ? ParseNumber<std::uint64_t>(parts[2], 0) : 0;
+                if ((serial && serial <= m_rosterSerial) || (!serial && m_rosterSerial))
+                    return;
+                m_rosterSerial = serial;
+                auto previous = std::move(m_players);
                 m_players.clear();
                 const std::vector<std::string> playerRows = Split(parts[1], ';');
                 for (const std::string &row : playerRows)
@@ -1296,6 +1442,17 @@ namespace Canis
                         .ready = ParseNumber<int>(fields[2], 0) != 0,
                         .host = ParseNumber<int>(fields[3], 0) != 0,
                         .connected = ParseNumber<int>(fields[4], 1) != 0 });
+                }
+                for (const auto &player : previous)
+                    if (player.connected && !FindPlayer(player.id))
+                        RememberDeparture(player);
+
+                if (m_localClientId && FindPlayer(m_localClientId))
+                    m_sawLocalRosterEntry = true;
+                else if (serial && m_sawLocalRosterEntry)
+                {
+                    m_lastNetworkError = "You lost connection to the host";
+                    Disconnect();
                 }
             }
             else if (type == "START" && parts.size() >= 3u)
@@ -1401,6 +1558,20 @@ namespace Canis
         }
     }
 
+    void NetworkSession::RememberDeparture(const NetworkPlayer &_player)
+    {
+        if (m_departedPlayers.size() >= 32)
+            m_departedPlayers.erase(m_departedPlayers.begin());
+        m_departedPlayers.push_back(_player);
+    }
+
+    std::vector<NetworkPlayer> NetworkSession::ConsumeDepartedPlayers()
+    {
+        std::vector<NetworkPlayer> departures;
+        departures.swap(m_departedPlayers);
+        return departures;
+    }
+
     void NetworkSession::BroadcastPlayers()
     {
         if (m_mode != NetworkMode::Host)
@@ -1416,12 +1587,13 @@ namespace Canis
                 (player.connected ? "1" : "0") + ";";
         }
 
+        message += "|" + std::to_string(++m_rosterSerial);
         BroadcastMessage(message);
     }
 
     void NetworkSession::BroadcastMessage(const std::string &_message)
     {
-        if (m_impl == nullptr || !m_impl->IsOpen())
+        if (m_impl == nullptr || m_impl->link->Status() != LinkStatus::Ready)
             return;
 
         if (m_transport == NetworkTransport::Relay)
@@ -1431,18 +1603,17 @@ namespace Canis
         }
         for (const auto &entry : m_impl->clientPeerKeys)
         {
-            if (auto peerIt = m_impl->peers.find(entry.second); peerIt != m_impl->peers.end())
-                m_impl->SendTo(peerIt->second, _message);
+            m_impl->link->Send(entry.second, _message);
         }
     }
 
     void NetworkSession::SendMessageToServer(const std::string &_message)
     {
-        if (m_impl == nullptr || !m_impl->IsOpen())
+        if (m_impl == nullptr || m_impl->link->Status() != LinkStatus::Ready)
             return;
         if (m_transport == NetworkTransport::Relay)
             m_impl->SendRelayData(1, false, _message);
         else
-            m_impl->SendTo(m_impl->serverEndpoint, _message);
+            m_impl->link->Send({}, _message);
     }
 }

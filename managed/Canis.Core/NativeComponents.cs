@@ -4,34 +4,34 @@ namespace Canis;
 
 public sealed class AnimationPlayer : NativeComponent
 {
-    public bool Playing { get => GetField<bool>("playing"); set => SetField("playing", value); }
-    public bool Loop { get => GetField<bool>("loop"); set => SetField("loop", value); }
-    public float Speed { get => GetField<float>("speed"); set => SetField("speed", value); }
-    public float Time { get => GetField<float>("time"); set => SetField("time", value); }
+    public bool playing { get => GetField<bool>("playing"); set => SetField("playing", value); }
+    public bool loop { get => GetField<bool>("loop"); set => SetField("loop", value); }
+    public float speed { get => GetField<float>("speed"); set => SetField("speed", value); }
+    public float time { get => GetField<float>("time"); set => SetField("time", value); }
 }
 
 public sealed partial class Animator : NativeComponent
 {
-    public bool Playing { get => GetField<bool>("playing"); set => SetField("playing", value); }
+    public bool playing { get => GetField<bool>("playing"); set => SetField("playing", value); }
 }
 
 public sealed class BlockoutShape : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public int Type { get => GetField<int>("type"); set => SetField("type", value); }
-    public Vector3 Size { get => GetField<Vector3>("size"); set => SetField("size", value); }
-    public int Sides { get => GetField<int>("sides"); set => SetField("sides", value); }
-    public int StepCount { get => GetField<int>("stepCount"); set => SetField("stepCount", value); }
-    public Vector2 UvScale { get => GetField<Vector2>("uvScale"); set => SetField("uvScale", value); }
-    public int LoopCutsX { get => GetField<int>("loopCutsX"); set => SetField("loopCutsX", value); }
-    public int LoopCutsY { get => GetField<int>("loopCutsY"); set => SetField("loopCutsY", value); }
-    public int LoopCutsZ { get => GetField<int>("loopCutsZ"); set => SetField("loopCutsZ", value); }
-    public Vector3 ExtrudeNegative { get => GetField<Vector3>("extrudeNegative"); set => SetField("extrudeNegative", value); }
-    public Vector3 ExtrudePositive { get => GetField<Vector3>("extrudePositive"); set => SetField("extrudePositive", value); }
-    public bool GenerateCollision { get => GetField<bool>("generateCollision"); set => SetField("generateCollision", value); }
-    public bool MeshEdited { get => GetField<bool>("meshEdited"); set => SetField("meshEdited", value); }
-    public bool VisibleInGame { get => GetField<bool>("visibleInGame"); set => SetField("visibleInGame", value); }
-    public bool CastShadow { get => GetField<bool>("castShadow"); set => SetField("castShadow", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public int type { get => GetField<int>("type"); set => SetField("type", value); }
+    public Vector3 size { get => GetField<Vector3>("size"); set => SetField("size", value); }
+    public int sides { get => GetField<int>("sides"); set => SetField("sides", value); }
+    public int stepCount { get => GetField<int>("stepCount"); set => SetField("stepCount", value); }
+    public Vector2 uvScale { get => GetField<Vector2>("uvScale"); set => SetField("uvScale", value); }
+    public int loopCutsX { get => GetField<int>("loopCutsX"); set => SetField("loopCutsX", value); }
+    public int loopCutsY { get => GetField<int>("loopCutsY"); set => SetField("loopCutsY", value); }
+    public int loopCutsZ { get => GetField<int>("loopCutsZ"); set => SetField("loopCutsZ", value); }
+    public Vector3 extrudeNegative { get => GetField<Vector3>("extrudeNegative"); set => SetField("extrudeNegative", value); }
+    public Vector3 extrudePositive { get => GetField<Vector3>("extrudePositive"); set => SetField("extrudePositive", value); }
+    public bool generateCollision { get => GetField<bool>("generateCollision"); set => SetField("generateCollision", value); }
+    public bool meshEdited { get => GetField<bool>("meshEdited"); set => SetField("meshEdited", value); }
+    public bool visibleInGame { get => GetField<bool>("visibleInGame"); set => SetField("visibleInGame", value); }
+    public bool castShadow { get => GetField<bool>("castShadow"); set => SetField("castShadow", value); }
 }
 
 public sealed class BoneAttachment : NativeComponent
@@ -40,17 +40,17 @@ public sealed class BoneAttachment : NativeComponent
 
 public sealed class BoxCollider : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public Vector3 Offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
-    public Vector3 Size { get => GetField<Vector3>("size"); set => SetField("size", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public Vector3 offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
+    public Vector3 size { get => GetField<Vector3>("size"); set => SetField("size", value); }
 }
 
 public sealed class Camera : NativeComponent
 {
-    public bool Primary { get => GetField<bool>("primary"); set => SetField("primary", value); }
-    public float FovDegrees { get => GetField<float>("fovDegrees"); set => SetField("fovDegrees", value); }
-    public float NearClip { get => GetField<float>("nearClip"); set => SetField("nearClip", value); }
-    public float FarClip { get => GetField<float>("farClip"); set => SetField("farClip", value); }
+    public bool primary { get => GetField<bool>("primary"); set => SetField("primary", value); }
+    public float fovDegrees { get => GetField<float>("fovDegrees"); set => SetField("fovDegrees", value); }
+    public float nearClip { get => GetField<float>("nearClip"); set => SetField("nearClip", value); }
+    public float farClip { get => GetField<float>("farClip"); set => SetField("farClip", value); }
 }
 
 public sealed class Camera2D : NativeComponent
@@ -59,99 +59,99 @@ public sealed class Camera2D : NativeComponent
 
 public sealed partial class Canvas : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public uint RenderMode { get => GetField<uint>("renderMode"); set => SetField("renderMode", value); }
-    public uint ScaleMode { get => GetField<uint>("scaleMode"); set => SetField("scaleMode", value); }
-    public Vector2 ScreenSize { get => GetField<Vector2>("screenSize"); set => SetField("screenSize", value); }
-    public bool ReceivesEvents { get => GetField<bool>("receivesEvents"); set => SetField("receivesEvents", value); }
-    public bool NavigationEnabled { get => GetField<bool>("navigationEnabled"); set => SetField("navigationEnabled", value); }
-    public uint NavigateAction { get => GetField<uint>("navigateAction"); set => SetField("navigateAction", value); }
-    public uint ConfirmAction { get => GetField<uint>("confirmAction"); set => SetField("confirmAction", value); }
-    public uint NextAction { get => GetField<uint>("nextAction"); set => SetField("nextAction", value); }
-    public uint ReverseNavigationAction { get => GetField<uint>("reverseNavigationAction"); set => SetField("reverseNavigationAction", value); }
-    public uint PreviousAction { get => GetField<uint>("previousAction"); set => SetField("previousAction", value); }
-    public float InteractionDistance { get => GetField<float>("interactionDistance"); set => SetField("interactionDistance", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public uint renderMode { get => GetField<uint>("renderMode"); set => SetField("renderMode", value); }
+    public uint scaleMode { get => GetField<uint>("scaleMode"); set => SetField("scaleMode", value); }
+    public Vector2 screenSize { get => GetField<Vector2>("screenSize"); set => SetField("screenSize", value); }
+    public bool receivesEvents { get => GetField<bool>("receivesEvents"); set => SetField("receivesEvents", value); }
+    public bool navigationEnabled { get => GetField<bool>("navigationEnabled"); set => SetField("navigationEnabled", value); }
+    public uint navigateAction { get => GetField<uint>("navigateAction"); set => SetField("navigateAction", value); }
+    public uint confirmAction { get => GetField<uint>("confirmAction"); set => SetField("confirmAction", value); }
+    public uint nextAction { get => GetField<uint>("nextAction"); set => SetField("nextAction", value); }
+    public uint reverseNavigationAction { get => GetField<uint>("reverseNavigationAction"); set => SetField("reverseNavigationAction", value); }
+    public uint previousAction { get => GetField<uint>("previousAction"); set => SetField("previousAction", value); }
+    public float interactionDistance { get => GetField<float>("interactionDistance"); set => SetField("interactionDistance", value); }
 }
 
 public sealed class CapsuleCollider : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public Vector3 Offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
-    public float HalfHeight { get => GetField<float>("halfHeight"); set => SetField("halfHeight", value); }
-    public float Radius { get => GetField<float>("radius"); set => SetField("radius", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public Vector3 offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
+    public float halfHeight { get => GetField<float>("halfHeight"); set => SetField("halfHeight", value); }
+    public float radius { get => GetField<float>("radius"); set => SetField("radius", value); }
 }
 
 public sealed class CloudNavSurface : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public bool BuildOnReady { get => GetField<bool>("buildOnReady"); set => SetField("buildOnReady", value); }
-    public bool ShowDebug { get => GetField<bool>("showDebug"); set => SetField("showDebug", value); }
-    public Vector3 Size { get => GetField<Vector3>("size"); set => SetField("size", value); }
-    public float NodeSpacing { get => GetField<float>("nodeSpacing"); set => SetField("nodeSpacing", value); }
-    public float AgentRadius { get => GetField<float>("agentRadius"); set => SetField("agentRadius", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public bool buildOnReady { get => GetField<bool>("buildOnReady"); set => SetField("buildOnReady", value); }
+    public bool showDebug { get => GetField<bool>("showDebug"); set => SetField("showDebug", value); }
+    public Vector3 size { get => GetField<Vector3>("size"); set => SetField("size", value); }
+    public float nodeSpacing { get => GetField<float>("nodeSpacing"); set => SetField("nodeSpacing", value); }
+    public float agentRadius { get => GetField<float>("agentRadius"); set => SetField("agentRadius", value); }
 }
 
 public sealed class ConvexMeshCollider : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public bool UseAttachedModel { get => GetField<bool>("useAttachedModel"); set => SetField("useAttachedModel", value); }
-    public Vector3 Offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
-    public Vector3 Scale { get => GetField<Vector3>("scale"); set => SetField("scale", value); }
-    public float ConvexRadius { get => GetField<float>("convexRadius"); set => SetField("convexRadius", value); }
-    public string ModelPath { get => GetField<string>("modelPath"); set => SetField("modelPath", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public bool useAttachedModel { get => GetField<bool>("useAttachedModel"); set => SetField("useAttachedModel", value); }
+    public Vector3 offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
+    public Vector3 scale { get => GetField<Vector3>("scale"); set => SetField("scale", value); }
+    public float convexRadius { get => GetField<float>("convexRadius"); set => SetField("convexRadius", value); }
+    public string modelPath { get => GetField<string>("modelPath"); set => SetField("modelPath", value); }
 }
 
 public enum LightMode { Realtime = 0, Mixed = 1, Baked = 2 }
 
 public sealed class DirectionalLight : NativeComponent
 {
-    public LightMode Mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
-    public bool Enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
-    public Vector4 Color { get => GetField<Vector4>("color"); set => SetField("color", value); }
-    public float Intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
-    public Vector3 Direction { get => GetField<Vector3>("direction"); set => SetField("direction", value); }
+    public LightMode mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
+    public bool enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
+    public Vector4 color { get => GetField<Vector4>("color"); set => SetField("color", value); }
+    public float intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
+    public Vector3 direction { get => GetField<Vector3>("direction"); set => SetField("direction", value); }
 }
 
 public sealed class Material : NativeComponent
 {
-    public Vector4 Color { get => GetField<Vector4>("color"); set => SetField("color", value); }
+    public Vector4 color { get => GetField<Vector4>("color"); set => SetField("color", value); }
 }
 
 public sealed class MeshCollider : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public bool UseAttachedModel { get => GetField<bool>("useAttachedModel"); set => SetField("useAttachedModel", value); }
-    public string ModelPath { get => GetField<string>("modelPath"); set => SetField("modelPath", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public bool useAttachedModel { get => GetField<bool>("useAttachedModel"); set => SetField("useAttachedModel", value); }
+    public string modelPath { get => GetField<string>("modelPath"); set => SetField("modelPath", value); }
 }
 
 public sealed class ModelAnimation : NativeComponent
 {
-    public bool PlayAnimation { get => GetField<bool>("playAnimation"); set => SetField("playAnimation", value); }
-    public bool Loop { get => GetField<bool>("loop"); set => SetField("loop", value); }
-    public float AnimationSpeed { get => GetField<float>("animationSpeed"); set => SetField("animationSpeed", value); }
-    public float AnimationTime { get => GetField<float>("animationTime"); set => SetField("animationTime", value); }
-    public Vector3 RootMotionMask { get => GetField<Vector3>("rootMotionMask"); set => SetField("rootMotionMask", value); }
+    public bool playAnimation { get => GetField<bool>("playAnimation"); set => SetField("playAnimation", value); }
+    public bool loop { get => GetField<bool>("loop"); set => SetField("loop", value); }
+    public float animationSpeed { get => GetField<float>("animationSpeed"); set => SetField("animationSpeed", value); }
+    public float animationTime { get => GetField<float>("animationTime"); set => SetField("animationTime", value); }
+    public Vector3 rootMotionMask { get => GetField<Vector3>("rootMotionMask"); set => SetField("rootMotionMask", value); }
 }
 
 public sealed class NavMeshSurface : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public bool BuildOnReady { get => GetField<bool>("buildOnReady"); set => SetField("buildOnReady", value); }
-    public bool ShowDebug { get => GetField<bool>("showDebug"); set => SetField("showDebug", value); }
-    public bool MeshCollidersOnly { get => GetField<bool>("meshCollidersOnly"); set => SetField("meshCollidersOnly", value); }
-    public Vector3 Size { get => GetField<Vector3>("size"); set => SetField("size", value); }
-    public float CellSize { get => GetField<float>("cellSize"); set => SetField("cellSize", value); }
-    public float AgentRadius { get => GetField<float>("agentRadius"); set => SetField("agentRadius", value); }
-    public float AgentHeight { get => GetField<float>("agentHeight"); set => SetField("agentHeight", value); }
-    public float MaxSlopeAngle { get => GetField<float>("maxSlopeAngle"); set => SetField("maxSlopeAngle", value); }
-    public float MaxFloorDelta { get => GetField<float>("maxFloorDelta"); set => SetField("maxFloorDelta", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public bool buildOnReady { get => GetField<bool>("buildOnReady"); set => SetField("buildOnReady", value); }
+    public bool showDebug { get => GetField<bool>("showDebug"); set => SetField("showDebug", value); }
+    public bool meshCollidersOnly { get => GetField<bool>("meshCollidersOnly"); set => SetField("meshCollidersOnly", value); }
+    public Vector3 size { get => GetField<Vector3>("size"); set => SetField("size", value); }
+    public float cellSize { get => GetField<float>("cellSize"); set => SetField("cellSize", value); }
+    public float agentRadius { get => GetField<float>("agentRadius"); set => SetField("agentRadius", value); }
+    public float agentHeight { get => GetField<float>("agentHeight"); set => SetField("agentHeight", value); }
+    public float maxSlopeAngle { get => GetField<float>("maxSlopeAngle"); set => SetField("maxSlopeAngle", value); }
+    public float maxFloorDelta { get => GetField<float>("maxFloorDelta"); set => SetField("maxFloorDelta", value); }
 }
 
 public sealed class NetworkIdentity : NativeComponent
 {
-    public bool ServerOwned { get => GetField<bool>("serverOwned"); set => SetField("serverOwned", value); }
-    public bool LocalOwned { get => GetField<bool>("localOwned"); set => SetField("localOwned", value); }
-    public bool ReplicateTransform { get => GetField<bool>("replicateTransform"); set => SetField("replicateTransform", value); }
+    public bool serverOwned { get => GetField<bool>("serverOwned"); set => SetField("serverOwned", value); }
+    public bool localOwned { get => GetField<bool>("localOwned"); set => SetField("localOwned", value); }
+    public bool replicateTransform { get => GetField<bool>("replicateTransform"); set => SetField("replicateTransform", value); }
 }
 
 public sealed class ParticleEmitter : NativeComponent
@@ -160,22 +160,22 @@ public sealed class ParticleEmitter : NativeComponent
 
 public sealed class PointLight : NativeComponent
 {
-    public LightMode Mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
-    public bool Enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
-    public Vector4 Color { get => GetField<Vector4>("color"); set => SetField("color", value); }
-    public float Intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
-    public float Range { get => GetField<float>("range"); set => SetField("range", value); }
+    public LightMode mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
+    public bool enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
+    public Vector4 color { get => GetField<Vector4>("color"); set => SetField("color", value); }
+    public float intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
+    public float range { get => GetField<float>("range"); set => SetField("range", value); }
 }
 
 public sealed class SpotLight : NativeComponent
 {
-    public LightMode Mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
-    public bool Enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
-    public Vector4 Color { get => GetField<Vector4>("color"); set => SetField("color", value); }
-    public float Intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
-    public float Range { get => GetField<float>("range"); set => SetField("range", value); }
-    public float SpotAngle { get => GetField<float>("spotAngle"); set => SetField("spotAngle", value); }
-    public float InnerAngle { get => GetField<float>("innerAngle"); set => SetField("innerAngle", value); }
+    public LightMode mode { get => (LightMode)GetField<int>("mode"); set => SetField("mode", (int)value); }
+    public bool enabled { get => GetField<bool>("enabled"); set => SetField("enabled", value); }
+    public Vector4 color { get => GetField<Vector4>("color"); set => SetField("color", value); }
+    public float intensity { get => GetField<float>("intensity"); set => SetField("intensity", value); }
+    public float range { get => GetField<float>("range"); set => SetField("range", value); }
+    public float spotAngle { get => GetField<float>("spotAngle"); set => SetField("spotAngle", value); }
+    public float innerAngle { get => GetField<float>("innerAngle"); set => SetField("innerAngle", value); }
 }
 
 public sealed class PrefabInstance : NativeComponent
@@ -184,49 +184,49 @@ public sealed class PrefabInstance : NativeComponent
 
 public sealed class RectLayout : NativeComponent
 {
-    public float Opacity { get => GetField<float>("opacity"); set => SetField("opacity", value); }
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public Vector2 Size { get => GetField<Vector2>("size"); set => SetField("size", value); }
-    public Vector2 AnchorMin { get => GetField<Vector2>("anchorMin"); set => SetField("anchorMin", value); }
-    public Vector2 AnchorMax { get => GetField<Vector2>("anchorMax"); set => SetField("anchorMax", value); }
-    public Vector2 Pivot { get => GetField<Vector2>("pivot"); set => SetField("pivot", value); }
-    public Vector2 OriginOffset { get => GetField<Vector2>("originOffset"); set => SetField("originOffset", value); }
-    public Vector2 RotationOriginOffset { get => GetField<Vector2>("rotationOriginOffset"); set => SetField("rotationOriginOffset", value); }
+    public float opacity { get => GetField<float>("opacity"); set => SetField("opacity", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public Vector2 size { get => GetField<Vector2>("size"); set => SetField("size", value); }
+    public Vector2 anchorMin { get => GetField<Vector2>("anchorMin"); set => SetField("anchorMin", value); }
+    public Vector2 anchorMax { get => GetField<Vector2>("anchorMax"); set => SetField("anchorMax", value); }
+    public Vector2 pivot { get => GetField<Vector2>("pivot"); set => SetField("pivot", value); }
+    public Vector2 originOffset { get => GetField<Vector2>("originOffset"); set => SetField("originOffset", value); }
+    public Vector2 rotationOriginOffset { get => GetField<Vector2>("rotationOriginOffset"); set => SetField("rotationOriginOffset", value); }
 }
 
 public sealed class Rigidbody : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public int MotionType { get => GetField<int>("motionType"); set => SetField("motionType", value); }
-    public float Mass { get => GetField<float>("mass"); set => SetField("mass", value); }
-    public float Friction { get => GetField<float>("friction"); set => SetField("friction", value); }
-    public float Restitution { get => GetField<float>("restitution"); set => SetField("restitution", value); }
-    public float LinearDamping { get => GetField<float>("linearDamping"); set => SetField("linearDamping", value); }
-    public float AngularDamping { get => GetField<float>("angularDamping"); set => SetField("angularDamping", value); }
-    public bool UseGravity { get => GetField<bool>("useGravity"); set => SetField("useGravity", value); }
-    public float GravityFactor { get => GetField<float>("gravityFactor"); set => SetField("gravityFactor", value); }
-    public bool IsSensor { get => GetField<bool>("isSensor"); set => SetField("isSensor", value); }
-    public bool AllowSleeping { get => GetField<bool>("allowSleeping"); set => SetField("allowSleeping", value); }
-    public bool LockRotationX { get => GetField<bool>("lockRotationX"); set => SetField("lockRotationX", value); }
-    public bool LockRotationY { get => GetField<bool>("lockRotationY"); set => SetField("lockRotationY", value); }
-    public bool LockRotationZ { get => GetField<bool>("lockRotationZ"); set => SetField("lockRotationZ", value); }
-    public Vector3 LinearVelocity { get => GetField<Vector3>("linearVelocity"); set => SetField("linearVelocity", value); }
-    public Vector3 AngularVelocity { get => GetField<Vector3>("angularVelocity"); set => SetField("angularVelocity", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public int motionType { get => GetField<int>("motionType"); set => SetField("motionType", value); }
+    public float mass { get => GetField<float>("mass"); set => SetField("mass", value); }
+    public float friction { get => GetField<float>("friction"); set => SetField("friction", value); }
+    public float restitution { get => GetField<float>("restitution"); set => SetField("restitution", value); }
+    public float linearDamping { get => GetField<float>("linearDamping"); set => SetField("linearDamping", value); }
+    public float angularDamping { get => GetField<float>("angularDamping"); set => SetField("angularDamping", value); }
+    public bool useGravity { get => GetField<bool>("useGravity"); set => SetField("useGravity", value); }
+    public float gravityFactor { get => GetField<float>("gravityFactor"); set => SetField("gravityFactor", value); }
+    public bool isSensor { get => GetField<bool>("isSensor"); set => SetField("isSensor", value); }
+    public bool allowSleeping { get => GetField<bool>("allowSleeping"); set => SetField("allowSleeping", value); }
+    public bool lockRotationX { get => GetField<bool>("lockRotationX"); set => SetField("lockRotationX", value); }
+    public bool lockRotationY { get => GetField<bool>("lockRotationY"); set => SetField("lockRotationY", value); }
+    public bool lockRotationZ { get => GetField<bool>("lockRotationZ"); set => SetField("lockRotationZ", value); }
+    public Vector3 linearVelocity { get => GetField<Vector3>("linearVelocity"); set => SetField("linearVelocity", value); }
+    public Vector3 angularVelocity { get => GetField<Vector3>("angularVelocity"); set => SetField("angularVelocity", value); }
 }
 
 public sealed class SphereCollider : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public Vector3 Offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
-    public float Radius { get => GetField<float>("radius"); set => SetField("radius", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public Vector3 offset { get => GetField<Vector3>("offset"); set => SetField("offset", value); }
+    public float radius { get => GetField<float>("radius"); set => SetField("radius", value); }
 }
 
 public sealed class Sprite2D : NativeComponent
 {
-    public Vector4 Color { get => GetField<Vector4>("color"); set => SetField("color", value); }
-    public Vector4 Uv { get => GetField<Vector4>("uv"); set => SetField("uv", value); }
-    public bool FlipX { get => GetField<bool>("flipX"); set => SetField("flipX", value); }
-    public bool FlipY { get => GetField<bool>("flipY"); set => SetField("flipY", value); }
+    public Vector4 color { get => GetField<Vector4>("color"); set => SetField("color", value); }
+    public Vector4 uv { get => GetField<Vector4>("uv"); set => SetField("uv", value); }
+    public bool flipX { get => GetField<bool>("flipX"); set => SetField("flipX", value); }
+    public bool flipY { get => GetField<bool>("flipY"); set => SetField("flipY", value); }
 }
 
 public sealed class SpriteAnimation : NativeComponent
@@ -239,46 +239,46 @@ public sealed class Terrain : NativeComponent
 
 public sealed class UIButton : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public bool DefaultSelected { get => GetField<bool>("defaultSelected"); set => SetField("defaultSelected", value); }
-    public string TargetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
-    public string ActionName { get => GetField<string>("actionName"); set => SetField("actionName", value); }
-    public Vector4 DisabledColor { get => GetField<Vector4>("disabledColor"); set => SetField("disabledColor", value); }
-    public Vector4 HoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
-    public Vector4 PressedColor { get => GetField<Vector4>("pressedColor"); set => SetField("pressedColor", value); }
-    public float HoverScale { get => GetField<float>("hoverScale"); set => SetField("hoverScale", value); }
-    public float PressedScale { get => GetField<float>("pressedScale"); set => SetField("pressedScale", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public bool defaultSelected { get => GetField<bool>("defaultSelected"); set => SetField("defaultSelected", value); }
+    public string targetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
+    public string actionName { get => GetField<string>("actionName"); set => SetField("actionName", value); }
+    public Vector4 disabledColor { get => GetField<Vector4>("disabledColor"); set => SetField("disabledColor", value); }
+    public Vector4 hoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
+    public Vector4 pressedColor { get => GetField<Vector4>("pressedColor"); set => SetField("pressedColor", value); }
+    public float hoverScale { get => GetField<float>("hoverScale"); set => SetField("hoverScale", value); }
+    public float pressedScale { get => GetField<float>("pressedScale"); set => SetField("pressedScale", value); }
 }
 
 public sealed class UIDragSource : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public string PayloadType { get => GetField<string>("payloadType"); set => SetField("payloadType", value); }
-    public string PayloadValue { get => GetField<string>("payloadValue"); set => SetField("payloadValue", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public string payloadType { get => GetField<string>("payloadType"); set => SetField("payloadType", value); }
+    public string payloadValue { get => GetField<string>("payloadValue"); set => SetField("payloadValue", value); }
 }
 
 public sealed class UIDropTarget : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public string TargetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
-    public string ActionName { get => GetField<string>("actionName"); set => SetField("actionName", value); }
-    public string AcceptedPayloadType { get => GetField<string>("acceptedPayloadType"); set => SetField("acceptedPayloadType", value); }
-    public Vector4 BaseColor { get => GetField<Vector4>("baseColor"); set => SetField("baseColor", value); }
-    public Vector4 HoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public string targetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
+    public string actionName { get => GetField<string>("actionName"); set => SetField("actionName", value); }
+    public string acceptedPayloadType { get => GetField<string>("acceptedPayloadType"); set => SetField("acceptedPayloadType", value); }
+    public Vector4 baseColor { get => GetField<Vector4>("baseColor"); set => SetField("baseColor", value); }
+    public Vector4 hoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
 }
 
 public sealed partial class UIInputField : NativeComponent
 {
-    public bool Active { get => GetField<bool>("active"); set => SetField("active", value); }
-    public string TargetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
-    public string TargetProperty { get => GetField<string>("targetProperty"); set => SetField("targetProperty", value); }
-    public string Placeholder { get => GetField<string>("placeholder"); set => SetField("placeholder", value); }
-    public string AllowedCharacters { get => GetField<string>("allowedCharacters"); set => SetField("allowedCharacters", value); }
-    public int MaxLength { get => GetField<int>("maxLength"); set => SetField("maxLength", value); }
-    public uint BackspaceAction { get => GetField<uint>("backspaceAction"); set => SetField("backspaceAction", value); }
-    public bool SubmitOnEnter { get => GetField<bool>("submitOnEnter"); set => SetField("submitOnEnter", value); }
-    public Vector4 HoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
-    public Vector4 FocusedColor { get => GetField<Vector4>("focusedColor"); set => SetField("focusedColor", value); }
-    public Vector4 TextColor { get => GetField<Vector4>("textColor"); set => SetField("textColor", value); }
-    public Vector4 PlaceholderColor { get => GetField<Vector4>("placeholderColor"); set => SetField("placeholderColor", value); }
+    public bool active { get => GetField<bool>("active"); set => SetField("active", value); }
+    public string targetScript { get => GetField<string>("targetScript"); set => SetField("targetScript", value); }
+    public string targetProperty { get => GetField<string>("targetProperty"); set => SetField("targetProperty", value); }
+    public string placeholder { get => GetField<string>("placeholder"); set => SetField("placeholder", value); }
+    public string allowedCharacters { get => GetField<string>("allowedCharacters"); set => SetField("allowedCharacters", value); }
+    public int maxLength { get => GetField<int>("maxLength"); set => SetField("maxLength", value); }
+    public uint backspaceAction { get => GetField<uint>("backspaceAction"); set => SetField("backspaceAction", value); }
+    public bool submitOnEnter { get => GetField<bool>("submitOnEnter"); set => SetField("submitOnEnter", value); }
+    public Vector4 hoverColor { get => GetField<Vector4>("hoverColor"); set => SetField("hoverColor", value); }
+    public Vector4 focusedColor { get => GetField<Vector4>("focusedColor"); set => SetField("focusedColor", value); }
+    public Vector4 textColor { get => GetField<Vector4>("textColor"); set => SetField("textColor", value); }
+    public Vector4 placeholderColor { get => GetField<Vector4>("placeholderColor"); set => SetField("placeholderColor", value); }
 }

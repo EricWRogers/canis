@@ -8,6 +8,7 @@
 #include "yaml-cpp/emittermanip.h"
 #include <Canis/App.hpp>
 #include <Canis/LightingBake.hpp>
+#include <Canis/Physics2D.hpp>
 #include <Canis/WeatherTransition.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/CombineModel.hpp>
@@ -43,6 +44,7 @@
 #include <Canis/VFX/Particles.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Terrain.hpp>
+#include <Canis/TileMap2D.hpp>
 #include <Canis/Blockout.hpp>
 
 #include <imgui.h>
@@ -2160,9 +2162,9 @@ namespace Canis
 #endif
         Canis::SetEditorRuntimeEnabled(runtime.editorRuntimeEnabled);
 
-        const int configuredWidth = std::max(320, runtime.editorRuntimeEnabled ? GetProjectConfig().editorWindowWidth
+        const int configuredWidth = std::max(320, runtime.editorRuntimeEnabled ? GetEditorConfig().editorWindowWidth
                                                                                 : GetProjectConfig().targetGameWidth);
-        const int configuredHeight = std::max(240, runtime.editorRuntimeEnabled ? GetProjectConfig().editorWindowHeight
+        const int configuredHeight = std::max(240, runtime.editorRuntimeEnabled ? GetEditorConfig().editorWindowHeight
                                                                                  : GetProjectConfig().targetGameHeight);
         const int startupWidth = EnvironmentDimension("CANIS_WINDOW_WIDTH", configuredWidth, 320);
         const int startupHeight = EnvironmentDimension("CANIS_WINDOW_HEIGHT", configuredHeight, 240);
@@ -2458,8 +2460,8 @@ namespace Canis
         {
             if (runtime.editorRuntimeEnabled)
             {
-                GetProjectConfig().editorWindowWidth = window.GetWindowWidth();
-                GetProjectConfig().editorWindowHeight = window.GetWindowHeight();
+                GetEditorConfig().editorWindowWidth = window.GetWindowWidth();
+                GetEditorConfig().editorWindowHeight = window.GetWindowHeight();
             }
             else if (GetProjectConfig().windowMode != PROJECT_WINDOW_FULLSCREEN &&
                 !(SDL_GetWindowFlags(static_cast<SDL_Window*>(window.GetSDLWindow())) & SDL_WINDOW_FULLSCREEN))
@@ -3050,8 +3052,10 @@ namespace Canis
         {
             if (runtime->editorRuntimeEnabled)
             {
-                GetProjectConfig().editorWindowWidth = runtime->window->GetWindowWidth();
-                GetProjectConfig().editorWindowHeight = runtime->window->GetWindowHeight();
+                GetEditorConfig().editorWindowWidth = runtime->window->GetWindowWidth();
+                GetEditorConfig().editorWindowHeight = runtime->window->GetWindowHeight();
+                if (!SaveEditorConfig())
+                    Debug::Warning("Failed to persist editor window size.");
             }
             else if (GetProjectConfig().windowMode != PROJECT_WINDOW_FULLSCREEN &&
                 !(SDL_GetWindowFlags(static_cast<SDL_Window*>(runtime->window->GetSDLWindow())) & SDL_WINDOW_FULLSCREEN))
@@ -3327,8 +3331,10 @@ namespace Canis
         RegisterCombineModel(*this);
         RegisterWheeledVehicle(*this);
         RegisterRagdoll(*this);
+        RegisterTileMap2D(*this);
         RegisterTrailComponents(*this);
         RegisterAudioComponents(*this);
+        RegisterPhysics2DComponents(*this);
         RegisterBakeLight(*this);
         RegisterWeatherTransition(*this);
         RegisterParticleEmitterSystem(*this);
@@ -3769,7 +3775,7 @@ namespace Canis
                             const AssetDragData dropped = *static_cast<const AssetDragData*>(payload->Data);
                             const std::string path = AssetManager::GetPath(dropped.uuid);
                             const std::string extension = ToLower(std::filesystem::path(path).extension().string());
-                            if (extension == ".ttf" || extension == ".otf")
+                            if (extension == ".ttf" || extension == ".otf" || extension == ".bdf")
                             {
                                 const unsigned int fontSize = textAsset != nullptr ? textAsset->GetFontSize() : 32u;
                                 const int fontId = AssetManager::LoadText(path, fontSize);
@@ -3783,7 +3789,7 @@ namespace Canis
                         ImGui::EndDragDropTarget();
                     }
                     if (textAsset == nullptr)
-                        ImGui::TextWrapped("No font assigned. Drag a .ttf or .otf font into the font field.");
+                        ImGui::TextWrapped("Drag a .ttf, .otf, or .bdf font into the font field.");
                 }
             },
         };
@@ -4090,6 +4096,8 @@ namespace Canis
                     YAML::Node comp;
                     comp["position"] = camera.GetPosition();
                     comp["scale"] = camera.GetScale();
+                    if (camera.HasLogicalViewport())
+                        comp["logicalSize"] = camera.logicalSize;
 
                     _node["Canis::Camera2D"] = comp;
                 }
@@ -4098,6 +4106,7 @@ namespace Canis
                 if (auto camera2DComponent = _node["Canis::Camera2D"])
                 {
                     Camera2D& camera = *_entity.AddComponent<Camera2D>();
+                    camera.logicalSize = camera2DComponent["logicalSize"].as<Vector2>(Vector2(0));
                     camera.SetPosition(camera2DComponent["position"].as<Vector2>(camera.GetPosition()));
                     camera.SetScale(camera2DComponent["scale"].as<float>(camera.GetScale()));
 
@@ -4112,6 +4121,7 @@ namespace Canis
 
                     DrawInspectorField(_editor, "position", _conf.name.c_str(), lastPosition);
                     DrawInspectorField(_editor, "scale", _conf.name.c_str(), lastScale);
+                    DrawInspectorField(_editor, "logicalSize", _conf.name.c_str(), camera->logicalSize);
 
                     if (lastPosition != camera->GetPosition())
                         camera->SetPosition(lastPosition);

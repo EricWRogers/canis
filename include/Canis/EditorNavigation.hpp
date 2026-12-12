@@ -6,6 +6,21 @@
 
 namespace Canis
 {
+    inline constexpr float EditorCamera2DMinScale = 0.01f;
+    inline constexpr float EditorCamera2DMaxScale = 100.0f;
+
+    // Anchor is relative to the image center, in render pixels with +Y up.
+    inline bool ZoomEditorCamera2D(Vector2& pan, float& scale, float steps, Vector2 anchor)
+    {
+        if (!std::isfinite(steps) || steps == 0.0f) return false;
+        const float next = Clamp(scale * Pow(1.2f, steps), EditorCamera2DMinScale, EditorCamera2DMaxScale);
+        if (next == scale) return false;
+        const Vector2 worldAtAnchor = (pan + anchor) / scale;
+        pan = worldAtAnchor * next - anchor;
+        scale = next;
+        return true;
+    }
+
     // Use distance to the surface rather than the pivot of a large model.
     inline float EditorCameraBoundsDistance(const Vector3 &_position, const Vector3 &_min, const Vector3 &_max)
     {

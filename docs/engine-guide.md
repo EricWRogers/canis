@@ -181,6 +181,43 @@ the frontmost hit entity using the UI render mode's depth order. Native controls
 use the same geometry and priority rules; games only map the result to their
 own card slots or actions.
 
+### Painting terrain in a 2D tilemap
+
+Select an entity with `Canis::TileMap2D` in the 2D Scene and enable **Paint in 2D Scene**.
+Drag a `.tileterrain` asset onto **Terrain rules**, turn on **Auto Paint**, and drag to lay ground.
+Shift-drag to erase. The brush updates the surrounding terrain as you edit. Click an atlas
+tile to switch back to painting individual tiles.
+
+A `.tileterrain` file describes one connected terrain in an atlas. This example uses four
+8×8 tiles in a row for a horizontal platform.
+
+```yaml
+name: Platform
+tileSize: 8
+atlasColumns: 4
+atlasRows: 1
+fallbackTile: 1
+rules:
+  - {mask: 16, tile: 1} # isolated
+  - {mask: 48, tile: 2} # neighbor on the right
+  - {mask: 56, tile: 3} # neighbors on both sides
+  - {mask: 24, tile: 4} # neighbor on the left
+```
+
+Tile IDs start at 1 in the atlas's top-left corner and increase across each row. The mask
+adds the values of connected cells in this grid. The center always contributes 16.
+A diagonal counts only when both adjacent sides also connect.
+
+```text
+ 1 (NW)      2 (N)       4 (NE)
+ 8 (W)      16 (center) 32 (E)
+64 (SW)    128 (S)     256 (SE)
+```
+
+Add rules with the same mask for alternate artwork. A missing pattern uses `fallbackTile`.
+Atlas tiles outside the rule set can serve as hand-placed details alongside the ground.
+Scripts can edit the same grid with `PaintTerrain(column, row)`, pass `true` as the third
+argument to erase, or use `SetCell(column, row, tile)` to set a specific atlas ID.
 
 ### Scripts
 
@@ -725,19 +762,31 @@ matrix and shadow shader program. Moving/removing a static object or changing th
 light direction rebuilds the map. Coverage fits a bounded slice of the visible
 frustum, including room for snapping, so orbit cameras keep the viewed scene
 inside the shadow map. A rotation-independent sphere preserves stable sizing.
-The camera/light-space volume advances in
-approximately 8m blocks aligned to complete shadow texels, allowing ordinary head
-motion within a block to reuse the bake. The first frame and a volume transition
-still require a full static shadow render; this is a runtime cache, not a saved
-irradiance atlas. The cache adds one 2048² D24 texture and framebuffer to the existing combined
-shadow target.
+The far map advances in approximately 8 m blocks aligned to complete shadow
+texels. The near map uses approximately 2 m blocks to keep its tighter fit. Each
+map caches static depth independently and rebuilds it after a volume transition.
+
+Compatible desktop renderers use a second depth map at the configured shadow
+resolution to give nearby shadows more detail. The last quarter of the near
+range blends into the far map. Shadows fade over the last 15% of their range.
+WebGL, VR, and reflection captures use a single map. Materials using
+`[CANIS SHADOW SAMPLING]` and generated
+Shader Graph materials receive the shared shadow filter. The default filter
+weights each depth comparison by the receiver's sub-texel position for smooth
+shadow edges, and uses the receiver plane slope when comparing depth.
+
+Set `GraphicsSettings::shadowDistance` to override the automatic shadow range.
+Set `CANIS_SHADOW_CASCADES=1` to compare with the single-map path. Set
+`CANIS_SHADOW_SOFTNESS=0.025` to enable optional contact-hardening soft shadows.
+This value is the light's angular radius in radians. The filter uses a five-tap
+blocker search and caps its filter radius at four texels. The default is zero.
 
 Set `CANIS_DISABLE_STATIC_SHADOW_CACHE=1` to compare full shadow rendering with
 identical light-space projection. Dynamic models must not be opted into visibility
 bakes; movement of an ordinary `static` model still invalidates its shadow cache.
 
-Directional shadow depth uses texture unit 6, separate from imported normal maps
-on unit 5, embedded emission on unit 7 and reflection probes on units 8–11. Shader
+Directional shadow depth uses texture unit 6. The desktop near map uses unit 12
+when the renderer stores reflection probes in a cube array. Shader
 linking caches active uniform types; the renderer uses nearest raw-depth sampling
 for `sampler2D` and linear comparison sampling for `sampler2DShadow`. The shadow
 unit's prior sampler binding is restored after rendering. These modes must agree

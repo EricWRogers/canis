@@ -27,7 +27,7 @@ catch (TargetInvocationException e) { Console.Error.WriteLine(e.InnerException!.
 Console.WriteLine(JsonSerializer.Serialize(types.Select(t => new {
     Name = t.FullName,
     Id = store.GetMethod("Id", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new object[] { t }),
-    Alias = assembly.GetCustomAttributes<ScriptAssetAttribute>().SingleOrDefault(a => a.Type == t)?.LegacyId
+    Alias = assembly.GetCustomAttributes<ScriptAssetAttribute>().SingleOrDefault(a => a.type == t)?.legacyId
 })));
 return 0;
 ''')

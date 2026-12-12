@@ -1063,6 +1063,25 @@ static void OverlayDepthIsolation(Window& window) {
           "World sprite with depthTest=false was hidden by scene geometry");
     Check(std::abs(beforeSprite-afterSprite)<.000001f,"World sprite overlay changed scene depth");
     world.GetComponent<Canvas>().depthTest=true;
+
+    // The authoring camera stores pan in zoomed pixels. Only the sprite at
+    // the actual world-space camera center should reach the sprite batch.
+    auto editorParent = scene.CreateEntity("Editor world");
+    editorParent.AddComponent<Transform>();
+    sprite("Visible after pan", editorParent, {8,8}, {480,-240}, 0, {1,0,1,1});
+    sprite("Outside after pan", editorParent, {8,8}, {1440,-720}, 0, {0,1,0,1});
+    const Vector2 pan(1440,-720);
+    const Matrix4 preview = glm::ortho(-160.f,160.f,-120.f,120.f,-100.f,100.f) *
+        glm::translate(Matrix4(1), Vector3(-pan,0)) * glm::scale(Matrix4(1), Vector3(3,3,1));
+    scene.SetEditorCamera2DOverride(preview,pan);
+    glDepthMask(GL_TRUE);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    ui.RenderWorldUI(scene.GetRegistry(), 0);
+    std::array<unsigned char,4> pannedPixel{};
+    glReadPixels(160,120,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pannedPixel.data());
+    Check(ui.glyphsCurrentIndex == 1 && pannedPixel[0] > 240 && pannedPixel[1] < 10 && pannedPixel[2] > 240,
+          "Zoomed Scene culling lost an on-screen sprite or submitted a distant sprite");
+    editorParent.GetComponent<Transform>().active = false;
+
     settings.scaleMode=CanvasScaleMode::SCALE_WITH_SCREEN_WIDTH;
     window.SetRenderSize(320,120);
     scene.SetEditorCamera2DOverride(glm::ortho(-160.f,160.f,-60.f,60.f,-100.f,100.f),{0,0});
@@ -1203,8 +1222,72 @@ static void OrbitShadowCoverage(Window& window) {
     std::cout<<"Orbit shadows cover viewed casters and receivers through a full rotation\n";
 }
 
+static void SubTexelDirectionalShadows()
+{
+    Shader shader;
+    shader.CompileSource(R"GLSL([OPENGL VERSION]
+void main() {
+    vec2 position = gl_VertexID == 0 ? vec2(-1, -1) :
+        gl_VertexID == 1 ? vec2(3, -1) : vec2(-1, 3);
+    gl_Position = vec4(position, 0, 1);
+}
+)GLSL", R"GLSL([OPENGL VERSION]
+[CANIS SHADOW SAMPLING]
+uniform sampler2D depthMap;
+out vec4 color;
+void main() {
+    vec3 receiver = vec3(gl_FragCoord.x / 64.0, 0.5, 0.5);
+    float shadow = CanisFilterDirectionalShadow(depthMap, receiver, vec2(0), 0.0, vec2(1));
+    vec3 plane = vec3(vec2(0.5) + gl_FragCoord.xy * 0.000004,
+                      0.3 + gl_FragCoord.x * 0.000008);
+    color = vec4(shadow, CanisShadowReceiverSlope(plane).x * 0.25, 0, 1);
+}
+)GLSL", "sub-texel shadow filter");
+    shader.Link();
+    Check(shader.IsLinked(), "Sub-texel shadow fixture did not link");
+    shader.Use();
+    shader.SetInt("depthMap", 0);
+
+    const std::array<float, 4> depths = {.25f, .25f, .75f, .75f};
+    GLuint vao = 0, texture = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindSampler(0, 0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, 4, 1, 0, GL_RED, GL_FLOAT, depths.data());
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, 64, 4);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    std::array<std::array<unsigned char, 4>, 64> pixels{};
+    glReadPixels(0, 1, 64, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glViewport(0, 0, 320, 240);
+    glBindVertexArray(0);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteTextures(1, &texture);
+    shader.UnUse();
+
+    Check(pixels[8][0] > 240 && pixels[55][0] < 15, "Shadow fixture did not cross a depth edge");
+    Check(std::abs(int(pixels[31][0]) - int(pixels[32][0])) < 24,
+        "Shadow coverage jumped across a texel boundary");
+    Check(std::abs(int(pixels[31][1]) - 128) < 5,
+        "Receiver plane slope was lost at small UV gradients");
+    Check(glGetError() == GL_NO_ERROR, "Sub-texel shadow filter produced an OpenGL error");
+}
+
 static void GraphicsShadowQuality(Window& window) {
     const auto graphics=GetGraphicsSettings();
+    GetGraphicsSettings().shadowDistance = 60.f;
+    GetGraphicsSettings().shadowSoftness = .02f;
     Scene scene;scene.Init(nullptr,&window,nullptr);window.SetRenderSize(320,240);
     auto camera=scene.CreateEntity("Camera");camera.AddComponent<Transform>();
     auto& lens=*camera.AddComponent<Camera>();lens.primary=true;lens.fovDegrees=70;
@@ -1218,16 +1301,55 @@ static void GraphicsShadowQuality(Window& window) {
     mesh.AddComponent<Model>()->modelId=id;
     MeshRenderer3DSystem renderer;renderer.scene=&scene;renderer.window=&window;renderer.Create();
     RenderTarget target;EnsureRenderTarget(target,320,240);
-    for (int size:{0,512,2048,0,2048}) {
+    auto* shader = AssetManager::Get<ShaderAsset>(AssetManager::LoadShader("assets/shaders/model3d"))->GetShader();
+    const bool supportsCascades = GLEW_VERSION_4_0 || GLEW_ARB_texture_cube_map_array;
+    GLuint previousTexture = 0, previousSampler = 0;
+    glGenTextures(1, &previousTexture);
+    glGenSamplers(1, &previousSampler);
+    for (const auto [size, cascades] : {std::pair{0, 1}, {512, 1}, {2048, 2}, {2048, 1}, {0, 2}, {2048, 2}}) {
         GetGraphicsSettings().shadowMapSize=size;
+        GetGraphicsSettings().shadowCascades = cascades;
+        glActiveTexture(GL_TEXTURE12);
+        glBindTexture(GL_TEXTURE_2D, previousTexture);
+        glBindSampler(12, previousSampler);
+        glActiveTexture(GL_TEXTURE0);
         glBindFramebuffer(GL_FRAMEBUFFER,target.framebuffer);glViewport(0,0,320,240);glDepthMask(GL_TRUE);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         RenderMetrics::BeginFrame();renderer.Update(scene.GetRegistry(),1.f/60);RenderMetrics::EndSubmit();RenderMetrics::EndPresent();
         GLint binding=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&binding);
         Check(binding==int(target.framebuffer),"Resizing shadows lost the world framebuffer");
         Check((RenderMetrics::Latest().shadowDraws>0)==(size>0),"Shadow quality did not enable/disable shadow draws");
+        GLint samplerUnit = 0;
+        glGetUniformiv(shader->GetProgramID(), shader->GetUniformLocation("canisNearShadowMap", 0), &samplerUnit);
+        const bool expectNear = size > 0 && cascades > 1 && supportsCascades;
+        Check(samplerUnit == (expectNear ? 12 : 6), "Shadow cascade sampler did not follow graphics quality");
+        if (expectNear)
+        {
+            Vector4 ranges(0), viewDepth(0);
+            Matrix4 farMatrix(1), nearFromFar(1);
+            glGetUniformfv(shader->GetProgramID(), shader->GetUniformLocation("canisShadowRanges", 0), &ranges[0]);
+            glGetUniformfv(shader->GetProgramID(), shader->GetUniformLocation("canisShadowViewDepth", 0), &viewDepth[0]);
+            glGetUniformfv(shader->GetProgramID(), shader->GetUniformLocation("directionalLightSpaceMatrix", 0), &farMatrix[0][0]);
+            glGetUniformfv(shader->GetProgramID(), shader->GetUniformLocation("canisNearShadowFromFar", 0), &nearFromFar[0][0]);
+            const Vector4 farClip = farMatrix * Vector4(0, 0, -12, 1);
+            const Vector4 nearClip = nearFromFar * farClip;
+            Check(ranges.x > 0 && ranges.x < ranges.y && ranges.y < ranges.z && ranges.w == 60.f,
+                "Cascade overlap and distance fade were not configured");
+            Check(std::abs(glm::dot(viewDepth, farClip) - 12.f) < .001f,
+                "Light-space shadow coordinates did not recover the camera depth");
+            Check(glm::all(glm::lessThan(glm::abs(Vector3(nearClip)), Vector3(1.f))),
+                "Near cascade did not cover a receiver inside its camera slice");
+        }
+        glActiveTexture(GL_TEXTURE12);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+        Check(binding == int(previousTexture), "Shadow cascade changed the caller's texture binding");
+        glGetIntegeri_v(GL_SAMPLER_BINDING, 12, &binding);
+        Check(binding == int(previousSampler), "Shadow cascade changed the caller's sampler binding");
+        glActiveTexture(GL_TEXTURE0);
         Check(glGetError()==GL_NO_ERROR,"Changing shadow quality introduced a GL error");
     }
+    glDeleteTextures(1, &previousTexture);
+    glDeleteSamplers(1, &previousSampler);
     renderer.OnDestroy();glBindFramebuffer(GL_FRAMEBUFFER,0);DestroyRenderTarget(target);
     AssetManager::FreeModel(id);GetGraphicsSettings()=graphics;
     std::cout<<"Runtime shadow off/low/high transitions preserve framebuffer state\n";
@@ -1642,10 +1764,10 @@ static void ShadowTextureIsolation(Window& window) {
     auto read=[](const char* path){std::ifstream f(path);return std::string(std::istreambuf_iterator<char>(f),{});};
     auto fragment=read("assets/shaders/model3d.fs");
     auto replace=[&](const std::string& before,const std::string& after){auto at=fragment.find(before);Check(at!=std::string::npos,"Shadow comparison fixture changed");fragment.replace(at,before.size(),after);};
+    replace("[CANIS SHADOW SAMPLING]", "");
     replace("uniform sampler2D directionalShadowMap;","uniform sampler2DShadow directionalShadowMap;");
-    replace("float sampleDepth = texture(directionalShadowMap, projCoords.xy + offset).r;",
-            "float visibility = texture(directionalShadowMap, vec3(projCoords.xy + offset, currentDepth - bias));");
-    replace("shadow += (currentDepth - bias > sampleDepth) ? 1.0 : 0.0;","shadow += 1.0 - visibility;");
+    replace("CanisSampleDirectionalShadow(directionalShadowMap, projCoords, bias)",
+        "1.0 - texture(directionalShadowMap, vec3(projCoords.xy, projCoords.z - bias))");
     std::ofstream(root/"comparison.vs") << read("assets/shaders/model3d.vs");
     std::ofstream(root/"comparison.fs") << fragment;
     std::ofstream(root/"comparison.material") << "shader: {path: '"<<(root/"comparison").string()<<"'}\ncolor: [1,1,1,1]\n";
@@ -2466,6 +2588,7 @@ int main(int argc,char** argv) {
         OverlayDepthIsolation(window);
         ScreenUiAfterPostProcessing(window);
         OrbitShadowCoverage(window);
+        SubTexelDirectionalShadows();
         GraphicsShadowQuality(window);
         StaticShadowBaking(window);
         ShadowTextureIsolation(window);

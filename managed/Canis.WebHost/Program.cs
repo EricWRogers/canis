@@ -38,9 +38,9 @@ public static partial class Program
             {
                 case 0:
                     if (initialized) break;
-                    NativeBridge.MainThread = Environment.CurrentManagedThreadId;
-                    NativeBridge.BrowserDispatch = BrowserTransport.Invoke;
-                    Log.Sink = Console.WriteLine;
+                    NativeBridge.mainThread = Environment.CurrentManagedThreadId;
+                    NativeBridge.browserDispatch = BrowserTransport.Invoke;
+                    Log.sink = Console.WriteLine;
                     var types = Assembly.Load("Game.Runtime").GetTypes();
                     systems = types.Where(t => !t.IsAbstract && typeof(GameSystem).IsAssignableFrom(t))
                         .OrderBy(t => t.FullName, StringComparer.Ordinal).ToArray();

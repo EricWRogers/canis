@@ -3,40 +3,40 @@ namespace Canis;
 
 public static class Prefabs
 {
-    public static Entity[] Instantiate(PrefabAsset prefab, Entity? parent=null) {
-        ArgumentNullException.ThrowIfNull(prefab);
-        var handles=JsonSerializer.Deserialize<ulong[]>(NativeBridge.Call<string>("Scene.Instantiate",prefab.UUID))!;
+    public static Entity[] Instantiate(PrefabAsset _prefab, Entity? _parent=null) {
+        ArgumentNullException.ThrowIfNull(_prefab);
+        var handles=JsonSerializer.Deserialize<ulong[]>(NativeBridge.Call<string>("Scene.Instantiate",_prefab.uuid))!;
         var entities=handles.Select(h=>Entity.FromHandle(h)!).ToArray();
         ComponentStore.SynchronizeSpawned();
-        foreach(var entity in entities)if(entity.GetComponent<Transform>() is {} t && t.Parent is null && parent is not null)t.SetParent(parent,false);
+        foreach(var entity in entities)if(entity.GetComponent<Transform>() is {} t && t.parent is null && _parent is not null)t.SetParent(_parent,false);
         return entities;
     }
 }
 
 /// <summary>Owns its entities. Call Release once per rental and Dispose at owner teardown.</summary>
-public sealed class EntityPool(Func<Entity> create, int capacity=16, Action<Entity>? onRent=null, Action<Entity>? onRelease=null) : IDisposable
+public sealed class EntityPool(Func<Entity> _create, int _capacity=16, Action<Entity>? _onRent=null, Action<Entity>? _onRelease=null) : IDisposable
 {
-    private readonly HashSet<Entity> owned=[];
-    private readonly HashSet<Entity> rented=[];
-    private readonly Stack<Entity> available=[];
-    private bool disposed;
+    private readonly HashSet<Entity> m_owned=[];
+    private readonly HashSet<Entity> m_rented=[];
+    private readonly Stack<Entity> m_available=[];
+    private bool m_disposed;
     public Entity Rent() {
-        ObjectDisposedException.ThrowIf(disposed,this);
+        ObjectDisposedException.ThrowIf(m_disposed,this);
         Entity? entity=null;
-        while(available.Count>0 && entity is null){var next=available.Pop();if(next.IsValid)entity=next;else owned.Remove(next);}
-        if(entity is null){entity=create();if(entity is null || !entity.IsValid)throw new InvalidOperationException("Pool factory returned an invalid entity");if(!owned.Add(entity))throw new InvalidOperationException("Pool factory returned an entity already owned by this pool");}
-        rented.Add(entity);entity.Active=true;
-        try {onRent?.Invoke(entity);return entity;}catch{Release(entity);throw;}
+        while(m_available.Count>0 && entity is null){var next=m_available.Pop();if(next.isValid)entity=next;else m_owned.Remove(next);}
+        if(entity is null){entity=_create();if(entity is null || !entity.isValid)throw new InvalidOperationException("Pool factory returned an invalid entity");if(!m_owned.Add(entity))throw new InvalidOperationException("Pool factory returned an entity already owned by this pool");}
+        m_rented.Add(entity);entity.active=true;
+        try {_onRent?.Invoke(entity);return entity;}catch{Release(entity);throw;}
     }
-    public void Release(Entity entity) {
-        ObjectDisposedException.ThrowIf(disposed,this);
-        if(!rented.Remove(entity))throw new InvalidOperationException("Entity is not rented from this pool");
-        if(!entity.IsValid){owned.Remove(entity);return;}
-        try {onRelease?.Invoke(entity);}finally {
-            if(entity.IsValid)entity.Active=false;
-            if(entity.IsValid && available.Count<Math.Max(0,capacity))available.Push(entity);
-            else {if(entity.IsValid)entity.Destroy();owned.Remove(entity);}
+    public void Release(Entity _entity) {
+        ObjectDisposedException.ThrowIf(m_disposed,this);
+        if(!m_rented.Remove(_entity))throw new InvalidOperationException("Entity is not rented from this pool");
+        if(!_entity.isValid){m_owned.Remove(_entity);return;}
+        try {_onRelease?.Invoke(_entity);}finally {
+            if(_entity.isValid)_entity.active=false;
+            if(_entity.isValid && m_available.Count<Math.Max(0,_capacity))m_available.Push(_entity);
+            else {if(_entity.isValid)_entity.Destroy();m_owned.Remove(_entity);}
         }
     }
-    public void Dispose(){if(disposed)return;disposed=true;foreach(var e in owned)if(e.IsValid)e.Destroy();owned.Clear();rented.Clear();available.Clear();}
+    public void Dispose(){if(m_disposed)return;m_disposed=true;foreach(var e in m_owned)if(e.isValid)e.Destroy();m_owned.Clear();m_rented.Clear();m_available.Clear();}
 }

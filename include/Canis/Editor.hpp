@@ -249,7 +249,7 @@ namespace Canis
         void ApplyInternalSceneCamera(float _deltaTime);
         void DrawSceneView();
         void DrawSceneTabs();
-        void DrawSceneToolbar();
+        int DrawSceneToolbar();
         void DrawMeshEditToolbar();
         void DrawMeshEditViewport(bool _hovered);
         void ToggleMeshEdit();
@@ -350,6 +350,10 @@ namespace Canis
         bool DrawAnimatorControllerAssetInspector(const std::string &_animatorControllerPath);
         bool DrawShaderGraphAssetInspector(const std::string &_shaderGraphPath);
         bool DrawTerrainAssetInspector(const std::string &_terrainPath);
+        bool DrawTileMapBrush(bool hovered);
+        UUID m_tileBrushTarget{0};
+        int m_tileBrushColumn = -1, m_tileBrushRow = -1;
+        bool m_tileBrushErase = false;
         void UpdateTerrainBrush();
         bool TryGetSceneViewMouseRay(Canis::Vector3 &_origin, Canis::Vector3 &_direction, float &_length) const;
         bool TryGetTerrainBrushHit(Canis::Entity *_entity, Canis::Vector3 &_localPoint, Canis::Vector3 &_worldPoint) const;
@@ -409,7 +413,7 @@ namespace Canis
         void RestoreTerrainAssetHistory(const std::vector<SceneHistoryState::TerrainAssetSnapshot> &_snapshots);
         bool SceneHistoryContentEquals(const SceneHistoryState &_left, const SceneHistoryState &_right) const;
         void PushSceneUndoState(const SceneHistoryState &_state);
-        void RestoreSceneHistoryState(const SceneHistoryState &_state);
+        void RestoreSceneHistoryState(const SceneHistoryState &_state, bool keepTileBrush = false);
         void ReleasePlayMouseCapture();
         void UpdatePlayMouseCapture();
         void PrimeAssetHotReloadState();

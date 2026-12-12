@@ -69,6 +69,22 @@ namespace
 
         return Vector2(0.0f);
     }
+
+    Vector2 GetCameraCanvasExtent(Scene& scene)
+    {
+        if (!scene.HasEditorCamera2DOverride())
+        {
+            auto cameras = scene.GetRegistry().view<Camera2D>();
+            for (auto handle : cameras)
+            {
+                const auto& camera = cameras.get<Camera2D>(handle);
+                if (camera.HasLogicalViewport() && camera.GetScale() != 0)
+                    return camera.logicalSize / std::abs(camera.GetScale());
+                break;
+            }
+        }
+        return Vector2(scene.GetWindow().GetScreenWidth(), scene.GetWindow().GetScreenHeight());
+    }
 }
 
 ScriptableEntity* Entity::AddScriptDirect(const ScriptConf& _conf, ScriptableEntity* _scriptableEntity, bool _callCreate)
@@ -226,7 +242,7 @@ Vector2 RectLayout::GetLogicalSize() const
     if (parent && parent.HasComponent<RectLayout>()) extent = parent.GetComponent<RectLayout>().GetLogicalSize();
     else if (!parent && GetCanvasRenderMode() != CanvasRenderMode::WORLD_SPACE)
         extent = GetCanvasRenderMode() == CanvasRenderMode::SCREEN_SPACE_OVERLAY ? GetCanvasOverlayLogicalSize()
-            : Vector2(entity->scene.GetWindow().GetScreenWidth(), entity->scene.GetWindow().GetScreenHeight());
+            : GetCameraCanvasExtent(entity->scene);
     return size + extent * (anchorMax - anchorMin);
 }
 
@@ -253,7 +269,7 @@ Matrix4 RectLayout::GetPlacementMatrix() const
         }
         else
         {
-            extent = Vector2(entity->scene.GetWindow().GetScreenWidth(), entity->scene.GetWindow().GetScreenHeight());
+            extent = GetCameraCanvasExtent(entity->scene);
             origin = GetActiveCamera2DPosition(entity->scene);
         }
     }
@@ -418,9 +434,8 @@ float RectLayout::GetCanvasOverlayScaleFactor() const
     if (canvas->scaleMode == CanvasScaleMode::CONSTANT_PIXEL_SIZE)
         return 1.0f;
 
-    // Preview scalable UI as a complete reference canvas in the 2D Scene panel.
-    // Runtime width/height scaling still uses the actual Game viewport.
-    if (entity->scene.HasEditorCamera2DOverride())
+    // Scale uniformly while fitting the reference content inside the viewport.
+    if (canvas->scaleMode == CanvasScaleMode::SCALE_TO_FIT_SCREEN || entity->scene.HasEditorCamera2DOverride())
         return std::min(screenWidth / referenceWidth, screenHeight / referenceHeight);
 
     switch (canvas->scaleMode)
@@ -485,8 +500,28 @@ void Camera2D::Destroy() {
     Debug::Log("DestroyCamera");
 }
 
+glm::ivec4 Camera2D::GetPixelViewport(int width, int height) const
+{
+    if (!HasLogicalViewport() || width <= 0 || height <= 0)
+        return {0, 0, width, height};
+    const float fit = Min(width / logicalSize.x, height / logicalSize.y);
+    const int w = Clamp(static_cast<int>(std::round(logicalSize.x * fit)), 1, width);
+    const int h = Clamp(static_cast<int>(std::round(logicalSize.y * fit)), 1, height);
+    return {(width - w) / 2, (height - h) / 2, w, h};
+}
+
 void Camera2D::UpdateMatrix()
 {
+    if (HasLogicalViewport())
+    {
+        const Vector2 half = logicalSize * 0.5f;
+        m_projection = glm::ortho(-half.x, half.x, -half.y, half.y, -100.0f, 100.0f);
+        m_view = glm::scale(Matrix4(1), Vector3(m_scale, m_scale, 1));
+        m_view = glm::translate(m_view, Vector3(-m_position, 0));
+        m_cameraMatrix = m_projection * m_view;
+        m_needsMatrixUpdate = false;
+        return;
+    }
     if (entity == nullptr || !entity->scene.TryGetWindow())
         return;
 

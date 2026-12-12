@@ -6,11 +6,11 @@
 #include <Canis/AssetManager.hpp>
 #include <Canis/Components.hpp>
 #include <Canis/Debug.hpp>
-#include <cctype>
 #include <charconv>
 #include <algorithm>
 #include <filesystem>
 #if CANIS_EDITOR
+#include <Canis/EditorUI.hpp>
 #include <imgui.h>
 #include <imgui_stdlib.h>
 #endif
@@ -45,13 +45,6 @@ bool CompatibleEntity(Entity& e,const std::string& type) {
         if(d["id"]==type || (d.contains("assignableTo") && std::find(d["assignableTo"].begin(),d["assignableTo"].end(),type)!=d["assignableTo"].end()))++matches;
     }
     return matches==1;
-}
-std::string FieldLabel(const std::string& name) {
-    std::string result;for(size_t i=0;i<name.size();++i){auto c=name[i];
-        if(c=='_'){result+=' ';continue;}
-        if(i && std::isupper(static_cast<unsigned char>(c)) && std::islower(static_cast<unsigned char>(name[i-1])))result+=' ';
-        result+=result.empty()?static_cast<char>(std::toupper(static_cast<unsigned char>(c))):c;
-    }return result;
 }
 ManagedJson FromYaml(const YAML::Node& node) {
     if (!node || node.IsNull()) return nullptr;
@@ -240,6 +233,13 @@ void RegisterManagedBindings(App& app, std::function<uint64_t(Entity*)> handle, 
     r.Method(owner,"Scene","Create",[&app,handle](std::string name)->uint64_t {return handle(app.scene.CreateEntity(name));});
     r.Method(owner,"Scene","Destroy",[resolve](uint64_t id){resolve(id).Destroy();});
     r.Method(owner,"Scene","SetName",[resolve](uint64_t id,std::string name){resolve(id).SetName(name);});
+    r.Method(owner, "Scene", "Load", [&app](uint64_t id) {
+        const auto path = AssetManager::GetPath(UUID(id));
+        if (std::filesystem::path(path).extension() != ".scene" || AssetKind(id) != "scene" ||
+            !std::filesystem::is_regular_file(path))
+            throw std::invalid_argument("Load requires an existing scene asset");
+        app.LoadScene(path);
+    });
     r.Method(owner,"Assets","Path",[](uint64_t id)->std::string{return AssetManager::GetPath(UUID(id));});
     r.Method(owner,"Assets","Kind",[](uint64_t id)->std::string{return AssetKind(id);});
     r.Method(owner,"Assets","UUID",[](std::string path)->uint64_t {
@@ -265,7 +265,7 @@ void DrawManagedInspector(Editor& editor, Entity& entity) {
             const ManagedJson* description=nullptr;
             for(auto& d:manifest)if(d["id"]==a.type || std::find(d["aliases"].begin(),d["aliases"].end(),a.type)!=d["aliases"].end()){description=&d;break;}
             std::string title=description?(*description)["name"].get<std::string>():"Missing C# script: "+a.type;
-            bool open=ImGui::CollapsingHeader(title.c_str(),ImGuiTreeNodeFlags_DefaultOpen);
+            bool open = EditorUI::SectionHeader(title.c_str());
             if(ImGui::BeginPopupContextItem("script")) {
                 if(description && description->contains("source") && ImGui::MenuItem("Open C# script"))editor.OpenScriptDocument((*description)["source"].get<std::string>());
                 editor.DrawManagedComponentValueMenu(entity,a.token);
@@ -274,73 +274,64 @@ void DrawManagedInspector(Editor& editor, Entity& entity) {
             }
             if(open) {
                 if(!description)ImGui::TextWrapped("Saved fields are preserved. Restore the type or declare its former ID with ScriptAlias.");
-                else if(ImGui::BeginTable("ManagedFields",2,ImGuiTableFlags_SizingStretchProp)) {
-                    ImGui::TableSetupColumn("Label",ImGuiTableColumnFlags_WidthStretch,.38f);
-                    ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthStretch,.62f);
-                    ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Enabled");
-                    ImGui::TableSetColumnIndex(1);if(ImGui::Checkbox("##Enabled",&a.enabled))editor.NotifySceneChanged();
+                else {
+                    EditorUI::PropertyLabel("enabled");
+                    if (ImGui::Checkbox("##Enabled", &a.enabled)) editor.NotifySceneChanged();
                     for(auto& field:(*description)["fields"]) {
                         auto name=field["name"].get<std::string>(),kind=field["kind"].get<std::string>();
                         auto value=a.fields.contains(name)?a.fields[name]:field["default"];
                         if(!a.fields.contains(name))for(auto& alias:field.value("aliases",ManagedJson::array()))if(a.fields.contains(alias.get<std::string>())){value=a.fields[alias.get<std::string>()];break;}
-                        if(auto header=field.value("header","");!header.empty()){ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted(header.c_str());}
-                        ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::AlignTextToFramePadding();
-                        ImGui::TextWrapped("%s",FieldLabel(name).c_str());
-                        if(ImGui::IsItemHovered() && !field.value("tooltip","").empty())ImGui::SetTooltip("%s",field["tooltip"].get<std::string>().c_str());
-                        ImGui::TableSetColumnIndex(1);ImGui::PushID(name.c_str());ImGui::SetNextItemWidth(-1);
+                        if (auto header = field.value("header", ""); !header.empty())
+                            ImGui::SeparatorText(header.c_str());
+                        const std::string tooltip = field.value("tooltip", "");
+                        ImGui::PushID(name.c_str());
                         auto editValue = [&](const std::string& kind, ManagedJson& value, const std::string& referencePath) {
                         bool changed=false;
                         if(kind=="bool"){bool v=value.is_boolean()?value.get<bool>():false;changed=ImGui::Checkbox("##value",&v);value=v;}
                         else if(kind=="int"){int v=value.is_number()?value.get<int>():0;changed=ImGui::InputInt("##value",&v);value=v;}
-                        else if(kind=="float" || kind=="double"){double v=value.is_number()?value.get<double>():0;changed=ImGui::InputDouble("##value",&v);value=v;}
+                        else if (kind == "float") {
+                            float v = value.is_number() ? value.get<float>() : 0;
+                            changed = ImGui::InputFloat("##value", &v);
+                            value = v;
+                        }
+                        else if (kind == "double") {
+                            double v = value.is_number() ? value.get<double>() : 0;
+                            changed = ImGui::InputScalar("##value", ImGuiDataType_Double, &v);
+                            value = v;
+                        }
                         else if(kind=="enum"){std::string v=value.is_string()?value.get<std::string>():"";if(ImGui::BeginCombo("##value",v.c_str())){for(auto& option:field["options"]){auto text=option.get<std::string>();if(ImGui::Selectable(text.c_str(),text==v)){value=text;changed=true;}}ImGui::EndCombo();}}
-                        else if (kind == "color" || kind == "color-array")
+                        else if (kind == "color" || kind == "vector3" || kind == "vector4" || kind == "quaternion")
                         {
-                            auto editColor = [](const char* label, ManagedJson& color)
+                            float channels[4] = {0, 0, 0, kind == "quaternion" ? 1.f : 0.f};
+                            if (kind == "color") std::fill_n(channels, 4, 1.f);
+                            const int count = kind == "vector3" ? 3 : 4;
+                            for (int j = 0; value.is_array() && j < count && j < value.size(); ++j)
+                                if (value[j].is_number()) channels[j] = value[j].get<float>();
+
+                            if (kind == "quaternion")
                             {
-                                float rgba[4] = {1, 1, 1, 1};
-                                for (int channel = 0; channel < 4; ++channel)
+                                Quaternion rotation(channels[3], channels[0], channels[1], channels[2]);
+                                if (glm::dot(rotation, rotation) <= 1e-8f) rotation = Quaternion(1, 0, 0, 0);
+                                Vector3 degrees = glm::degrees(glm::eulerAngles(glm::normalize(rotation)));
+                                changed = ImGui::InputFloat3("##value", &degrees.x);
+                                if (changed)
                                 {
-                                    if (color.is_array() && channel < color.size() && color[channel].is_number())
-                                        rgba[channel] = color[channel].get<float>();
+                                    rotation = glm::normalize(Quaternion(glm::radians(degrees)));
+                                    value = ManagedJson::array({rotation.x, rotation.y, rotation.z, rotation.w});
                                 }
-                                if (!ImGui::ColorEdit4(label, rgba, ImGuiColorEditFlags_AlphaBar))
-                                    return false;
-                                color = ManagedJson::array({rgba[0], rgba[1], rgba[2], rgba[3]});
-                                return true;
-                            };
-                            if (kind == "color")
-                                changed = editColor("##value", value);
+                            }
                             else
                             {
-                                if (!value.is_array())
+                                if (kind == "color") changed = ImGui::ColorEdit4("##value", channels);
+                                else if (count == 3) changed = ImGui::InputFloat3("##value", channels);
+                                else changed = ImGui::InputFloat4("##value", channels);
+                                if (changed)
+                                {
                                     value = ManagedJson::array();
-                                ImGui::Text("%zu colors", value.size());
-                                for (size_t index = 0; index < value.size();)
-                                {
-                                    ImGui::PushID(static_cast<int>(index));
-                                    ImGui::SetNextItemWidth(-1);
-                                    changed |= editColor("##color", value[index]);
-                                    const bool remove = ImGui::SmallButton("Remove");
-                                    ImGui::SameLine();
-                                    ImGui::TextDisabled("Color %zu", index);
-                                    ImGui::PopID();
-                                    if (remove)
-                                    {
-                                        value.erase(value.begin() + index);
-                                        changed = true;
-                                    }
-                                    else
-                                        ++index;
-                                }
-                                if (ImGui::Button("Add color"))
-                                {
-                                    value.push_back(ManagedJson::array({1.f, 1.f, 1.f, 1.f}));
-                                    changed = true;
+                                    for (int j = 0; j < count; ++j) value.push_back(channels[j]);
                                 }
                             }
                         }
-                        else if(kind=="vector3" || kind=="vector4" || kind=="quaternion"){float v[4]={0,0,0,kind=="quaternion"?1.f:0.f};int n=kind=="vector3"?3:4;for(int j=0;j<n && value.is_array() && j<value.size();++j)v[j]=value[j].get<float>();changed=n==3?ImGui::InputFloat3("##value",v):ImGui::InputFloat4("##value",v);value=ManagedJson::array();for(int j=0;j<n;++j)value.push_back(v[j]);}
                         else if(kind=="entity" || kind=="component") {
                             auto type=field.value("componentType","");
                             auto& ref=a.references[referencePath];
@@ -400,8 +391,15 @@ void DrawManagedInspector(Editor& editor, Entity& entity) {
                         return changed;
                         };
                         bool changed=false;
-                        if(kind.ends_with("-array") && kind!="color-array") {
+                        if (kind.ends_with("-array")) {
                             if(!value.is_array())value=ManagedJson::array();
+                            const bool arrayOpen = ImGui::TreeNode("Array", "%s (%zu)", name.c_str(), value.size());
+                            if (!tooltip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip.c_str());
+                            if (!arrayOpen)
+                            {
+                                ImGui::PopID();
+                                continue;
+                            }
                             const auto elementKind=kind.substr(0,kind.size()-6);
                             const auto prefix="/"+name+"/";
                             // Preserve remapped prefab references before reindexing a list.
@@ -409,19 +407,19 @@ void DrawManagedInspector(Editor& editor, Entity& entity) {
                                 auto found=a.references.find(prefix+std::to_string(index));
                                 if(found!=a.references.end())value[index]["entity"]=std::to_string(static_cast<uint64_t>(found->second.GetUUID()));
                             }
-                            ImGui::Text("%zu entries",value.size());
                             for(size_t index=0;index<value.size();) {
-                                ImGui::PushID(static_cast<int>(index));ImGui::SetNextItemWidth(-1);
+                                ImGui::PushID(static_cast<int>(index));
+                                EditorUI::PropertyLabel(std::to_string(index).c_str());
                                 changed |= editValue(elementKind,value[index],prefix+std::to_string(index));
-                                bool remove=ImGui::SmallButton("Remove");
-                                ImGui::SameLine();ImGui::TextDisabled("Element %zu",index);ImGui::PopID();
+                                bool remove = ImGui::Button("Remove");
+                                ImGui::PopID();
                                 if(remove) {
                                     value.erase(value.begin()+index);
                                     std::erase_if(a.references,[&](const auto& pair){return pair.first.starts_with(prefix);});
                                     changed=true;
                                 } else ++index;
                             }
-                            if(ImGui::Button("Add element")) {
+                            if(ImGui::Button("Add")) {
                                 ManagedJson item=nullptr;
                                 if(elementKind=="entity" || elementKind=="component")item={{"entity","0"}};
                                 else if(elementKind=="asset")item="0";
@@ -430,15 +428,21 @@ void DrawManagedInspector(Editor& editor, Entity& entity) {
                                 else if(elementKind=="vector3")item=ManagedJson::array({0,0,0});
                                 else if(elementKind=="vector4")item=ManagedJson::array({0,0,0,0});
                                 else if(elementKind=="quaternion")item=ManagedJson::array({0,0,0,1});
+                                else if(elementKind=="color")item=ManagedJson::array({1,1,1,1});
                                 else if(elementKind=="enum" && !field["options"].empty())item=field["options"][0];
                                 else item="";
                                 value.push_back(item);changed=true;
                             }
-                        } else changed=editValue(kind,value,"/"+name);
+                            ImGui::TreePop();
+                        }
+                        else
+                        {
+                            EditorUI::PropertyLabel(name.c_str(), tooltip.c_str());
+                            changed = editValue(kind, value, "/" + name);
+                        }
                         if(changed){a.fields[name]=value;editor.NotifySceneChanged();}
                         ImGui::PopID();
                     }
-                    ImGui::EndTable();
                 }
             }
             ImGui::PopID();++i;

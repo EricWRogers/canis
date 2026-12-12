@@ -27,8 +27,8 @@ namespace Canis
         bool LightingScenariosReady() const { return m_scenariosReady; }
         bool LightingScenarioProbesReady(const std::string& id) const;
         const std::string& LightingScenariosError() const { return m_scenarioError; }
-        void InvalidateStaticShadowCache() { m_staticShadowValid=false; }
-        bool HasStaticShadowCache() const { return m_staticShadowValid; }
+        void InvalidateStaticShadowCache() { m_farShadow.cacheValid = m_nearShadow.cacheValid = false; }
+        bool HasStaticShadowCache() const { return m_farShadow.cacheValid; }
         void Create() override;
         void Ready() override;
         void Update(entt::registry &_registry, float _deltaTime) override;
@@ -91,7 +91,6 @@ namespace Canis
         Color LODColor(entt::entity handle, Color color) const;
         void SelectLODs(entt::registry& registry, const Matrix4& view, const Matrix4& projection, uint64_t viewKey);
         static constexpr int kMaxPointLights = 8;
-        int m_shadowMapSize = 2048;
 
         Shader *m_shader = nullptr;
         Shader *m_trailShader = nullptr;
@@ -113,13 +112,6 @@ namespace Canis
         unsigned int m_softDepthTexture = 0;
         int m_softDepthWidth = 0, m_softDepthHeight = 0;
         float m_effectTime = 0;
-        unsigned int m_shadowFramebuffer = 0;
-        unsigned int m_shadowDepthTexture = 0;
-        Matrix4 m_shadowLightSpaceMatrix = Matrix4(1.0f);
-        unsigned int m_staticShadowTexture=0, m_staticShadowFramebuffer=0;
-        bool m_staticShadowValid=false;
-        Matrix4 m_staticShadowMatrix{1};
-        int m_staticShadowProgram=0;
         struct StaticShadowCaster {
             const void* asset=nullptr;
             uint64_t revision=0;
@@ -128,7 +120,17 @@ namespace Canis
             Matrix4 matrix{1};
             bool operator==(const StaticShadowCaster&) const = default;
         };
-        std::vector<StaticShadowCaster> m_staticShadowCasters;
+        struct ShadowMap
+        {
+            unsigned int framebuffer = 0, texture = 0;
+            unsigned int cacheFramebuffer = 0, cacheTexture = 0;
+            int size = 0, cacheProgram = 0;
+            bool cacheValid = false;
+            Matrix4 matrix{1}, cacheMatrix{1};
+            Vector2 scale{1}; // World units per texel, light-space depth range.
+            std::vector<StaticShadowCaster> cachedCasters;
+        };
+        ShadowMap m_farShadow, m_nearShadow;
 
 
         void CreateSkyboxGeometry();
@@ -138,8 +140,10 @@ namespace Canis
         void DrawColliderDebugLines(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_view);
         void CreateDebugGizmoGeometry();
         void DrawDebugGizmoLines(const Matrix4 &_projection, const Matrix4 &_view);
-        void CreateShadowMap();
-        void DestroyShadowMap();
-        void RenderDirectionalShadowMap(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_view, const Vector3 &_cameraPosition, float _cameraFarClip, const Vector3 &_directionalLightDirection, bool _useDirectionalLight);
+        void ResizeShadowMap(ShadowMap &_map, int _size);
+        void RenderDirectionalShadowMap(ShadowMap &_map, entt::registry &_registry,
+                                        const Matrix4 &_inverseProjection, const Matrix4 &_inverseView,
+                                        const Vector3 &_cameraPosition, const Vector3 &_lightDirection,
+                                        float _reach, float _minimumExtent, float _snapDistance, float _minimumDepth);
     };
 } // end of Canis namespace
