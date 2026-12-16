@@ -466,7 +466,6 @@ namespace Canis
                     m_rightClick = false;
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
-                m_lastInputDeviceType = InputDevice::GAMEPAD;
                 OnGameControllerConnected(&event.cdevice);
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
@@ -476,6 +475,7 @@ namespace Canis
             {
                 const uint64_t source = uint64_t(event.gaxis.which) + 2;
                 const float value = glm::clamp(event.gaxis.value / 32767.0f, -1.0f, 1.0f);
+                if (std::abs(value) > 0.2f) NoteControllerActivity(event.gaxis.which);
                 switch (event.gaxis.axis) {
                     case SDL_GAMEPAD_AXIS_LEFTX: m_actions.RecordComponent("Gamepad/LeftStick",value,0,source); break;
                     case SDL_GAMEPAD_AXIS_LEFTY: m_actions.RecordComponent("Gamepad/LeftStick",-value,1,source); break;
@@ -490,7 +490,7 @@ namespace Canis
             case SDL_EVENT_GAMEPAD_BUTTON_UP:
                 for (const auto& c : InputControls()) if (c.button && event.gbutton.button < 32 && c.button == (1u << event.gbutton.button))
                     m_actions.Record(c.path, Vector2(event.gbutton.down ? 1.0f : 0.0f, 0), uint64_t(event.gbutton.which) + 2);
-                if (event.gbutton.down) m_lastInputDeviceType = InputDevice::GAMEPAD;
+                if (event.gbutton.down) NoteControllerActivity(event.gbutton.which);
                 break;
             }
         }
@@ -516,9 +516,7 @@ namespace Canis
 
                 if (it->currentData.buttons != 0)
                 {
-                    m_lastInputDeviceType = InputDevice::GAMEPAD;
                     it->lastButtonsPressed = it->currentData.buttons;
-                    m_lastControllerID = controllerID;
                 }
 
                 it->currentData.leftStick.x     = SDL_GetGamepadAxis((SDL_Gamepad*)it->controller, SDL_GamepadAxis::SDL_GAMEPAD_AXIS_LEFTX)/32767.0f;
@@ -542,9 +540,7 @@ namespace Canis
                     //Debug::Log("left y: " + std::to_string(it->currentData.leftStick.y));
                     //Debug::Log("right x: " + std::to_string(it->currentData.rightStick.x));
                     //Debug::Log("right y: " + std::to_string(it->currentData.rightStick.y));
-                    m_lastInputDeviceType = InputDevice::GAMEPAD;
                     it->lastButtonsPressed = 0u;
-                    m_lastControllerID = controllerID;
                 }
 
                 controllerID++;
@@ -857,10 +853,6 @@ namespace Canis
                 SDL_Joystick* j = SDL_GetGamepadJoystick((SDL_Gamepad*)gameController.controller);
                 gameController.joyId = SDL_GetJoystickID(j);
 
-                m_lastInputDeviceType = InputDevice::GAMEPAD;
-                gameController.lastButtonsPressed = ControllerButton::DPAD_UP;
-                m_lastControllerID = m_gameControllers.size();
-
                 const char* name = SDL_GetGamepadName((SDL_Gamepad*)gameController.controller);
                 std::string controllerName = name ? name : "Unknown";
                 switch (SDL_GetGamepadType((SDL_Gamepad*)gameController.controller)) {
@@ -905,14 +897,32 @@ namespace Canis
                 it = m_gameControllers.erase(it);
             } else ++it;
         }
-        m_lastControllerID = 0;
+        std::erase(m_controllerUseOrder, device.which);
+        m_lastControllerID = 0u;
+        if (!m_controllerUseOrder.empty()) {
+            for (size_t i = 0; i < m_gameControllers.size(); ++i)
+                if (m_gameControllers[i].joyId == m_controllerUseOrder.back()) m_lastControllerID = i;
+        }
         for (size_t i = 0; i < m_gameControllers.size(); ++i)
             SDL_SetGamepadPlayerIndex(static_cast<SDL_Gamepad*>(m_gameControllers[i].controller), static_cast<int>(i));
     }
 
+    void InputManager::NoteControllerActivity(unsigned int joystickID)
+    {
+        for (size_t i = 0; i < m_gameControllers.size(); ++i) {
+            if (m_gameControllers[i].joyId != joystickID) continue;
+            std::erase(m_controllerUseOrder, joystickID);
+            m_controllerUseOrder.push_back(joystickID);
+            m_lastControllerID = i;
+            m_controllerActivityPending = true;
+            m_lastInputDeviceType = InputDevice::GAMEPAD;
+            break;
+        }
+    }
+
     GameControllerType InputManager::GetControllerType() const
     {
-        return m_lastControllerID < m_gameControllers.size() ? m_gameControllers[m_lastControllerID].gameControllerType : UNKNOWN;
+        return !m_controllerUseOrder.empty() && m_lastControllerID < m_gameControllers.size() ? m_gameControllers[m_lastControllerID].gameControllerType : UNKNOWN;
     }
 
     ActionSnapshot InputManager::Action(ActionId id, unsigned int controllerIndex) const
@@ -929,7 +939,9 @@ namespace Canis
         std::vector<uint64_t> steamHandles;
         for (const auto& pad : m_gameControllers)
             steamHandles.push_back(SDL_GetGamepadSteamHandle(static_cast<SDL_Gamepad*>(pad.controller)));
-        SteamInputPlatform::Poll(m_actions, steamHandles);
+        const auto lastSteamHandle = m_controllerActivityPending && !m_controllerUseOrder.empty() && m_lastControllerID < steamHandles.size() ? steamHandles[m_lastControllerID] : 0;
+        SteamInputPlatform::Poll(m_actions, steamHandles, lastSteamHandle);
+        m_controllerActivityPending = false;
         for (const auto& pad : m_gameControllers) {
             const uint64_t source = uint64_t(pad.joyId) + 2;
             const bool owned = SteamInputPlatform::OwnsController(SDL_GetGamepadSteamHandle(static_cast<SDL_Gamepad*>(pad.controller)));
@@ -976,10 +988,8 @@ namespace Canis
         if (!available && m_actionsWereAvailable && !m_windowWasBackgrounded)
             ClearSyntheticState(InputCancellation::Capture);
         m_actionsWereAvailable = available;
-        const auto family = GetControllerType();
-        const bool originalSteam = m_lastControllerID < m_gameControllers.size() && m_gameControllers[m_lastControllerID].originalSteamController;
-        m_actions.SetGlyphFamily(originalSteam ? "steam_controller" :
-            family == XBOX ? "xbox" : family == PLAYSTATION ? "playstation" : family == NINTENDO ? "switch" : "unknown");
+        // InputActionSystem retains controller-family recency independently from
+        // the automatic keyboard/mouse prompt scheme.
         // The SDL Steam family spans several models; native Steam origins select their own glyphs.
         if (actionInputProvider) actionInputProvider(m_actions);
         m_actions.Evaluate(available);

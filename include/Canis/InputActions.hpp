@@ -181,6 +181,7 @@ private:
     std::string m_glyphFamily = "unknown";
     std::unordered_map<std::string, InputGlyph> m_glyphs;
     std::unordered_map<std::string, std::string> m_glyphLabels;
+    std::vector<uint64_t> m_controllerUseOrder;
     bool CaptureNeutral() const;
     void CaptureEvent(const Event& event);
     Vector2 Control(const std::string& path) const;

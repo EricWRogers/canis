@@ -5,21 +5,49 @@
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
+#include <cmath>
 #if CANIS_ENABLE_STEAM_INPUT
 #include <steam/steam_api.h>
 #endif
 
 namespace Canis::SteamInputPlatform
 {
+void ControllerActivity::Sample(uint64_t controller, const std::vector<float>& values)
+{
+    auto& previous = samples[controller];
+    bool used = false;
+    for (size_t i = 0; i < values.size(); ++i)
+        if (std::isfinite(values[i]) && std::abs(values[i]) > 0.2f &&
+            (i >= previous.size() || values[i] != previous[i])) used = true;
+    previous = values;
+    if (used) MarkUsed(controller);
+}
+void ControllerActivity::MarkUsed(uint64_t controller)
+{
+    if (!controller) return;
+    std::erase(useOrder, controller);useOrder.push_back(controller);
+}
+uint64_t ControllerActivity::Select(const std::vector<uint64_t>& connected, uint64_t current)
+{
+    const auto present = [&](uint64_t id) { return std::find(connected.begin(), connected.end(), id) != connected.end(); };
+    std::erase_if(useOrder, [&](uint64_t id) { return !present(id); });
+    std::erase_if(samples, [&](const auto& entry) { return !present(entry.first); });
+    if (!useOrder.empty()) return useOrder.back();
+    return present(current) ? current : connected.empty() ? 0 : connected.front();
+}
 namespace {
 bool initialized=false;
 uint64_t ownedController=0;
+uint64_t bindingController=0;
+
 const char* status="SDL (Steam Input disabled)";
 #if CANIS_ENABLE_STEAM_INPUT
 std::unordered_map<std::string,uint64_t> handles;
 std::unordered_map<int,InputGlyph> glyphs;
 std::vector<uint32_t> activeMaps;
 std::string schemaKey;
+ControllerActivity controllerActivity;
+std::unordered_map<uint64_t,std::vector<uint32_t>> configuredMaps;
 uint64_t Handle(const std::string& name,int kind)
 {
     const std::string key=std::to_string(kind)+name;
@@ -65,21 +93,32 @@ void Shutdown()
 {
 #if CANIS_ENABLE_STEAM_INPUT
     if(initialized) {SteamInput()->Shutdown();}
-    handles.clear();glyphs.clear();activeMaps.clear();
+    handles.clear();glyphs.clear();activeMaps.clear();schemaKey.clear();controllerActivity={};configuredMaps.clear();
 #endif
-    initialized=false;ownedController=0;
+    initialized=false;ownedController=0;bindingController=0;
 }
 bool OwnsController(uint64_t handle) {return handle!=0 && handle==ownedController;}
 const char* Status() {return status;}
 bool ShowBindingPanel()
 {
 #if CANIS_ENABLE_STEAM_INPUT
-    return initialized && ownedController && SteamInput()->ShowBindingPanel(ownedController);
+    if (!initialized) return false;
+    SteamInput()->RunFrame();
+    InputHandle_t controllers[STEAM_INPUT_MAX_COUNT]={};
+    const int count=SteamInput()->GetConnectedControllers(controllers);
+    bindingController=controllerActivity.Select(std::vector<uint64_t>(controllers,controllers+count),bindingController);
+    if (!bindingController) return false;
+    glyphs.clear();
+    return SteamInput()->ShowBindingPanel(bindingController);
 #else
     return false;
 #endif
 }
 void Poll(InputActionSystem& actions,const std::vector<uint64_t>& sdlSteamHandles)
+{
+    Poll(actions,sdlSteamHandles,0);
+}
+void Poll(InputActionSystem& actions,const std::vector<uint64_t>& sdlSteamHandles,uint64_t lastUsedSDLController)
 {
 #if CANIS_ENABLE_STEAM_INPUT
     if(!initialized) return;
@@ -87,36 +126,63 @@ void Poll(InputActionSystem& actions,const std::vector<uint64_t>& sdlSteamHandle
     for (const auto& action : actions.Document().actions)
         key += std::to_string(action.id) + ":" + std::to_string(action.map) + ":" + std::to_string(static_cast<int>(action.type)) + ":" + action.name + ";";
     if (key != schemaKey) {
-        schemaKey = key; handles.clear(); glyphs.clear(); activeMaps.clear();
+        schemaKey = key; handles.clear(); glyphs.clear(); activeMaps.clear();configuredMaps.clear();controllerActivity={};
         const auto manifest = std::filesystem::absolute("project_settings/steam/input_manifest.vdf").string();
         SteamInput()->SetInputActionManifestFilePath(manifest.c_str());
     }
     SteamInput()->RunFrame();
     InputHandle_t controllers[STEAM_INPUT_MAX_COUNT] = {};
     const int count=SteamInput()->GetConnectedControllers(controllers);
+    if (lastUsedSDLController) controllerActivity.MarkUsed(lastUsedSDLController);
+    bindingController=controllerActivity.Select(std::vector<uint64_t>(controllers,controllers+count),bindingController);
     std::vector<uint32_t> maps;
     for(const auto& map:actions.Document().maps) if(actions.IsMapEnabled({map.id})) maps.push_back(map.id);
     std::sort(maps.begin(),maps.end());
     if(!count || maps.empty()) {
+        if (!count) { controllerActivity={};configuredMaps.clear(); }
         ownedController=0;actions.SetNativeInput(false);status="SDL (no active Steam controller/map)";return;
-    }
-    InputHandle_t controller=controllers[0];
-    if(ownedController && std::find(controllers,controllers+count,ownedController)!=controllers+count) controller=ownedController;
-    // SDL's Steam handle is the public device identity bridge. If SDL sees pads
-    // but cannot identify this controller, stay on SDL rather than double count.
-    if(SteamInput()->GetGamepadIndexForController(controller)>=0 && !sdlSteamHandles.empty() && std::find(sdlSteamHandles.begin(),sdlSteamHandles.end(),controller)==sdlSteamHandles.end()) {
-        ownedController=0;actions.SetNativeInput(false);status="SDL (Steam device identity unavailable)";return;
     }
     const uint32_t primary=maps.front();
     const auto set=Handle("map_"+std::to_string(primary),0);
     if(!set) {ownedController=0;actions.SetNativeInput(false);status="SDL (Steam actions not configured)";return;}
-    if(controller!=ownedController || maps!=activeMaps) {
-        SteamInput()->ActivateActionSet(controller,set);
-        SteamInput()->DeactivateAllActionSetLayers(controller);
-        for(auto map:maps) if(map!=primary) {
-            const auto layer=Handle("layer_"+std::to_string(primary)+"_"+std::to_string(map),0);
-            if(layer) SteamInput()->ActivateActionSetLayer(controller,layer);
+    // Activate and sample every connected controller: the previously owned pad
+    // cannot tell us when another native-only Steam controller is being used.
+    std::vector<uint64_t> connected;
+    for (int i=0;i<count;++i) {
+        const auto candidate=controllers[i];connected.push_back(candidate);
+        if (configuredMaps[candidate]!=maps) {
+            SteamInput()->ActivateActionSet(candidate,set);
+            SteamInput()->DeactivateAllActionSetLayers(candidate);
+            for(auto map:maps) if(map!=primary) {
+                const auto layer=Handle("layer_"+std::to_string(primary)+"_"+std::to_string(map),0);
+                if(layer) SteamInput()->ActivateActionSetLayer(candidate,layer);
+            }
+            configuredMaps[candidate]=maps;
         }
+        std::vector<float> values;
+        for (const auto& action:actions.Document().actions) {
+            if (std::find(maps.begin(),maps.end(),action.map)==maps.end()) continue;
+            const auto name="action_"+std::to_string(action.id)+(action.map==primary ? "" : "_on_"+std::to_string(primary));
+            const auto handle=Handle(name,action.type==ActionType::Button ? 1 : 2);
+            if(action.type==ActionType::Button) {
+                const auto data=handle ? SteamInput()->GetDigitalActionData(candidate,handle) : InputDigitalActionData_t{};
+                values.push_back(data.bActive && data.bState ? 1.f : 0.f);
+            } else {
+                const auto data=handle ? SteamInput()->GetAnalogActionData(candidate,handle) : InputAnalogActionData_t{};
+                values.push_back(data.bActive ? data.x : 0.f);values.push_back(data.bActive ? data.y : 0.f);
+            }
+        }
+        controllerActivity.Sample(candidate,values);
+    }
+    const InputHandle_t controller=controllerActivity.Select(connected,ownedController);
+    bindingController=controller;
+    std::erase_if(configuredMaps,[&](const auto& entry){return std::find(connected.begin(),connected.end(),entry.first)==connected.end();});
+    // SDL's Steam handle is the public device identity bridge. Never suppress
+    // an unidentified SDL device or count the same emulated device twice.
+    if(SteamInput()->GetGamepadIndexForController(controller)>=0 && !sdlSteamHandles.empty() && std::find(sdlSteamHandles.begin(),sdlSteamHandles.end(),controller)==sdlSteamHandles.end()) {
+        ownedController=0;actions.SetNativeInput(false);status="SDL (Steam device identity unavailable)";return;
+    }
+    if(controller!=ownedController || maps!=activeMaps) {
         glyphs.clear();activeMaps=maps;
     }
     struct Sample {uint32_t id;Vector2 value;InputPrompt prompt;};
@@ -152,7 +218,7 @@ void Poll(InputActionSystem& actions,const std::vector<uint64_t>& sdlSteamHandle
     ownedController=controller;actions.SetNativeInput(true);status="Steam Input";
     for(auto& sample:samples) {actions.RecordNative({sample.id},sample.value);actions.SetNativePrompt({sample.id},std::move(sample.prompt));}
 #else
-    (void)actions;(void)sdlSteamHandles;
+    (void)actions;(void)sdlSteamHandles;(void)lastUsedSDLController;
 #endif
 }
 }

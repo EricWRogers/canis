@@ -160,7 +160,12 @@ namespace Canis
         Vector2 GetUnfilteredMouseDelta() const { return m_unfilteredMouseRel; }
         const std::optional<Vector2>& EditorPanelToggle() const { return m_editorPanelToggle; }
         
-        InputDevice GetLastDeviceType() { return m_lastInputDeviceType; }
+        InputDevice GetLastDeviceType() {
+            // Native Steam actions need not emit SDL button events. Their
+            // action-source activity is authoritative for gameplay UI mode.
+            return m_actions.HasNativeInput() && m_actions.PromptScheme() == InputScheme::Gamepad
+                ? InputDevice::GAMEPAD : m_lastInputDeviceType;
+        }
 
         bool GetButton(unsigned int _buttonId) { return GetButton(m_lastControllerID, _buttonId); }
         bool JustPressedButton(unsigned int _buttonId) { return JustPressedButton(m_lastControllerID, _buttonId); }
@@ -221,6 +226,9 @@ namespace Canis
         int m_scrollVertical = 0;
 
         unsigned int m_lastControllerID = 0u;
+        std::vector<unsigned int> m_controllerUseOrder;
+        bool m_controllerActivityPending = false;
+        void NoteControllerActivity(unsigned int joystickID);
 
         InputDevice m_lastInputDeviceType = InputDevice::MOUSE;
         unsigned int m_gameInputWindowID = 0u;

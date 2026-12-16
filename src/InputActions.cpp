@@ -28,7 +28,7 @@ void InputActionSystem::UnregisterSchema()
     InvalidatePrompts();
     Cancel(InputCancellation::Reload);
     m_schema = {}; m_document = {}; m_defaults = {}; m_pendingDocument.reset(); m_indices.clear(); m_states.clear();
-    m_enabled.clear(); m_thresholdDown.clear(); m_controllers.clear(); m_registered = false;
+    m_enabled.clear(); m_thresholdDown.clear(); m_controllers.clear(); m_controllerUseOrder.clear(); m_registered = false;
     SetNativeInput(false); CancelCapture();
     m_actionOverrides.clear();
     RemoveSource(UINT64_MAX - 1, InputCancellation::Reload);
@@ -125,6 +125,8 @@ void InputActionSystem::TrackController(uint64_t source, const std::string& fami
 void InputActionSystem::ForgetController(uint64_t source)
 {
     m_controllers.erase(source);
+    std::erase(m_controllerUseOrder, source);
+    SetGlyphFamily(m_controllerUseOrder.empty() ? "unknown" : m_controllers.at(m_controllerUseOrder.back()).family);
 }
 std::vector<InputBinding> InputActionSystem::Bindings(ActionId action) const
 {
@@ -343,6 +345,19 @@ void InputActionSystem::Step(bool active)
 }
 void InputActionSystem::Evaluate(bool active)
 {
+    // Device discovery is not input. Only changed, non-neutral samples advance
+    // controller recency; keyboard/mouse and held-state polling cannot erase it.
+    for (const auto& event : m_events) {
+        if (glm::length(event.value) <= 0.2f) continue;
+        auto source = event.source;
+        if (event.path.starts_with("Native/")) {
+            for (const auto& [id, controller] : m_controllers) if (controller.native) { source = id; break; }
+        } else if (!event.path.starts_with("Gamepad/")) continue;
+        if (!m_controllers.contains(source)) continue;
+        std::erase(m_controllerUseOrder, source);
+        m_controllerUseOrder.push_back(source);
+    }
+    if (!m_controllerUseOrder.empty()) SetGlyphFamily(m_controllers.at(m_controllerUseOrder.back()).family);
     if (m_pendingDocument) {
         m_document = std::move(*m_pendingDocument); m_pendingDocument.reset();
         InvalidatePrompts();
