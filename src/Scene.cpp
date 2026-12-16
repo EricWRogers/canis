@@ -17,6 +17,7 @@
 #include <Canis/GraphicsSettings.hpp>
 #include <Canis/AssetManager.hpp>
 #include <Canis/System.hpp>
+#include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/Time.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/InputManager.hpp>
@@ -325,6 +326,53 @@ namespace Canis
     void Scene::ClearDebugGizmoLines()
     {
         m_debugGizmoLines.clear();
+    }
+
+    void Scene::RunFixedUpdates(float deltaTime, const std::vector<ScriptHandle<ScriptableEntity>>& frameScripts)
+    {
+        Validate(deltaTime);
+
+        if (deltaTime <= 0)
+            return;
+
+        std::vector<System*> systems;
+        // Detect 2D trigger overlaps before other systems or scripts can move colliders.
+        if (m_physics2D->UsesFixedUpdate())
+            systems.push_back(m_physics2D.get());
+        for (auto* system : m_updateSystems)
+            if (system->UsesFixedUpdate())
+                systems.push_back(system);
+
+        std::vector<ScriptHandle<ScriptableEntity>> scripts;
+        for (const auto& handle : frameScripts)
+            if (auto* script = handle.TryGet(); script && script->UsesFixedUpdate())
+                scripts.push_back(handle);
+
+        if (scripts.empty() && systems.empty())
+        {
+            m_fixedAccumulator = 0;
+            return;
+        }
+
+        constexpr double step = 1.0 / 60.0;
+        // Bound catch-up after a suspended window or a debugger stop.
+        m_fixedAccumulator += Min(static_cast<double>(deltaTime), 1.0);
+        while (m_fixedAccumulator + 1e-9 >= step && !m_paused)
+        {
+            m_fixedAccumulator = Max(0.0, m_fixedAccumulator - step);
+            for (auto* system : systems)
+                system->FixedUpdate(m_registry, static_cast<float>(step));
+            for (const auto& handle : scripts)
+            {
+                auto* script = handle.TryGet();
+                if (script && script->m_onReadyCalled && script->entity.IsActive())
+                    script->FixedUpdate(static_cast<float>(step));
+            }
+            for (auto* system : systems)
+                system->PostFixedUpdate(m_registry, static_cast<float>(step));
+            if (app && !app->GetPendingScenePath().empty())
+                break;
+        }
     }
 
     void Scene::Update(float _deltaTime)
@@ -650,7 +698,7 @@ namespace Canis
     void Scene::Unload()
     {
         m_fixedAccumulator = 0;
-        m_triggerOverlaps.clear();
+        m_physics2D->Reset();
         DestroyRenderTarget(m_qualityRenderTarget);
         Audio::SetScenePaused(false);
         Audio::SetListener(Vector3(0),Quaternion(1,0,0,0),1,false);
@@ -1039,6 +1087,8 @@ namespace Canis
         Scripting::DecodeManagedComponents(_node, entity);
         return entity;
     }
+
+    Scene::Scene() : m_physics2D(std::make_unique<Physics2DSystem>(*this)) {}
 
     Scene::~Scene() { Unload(); }
 

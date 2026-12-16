@@ -8,7 +8,7 @@
 #include <Canis/App.hpp>
 #include <Canis/AssetManager.hpp>
 #include <Canis/Canis.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/Components.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Terrain.hpp>
 #include <Canis/Blockout.hpp>

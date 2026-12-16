@@ -5,7 +5,7 @@
 #include <Canis/InputManager.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include <Canis/Scripting/NativeBindings.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/Components.hpp>
 #include <imgui.h>
 #include <filesystem>
 #include <iostream>

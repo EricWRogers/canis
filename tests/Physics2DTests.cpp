@@ -1,6 +1,6 @@
 #include <Canis/App.hpp>
 #include <Canis/Editor.hpp>
-#include <Canis/Physics2D.hpp>
+#include <Canis/Components.hpp>
 #include <Canis/System.hpp>
 #include <Canis/TileMap2D.hpp>
 
@@ -105,8 +105,16 @@ namespace
     struct FixedClock : System
     {
         int ticks = 0;
+        int postTicks = 0;
+        const FixedMover* mover = nullptr;
         bool UsesFixedUpdate() const override { return true; }
         void FixedUpdate(entt::registry&, float) override { ++ticks; }
+        void PostFixedUpdate(entt::registry&, float) override
+        {
+            ++postTicks;
+            Check(ticks == postTicks && (!mover || mover->ticks == ticks - 1),
+                  "PostFixedUpdate ran before the systems or scripts finished the tick");
+        }
     };
 
     void TriggerLifecycle()
@@ -114,12 +122,13 @@ namespace
         Scene scene;
         auto* clock = static_cast<FixedClock*>(scene.CreateSystem(new FixedClock));
         scene.Update(tick);
-        Check(clock->ticks == 1, "A fixed system requires an unrelated script to tick");
+        Check(clock->ticks == 1 && clock->postTicks == 1, "A fixed system requires an unrelated script to tick");
 
         auto player = scene.CreateEntity("Actor");
         auto& character = *player.AddComponent<CharacterBody2D>();
         character.velocity = {60, 0};
         auto* mover = player.AddScript<FixedMover>();
+        clock->mover = mover;
         auto sensor = scene.CreateEntity("Area");
         auto& box = *sensor.AddComponent<BoxCollider2D>();
         box.isTrigger = true;

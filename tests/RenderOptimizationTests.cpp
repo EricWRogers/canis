@@ -22,7 +22,7 @@
 #include <Canis/PostProcessPipeline.hpp>
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 #include <Canis/ECS/Systems/JoltPhysics3DSystem.hpp>
 #include <SDL3/SDL.h>
 #include <filesystem>

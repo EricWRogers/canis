@@ -1,4 +1,4 @@
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 
 #include <Canis/App.hpp>
 #include <Canis/AssetManager.hpp>

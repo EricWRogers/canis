@@ -1,7 +1,7 @@
 #include <Canis/App.hpp>
 #include <Canis/ConfigHelper.hpp>
 #include <Canis/Scene.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/Components.hpp>
 #include <Canis/WeatherTransition.hpp>
 
 #include <cmath>

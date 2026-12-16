@@ -29,6 +29,8 @@ namespace Canis
         virtual void Update(entt::registry &_registry, float _deltaTime) {}
         virtual bool UsesFixedUpdate() const { return false; }
         virtual void FixedUpdate(entt::registry& registry, float dt) {}
+        // Runs after systems and scripts finish their FixedUpdate calls for the tick.
+        virtual void PostFixedUpdate(entt::registry& registry, float dt) {}
         virtual void OnDestroy() {}
         virtual bool UpdateWhenPaused() const { return false; }
         virtual bool UpdateAfterScripts() const { return false; }

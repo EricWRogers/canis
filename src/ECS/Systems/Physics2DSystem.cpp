@@ -1,9 +1,8 @@
-#include <Canis/Physics2D.hpp>
+#include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/TileMap2D.hpp>
 #include <Canis/App.hpp>
 #include <Canis/ConfigHelper.hpp>
 #include <Canis/Math.hpp>
-#include <Canis/System.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -229,53 +228,40 @@ namespace Canis
         }
     }
 
-    void Scene::RunFixedUpdates(float deltaTime, const std::vector<ScriptHandle<ScriptableEntity>>& frameScripts)
+    Physics2DSystem::Physics2DSystem(Scene& owner)
     {
-        Validate(deltaTime);
-        if (deltaTime <= 0)
-            return;
-        std::vector<System*> systems;
-        for (auto* system : m_updateSystems)
-            if (system->UsesFixedUpdate())
-                systems.push_back(system);
-        std::vector<ScriptHandle<ScriptableEntity>> scripts;
-        for (const auto& handle : frameScripts)
-            if (auto* script = handle.TryGet(); script && script->UsesFixedUpdate())
-                scripts.push_back(handle);
-        if (scripts.empty() && systems.empty() && m_registry.view<BoxCollider2D>().empty() && m_triggerOverlaps.empty())
-        {
-            m_fixedAccumulator = 0;
-            return;
-        }
+        scene = &owner;
+        m_name = "Physics2D";
+    }
 
-        constexpr double step = 1.0 / 60.0;
-        // Bound catch-up after a suspended window or a debugger stop.
-        m_fixedAccumulator += Min(static_cast<double>(deltaTime), 1.0);
-        while (m_fixedAccumulator + 1e-9 >= step && !m_paused)
-        {
-            m_fixedAccumulator = Max(0.0, m_fixedAccumulator - step);
-            // Detect at the start of the tick, deliver after all movement. A
-            // teleport in a listener becomes visible to the next fixed tick.
-            auto contacts = DetectOverlaps(m_registry);
-            std::vector<std::pair<Pair, bool>> events;
-            for (const auto& pair : m_triggerOverlaps)
-                if (!contacts.contains(pair)) events.emplace_back(pair, false);
-            for (const auto& pair : contacts)
-                if (!m_triggerOverlaps.contains(pair)) events.emplace_back(pair, true);
-            m_triggerOverlaps = std::move(contacts);
-            for (auto* system : systems)
-                system->FixedUpdate(m_registry, static_cast<float>(step));
-            for (const auto& handle : scripts)
-            {
-                auto* script = handle.TryGet();
-                if (script && script->m_onReadyCalled && script->entity.IsActive())
-                    script->FixedUpdate(static_cast<float>(step));
-            }
-            for (const auto& [pair, entered] : events)
-                NotifyTrigger(*this, pair, entered);
-            if (app && !app->GetPendingScenePath().empty())
-                break;
-        }
+    bool Physics2DSystem::UsesFixedUpdate() const
+    {
+        return !scene->GetRegistry().view<BoxCollider2D>().empty() || !m_overlaps.empty();
+    }
+
+    void Physics2DSystem::FixedUpdate(entt::registry& registry, float)
+    {
+        auto contacts = DetectOverlaps(registry);
+        m_events.clear();
+        for (const auto& pair : m_overlaps)
+            if (!contacts.contains(pair)) m_events.emplace_back(pair, false);
+        for (const auto& pair : contacts)
+            if (!m_overlaps.contains(pair)) m_events.emplace_back(pair, true);
+        m_overlaps = std::move(contacts);
+    }
+
+    void Physics2DSystem::PostFixedUpdate(entt::registry&, float)
+    {
+        // Movement and teleports change the overlap snapshot on the next tick.
+        const auto events = std::exchange(m_events, {});
+        for (const auto& [pair, entered] : events)
+            NotifyTrigger(*scene, pair, entered);
+    }
+
+    void Physics2DSystem::Reset()
+    {
+        m_overlaps.clear();
+        m_events.clear();
     }
 
     void RegisterPhysics2DComponents(App& app)

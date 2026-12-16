@@ -1,5 +1,5 @@
 #include <Canis/TileMap2D.hpp>
-#include <Canis/Physics2D.hpp>
+#include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/AnimationTimeline.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include "EditorGizmo.hpp"
@@ -38,7 +38,7 @@
 #include <Canis/PostProcessPipeline.hpp>
 #include <Canis/Terrain.hpp>
 #include <Canis/Blockout.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include <Canis/ECS/Systems/NavMeshSystem.hpp>
 #include <Canis/ECS/Systems/CloudNavSystem.hpp>

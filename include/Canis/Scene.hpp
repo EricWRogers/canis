@@ -6,7 +6,7 @@
 #include <Canis/ComponentLifecycle.hpp>
 #include <list>
 #include <map>
-#include <set>
+#include <memory>
 #include <Canis/Math.hpp>
 #include <Canis/LightingProbe.hpp>
 #include <Canis/LightingScenario.hpp>
@@ -35,6 +35,7 @@ namespace Canis
     class InputManager;
     class Entity;
     class System;
+    class Physics2DSystem;
     class ScriptableEntity;
     struct ScriptConf;
     struct SystemConf;
@@ -83,6 +84,7 @@ namespace Canis
         std::function<void(int, int)> managedTween;
         std::function<bool(uint64_t, const std::string&)> managedUIAction;
         
+        Scene();
         ~Scene();
         void Init(App *_app, Window *_window, InputManager *_inputManger);
         void Update(float _deltaTime);
@@ -307,8 +309,7 @@ namespace Canis
         std::vector<System*> m_systems = {};
         std::vector<System*> m_updateSystems = {};
         double m_fixedAccumulator = 0;
-        using TriggerPair = std::pair<entt::entity, entt::entity>;
-        std::set<TriggerPair> m_triggerOverlaps;
+        std::unique_ptr<Physics2DSystem> m_physics2D;
         void RunFixedUpdates(float deltaTime, const std::vector<ScriptHandle<ScriptableEntity>>& frameScripts);
         std::vector<System*> m_renderSystems = {};
         std::vector<SystemTiming> m_systemTimings = {};

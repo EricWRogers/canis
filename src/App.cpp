@@ -8,7 +8,7 @@
 #include "yaml-cpp/emittermanip.h"
 #include <Canis/App.hpp>
 #include <Canis/LightingBake.hpp>
-#include <Canis/Physics2D.hpp>
+#include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/WeatherTransition.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/CombineModel.hpp>
@@ -40,7 +40,7 @@
 #include <Canis/PostProcessPipeline.hpp>
 #include <Canis/ConfigHelper.hpp>
 #include <Canis/Network.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Terrain.hpp>
 #include <Canis/TileMap2D.hpp>

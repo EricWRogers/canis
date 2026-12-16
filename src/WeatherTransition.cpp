@@ -4,7 +4,7 @@
 #include <Canis/ConfigHelper.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/Scene.hpp>
-#include <Canis/VFX/Particles.hpp>
+#include <Canis/Components.hpp>
 
 #include <algorithm>
 #include <cmath>
