@@ -698,6 +698,13 @@ void RegisterSceneBindings(App& app)
         const float level = context->Component<Transform>(id).GetGlobalPosition().y;
         return water.SampleHull(point, level, float(context->app.scene.GetCloudSimulationTime()), heading, length, beam);
     });
+    bindings.Method(owner, "WaterSurface", "AddRipple", [context](uint64_t id, Vector3 point, float strength) {
+        Finite(point);
+        if (!std::isfinite(strength))
+            throw std::invalid_argument("Ripple strength must be finite");
+        auto& water = context->Component<WaterSurface>(id);
+        water.AddRipple(point, strength, float(context->app.scene.GetCloudSimulationTime()));
+    });
     bindings.Method(owner, "WaterSurface", "SetWake", [context](uint64_t id, Vector3 point, Vector3 velocity) {
         Finite(point);
         Finite(velocity);

@@ -25,6 +25,11 @@ public sealed class WaterSurface : NativeComponent
         return pose.X;
     }
 
+    /// <summary>Emit a visual impact at a world position. Shaders receive up to eight
+    /// waterRipples (world XZ, simulation time, strength 0–1) for 1.6 seconds.</summary>
+    public void AddRipple(Vector3 _point, float _strength = 1) =>
+        NativeBridge.Call("WaterSurface.AddRipple", entity.handle, _point, _strength);
+
     /// <summary>Set the position and horizontal velocity of a single wake emitter.</summary>
     public void SetWake(Vector3 _position, Vector3 _velocity) =>
         NativeBridge.Call("WaterSurface.SetWake", entity.handle, _position, _velocity);

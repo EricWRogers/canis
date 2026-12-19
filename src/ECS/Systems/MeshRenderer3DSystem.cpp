@@ -1953,6 +1953,24 @@ namespace Canis
             directionalLight.enabled=directionalLight.intensity>0;
             directionalLight.mode=LightMode::Baked;
         }
+        // Non-water draws (floating props, wildlife) can respond to the closest hull.
+        // Negative speed distinguishes no emitter from a stationary one.
+        Vector4 nearestWake(0, 0, 0, -1);
+        float nearestDistance = 0;
+        auto waters = _registry.view<WaterSurface, Transform>();
+        for (auto handle : waters)
+        {
+            const auto &water = waters.get<WaterSurface>(handle);
+            if (!water.hasWakeEmitter || !waters.get<Transform>(handle).IsActiveInHierarchy())
+                continue;
+            Vector3 delta = Vector3(water.wake) - cameraPosition;
+            float distance = glm::dot(delta, delta);
+            if (nearestWake.w < 0 || distance < nearestDistance)
+            {
+                nearestWake = water.wake;
+                nearestDistance = distance;
+            }
+        }
         std::vector<PointLightState> pointLights = GatherPointLights(_registry, cameraPosition);
         const auto& graphics = GetGraphicsSettings();
         const bool vr = scene->GetVRCamera().enabled;
@@ -2134,6 +2152,7 @@ namespace Canis
                     }
                 }
                 currentShader->SetVec3("cameraPosition", cameraPosition);
+                currentShader->SetVec4("nearestWaterWake", nearestWake);
                 currentShader->SetFloat("softTime", m_effectTime);
                 currentShader->SetFloat("simulationTime", float(EnvironmentPreview::RenderTime(*scene)));
                 currentShader->SetBool("weatherWetnessEnabled", wetness.enabled);
@@ -2629,6 +2648,10 @@ namespace Canis
                     currentShader->SetVec4("waterBands[" + std::to_string(i) + "]", bands[i]);
                 currentShader->SetVec4("waterWake", water->wake);
                 currentShader->SetVec2("wakeDirection", water->wakeDirection);
+                const int rippleCount = water->ActiveRipples(float(EnvironmentPreview::RenderTime(*scene)));
+                currentShader->SetInt("waterRippleCount", rippleCount);
+                for (int i = 0; i < rippleCount; ++i)
+                    currentShader->SetVec4("waterRipples[" + std::to_string(i) + "]", water->ripples[i]);
                 currentShader->SetInt("waterTrailCount", water->trailCount);
                 for (int i = 0; i < water->trailCount; ++i)
                     currentShader->SetVec4("waterTrail[" + std::to_string(i) + "]", water->trail[i]);

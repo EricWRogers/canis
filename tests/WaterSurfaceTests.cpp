@@ -36,13 +36,26 @@ int main() {
         std::abs(std::tan(hull.y) * 6 - (front - back)) > .0001f ||
         std::abs(std::tan(hull.z) * 2 - (right - left)) > .0001f)
         throw std::runtime_error("Hull pose did not follow the waterline");
+    if (field.hasWakeEmitter)
+        throw std::runtime_error("New water has no wake emitter");
     for (int i = 0; i < 18; ++i)
         field.SetWake(Vector3(i, 0, 0), Vector3(10, 0, 0), .1f * i);
     field.SetWake(Vector3(17, 0, 2), Vector3(0, 0, 10), 2);
     if (field.trailCount != 10 || field.trail[0].y != 2 || field.trail[1].y != 0)
         throw std::runtime_error("Wake failed to retain a bounded path around a turn");
+    for (int i = 0; i < 12; ++i)
+        field.AddRipple(Vector3(i, 8, -i), 2, .1f * i);
+    field.AddRipple(Vector3(0), 0, 1.2f);
+    if (field.ActiveRipples(1.2f) != 8 || field.ripples[0] != Vector4(11, -11, 1.1f, 1) ||
+        field.ripples[7].x != 4 || field.trailCount != 10 || field.trail[0].y != 2)
+        throw std::runtime_error("Ripple overflow changed the wake or retained the wrong impacts");
+    if (field.ActiveRipples(2.25f) != 5 || field.ActiveRipples(3) || field.ActiveRipples(0))
+        throw std::runtime_error("Ripple expiration or time rewind failed");
+    field.AddRipple(Vector3(1), .4f, 0);
+    if (field.rippleCount != 1)
+        throw std::runtime_error("New impacts must reset after a time rewind");
     field.SetWake(Vector3(17, 0, 2), Vector3(0), 6);
-    if (field.trailCount)
+    if (!field.hasWakeEmitter || field.trailCount)
         throw std::runtime_error("Expired wake remained visible");
     field.amplitude = 0;
     if (field.Sample(Vector3(2), 7, 100) != Vector4(0, 1, 0, 7))

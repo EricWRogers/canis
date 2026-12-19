@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Canis/Math.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -29,6 +30,7 @@ vec4 CanisWaterSample(vec2 xz, float level) {
         static constexpr const char* ScriptName = "Canis::WaterSurface";
         float amplitude = 1;
         float speed = 1;
+        bool hasWakeEmitter = false;
         Vector4 wake = Vector4(0);
         Vector2 wakeDirection = Vector2(0, 1);
 
@@ -36,9 +38,35 @@ vec4 CanisWaterSample(vec2 xz, float level) {
         std::array<Vector4, 10> trail{};
         int trailCount = 0;
 
+        // Local impacts are independent of the moving hull trail. Newest first.
+        static constexpr float rippleLifetime = 1.6f;
+        std::array<Vector4, 8> ripples{};
+        int rippleCount = 0;
+
+        int ActiveRipples(float _time) const {
+            if (rippleCount && _time < ripples[0].z)
+                return 0;
+            int count = rippleCount;
+            while (count && _time - ripples[count - 1].z >= rippleLifetime)
+                --count;
+            return count;
+        }
+
+        void AddRipple(Vector3 _point, float _strength, float _time) {
+            rippleCount = ActiveRipples(_time);
+            if (!std::isfinite(_strength) || _strength <= 0)
+                return;
+            if (rippleCount < int(ripples.size()))
+                ++rippleCount;
+            for (int i = rippleCount - 1; i > 0; --i)
+                ripples[i] = ripples[i - 1];
+            ripples[0] = Vector4(_point.x, _point.z, _time, std::min(1.f, _strength));
+        }
+
         void SetWake(Vector3 _point, Vector3 _velocity, float _time) {
             const Vector2 velocity(_velocity.x, _velocity.z);
             const float speed = glm::length(velocity);
+            hasWakeEmitter = true;
             wake = Vector4(_point, speed);
             if (speed > .001f)
                 wakeDirection = velocity / speed;
