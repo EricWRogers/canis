@@ -214,12 +214,47 @@ public override void Start(){
  var emitter = child.AddComponent<ParticleEmitter>();
  emitter.Play();
  emitter.Stop();
- var box = child.AddComponent<BoxCollider>();
+ var body = child.AddComponent<Rigidbody>();
+ body.motionType = 2;
+ body.AddForce(axis, ForceMode.VelocityChange);
+ if (body.GetLinearVelocity(true) - body.GetLinearVelocity() != axis)
+     throw new Exception("Pending velocity change missing");
+ body.motionType = 1;
+ body.Move(axis);
+ if (body.GetPendingTranslation() != axis)
+     throw new Exception("Kinematic move missing");
+ body.StopKinematicMotion();
+ if (body.GetPendingTranslation() != origin)
+     throw new Exception("Kinematic stop left a queued move");
+ var surface = parent.AddComponent<NavMeshSurface>();
+ ulong revision = surface.GetRevision();
+ surface.MarkDirty();
+ if (surface.GetRevision() != revision + 1 || surface.GetCollisionMask() == 0)
+     throw new Exception("Navigation revision or mask unavailable");
+ var box = child.GetComponent<BoxCollider>() ?? child.AddComponent<BoxCollider>();
  if (box.GetContacts(ContactPhase.Entered).Length != 0)
      throw new Exception("Unexpected initial contacts");
  if (Physics.RaycastAll(origin, axis, 3, 0u).Length != 0)
      throw new Exception("Zero layer mask returned hits");
  child.Destroy();parent.Destroy();
+ if (!NetworkSession.isOffline || NetworkSession.isHost || NetworkSession.localClientId != 0)
+     throw new Exception("Expected a new offline session");
+ var buttons = new NetworkButtonStream("movement", 4);
+ if (!buttons.Accept(new NetworkRequest(7, "movement", 34), 0) ||
+     buttons.Accept(new NetworkRequest(7, "movement", 34), .1) ||
+     buttons.Accept(new NetworkRequest(7, "movement", 17), .1) ||
+     buttons.Accept(new NetworkRequest(7, "other", 49), .1) ||
+     buttons.Read(7, .2) != 2 || buttons.Read(7, .4) != 0)
+     throw new Exception("Network input ordering or expiry failed");
+ using (var replicas = new NetworkPrefabSet())
+ {
+     var replica = replicas.Spawn(10, Templates[0]!, axis, 7);
+     if (replica != replicas.Find(10) || replica.transform.position != axis ||
+         replica.GetComponent<NetworkIdentity>()?.localOwned != false ||
+         replicas.Spawn(10, Templates[0]!, origin, 7) != replica ||
+         !replicas.Despawn(10) || replicas.Find(10) != null)
+         throw new Exception("Network replica identity or lifetime failed");
+ }
  var spawned=Prefabs.Instantiate(Prefab);
  if(spawned.Length!=1 || spawned[0].name!="Spawned")throw new Exception("Prefab instantiate failed");
  spawned[0].Destroy();

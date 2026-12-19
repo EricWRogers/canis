@@ -29,6 +29,9 @@ namespace Canis::NetworkStateStream
     // Split a revision into bounded packets for a datagram transport.
     std::vector<std::string> Pack(std::uint64_t _revision, const std::string &_data);
 
+    // Number of packets required for a newer revision, or zero for stale or malformed headers.
+    std::size_t PacketCount(std::string_view _firstPacket, std::uint64_t _currentRevision);
+
     class Assembly
     {
     public:

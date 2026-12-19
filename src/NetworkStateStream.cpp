@@ -86,6 +86,15 @@ namespace Canis::NetworkStateStream
                           EncodeToken(_data.substr(i * chunkBytes, chunkBytes)));
         return out;
     }
+    std::size_t PacketCount(std::string_view _firstPacket, std::uint64_t _currentRevision) {
+        TokenReader header(_firstPacket);
+        std::uint64_t revision, count;
+        if (header.Read() != "2" || !ReadSequence(header.Read(), revision) || revision <= _currentRevision ||
+            !ReadSequence(header.Read(), count) || count > maxChunks || header.Read() != "0")
+            return 0;
+        return static_cast<std::size_t>(count);
+    }
+
     bool Assembly::Accept(const std::string &_packet, std::uint64_t &_revision, std::string &_complete)
     {
         if (_packet.size() > 1100)

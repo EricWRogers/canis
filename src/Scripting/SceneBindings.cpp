@@ -17,6 +17,7 @@
 #include <Canis/Blockout.hpp>
 #include <Canis/InputManager.hpp>
 #include <Canis/Scripting/InputBindings.hpp>
+#include <Canis/Scripting/NetworkBindings.hpp>
 #include <Canis/AudioManager.hpp>
 #include <Canis/Audio.hpp>
 #include <Canis/VR/VRSystem.hpp>
@@ -378,6 +379,7 @@ void RegisterSceneBindings(App& app)
     RegisterManagedBindings(app, [context](Entity* e){return context->Handle(e);}, [context](uint64_t id){return context->Resolve(id);});
     RegisterTweenBindings(app, [context](uint64_t id){return context->Resolve(id);});
     RegisterInputBindings(app);
+    RegisterNetworkBindings(app, [context](Entity* entity) { return context->Handle(entity); });
     constexpr auto owner = "Canis.Scene";
     bindings.Method(owner,"LODGroup","Level",[context](uint64_t id){ auto entity=context->Resolve(id);return entity.GetComponent<LODGroup>().activeLevel; });
     bindings.Method(owner,"LODGroup","ScreenHeight",[context](uint64_t id){ auto entity=context->Resolve(id);return entity.GetComponent<LODGroup>().projectedHeight; });
@@ -449,6 +451,38 @@ void RegisterSceneBindings(App& app)
         if (!std::isfinite(value))
             throw std::invalid_argument("Animator parameter must be finite");
         context->Component<Animator>(id).SetFloat(name, value);
+    });
+    bindings.Method(owner, "Rigidbody", "AddForce", [context](uint64_t id, Vector3 force, int mode) {
+        Finite(force);
+        if (mode < Rigidbody3DForceMode::FORCE || mode > Rigidbody3DForceMode::VELOCITY_CHANGE)
+            throw std::invalid_argument("Unknown rigidbody force mode");
+        context->Component<Rigidbody>(id).AddForce(force, mode);
+    });
+    bindings.Method(owner, "Rigidbody", "Move", [context](uint64_t id, Vector3 translation) {
+        Finite(translation);
+        context->Component<Rigidbody>(id).Move(translation);
+    });
+    bindings.Method(owner, "Rigidbody", "StopKinematicMotion", [context](uint64_t id) {
+        context->Component<Rigidbody>(id).StopKinematicMotion();
+    });
+    bindings.Method(owner, "Rigidbody", "PendingTranslation", [context](uint64_t id) {
+        return context->Component<Rigidbody>(id).pendingTranslation;
+    });
+    bindings.Method(owner, "Rigidbody", "LinearVelocity", [context](uint64_t id, bool includeChanges) {
+        auto& body = context->Component<Rigidbody>(id);
+        return includeChanges ? body.linearVelocity + body.pendingVelocityChange : body.linearVelocity;
+    });
+    bindings.Method(owner, "Rigidbody", "AngularVelocity", [context](uint64_t id) {
+        return context->Component<Rigidbody>(id).angularVelocity;
+    });
+    bindings.Method(owner, "Navigation", "MarkDirty", [context](uint64_t id) {
+        context->Component<NavMeshSurface>(id).MarkDirty();
+    });
+    bindings.Method(owner, "Navigation", "Revision", [context](uint64_t id) {
+        return uint64_t(context->Component<NavMeshSurface>(id).revision);
+    });
+    bindings.Method(owner, "Navigation", "CollisionMask", [context](uint64_t id) {
+        return uint64_t(u32(context->Component<NavMeshSurface>(id).collisionMask));
     });
     bindings.Method(owner, "Navigation", "FindPath", [context,&app](uint64_t id, Vector3 start, Vector3 destination) -> std::string {
         Finite(start); Finite(destination);

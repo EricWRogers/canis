@@ -112,6 +112,7 @@ namespace Canis
         bool Update(void* _window);
         void BeginSyntheticInputFrame();
         void SetSyntheticKey(unsigned int _keyID, bool _down);
+        void AddSyntheticText(const std::string& _text) { m_textInput += _text; }
         void SetSyntheticFocus(bool focused);
         void SetSyntheticGamepadConnected(bool connected);
         void SetSyntheticMouseButton(unsigned int _button, bool _down);

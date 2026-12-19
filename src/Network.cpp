@@ -1539,7 +1539,7 @@ namespace Canis
             }
             else if (type == "REJECT" || type == "CLOSED")
             {
-                m_lastNetworkError = type == "REJECT" ? "Lobby full (four players maximum)" : "Host closed the session";
+                m_lastNetworkError = type == "REJECT" ? "Lobby full" : "Host closed the session";
                 Disconnect();
             }
             else if (type == "COMBAT" && parts.size() >= 9u)

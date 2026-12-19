@@ -830,7 +830,7 @@ namespace Canis
                 YAML::Node immediateEvent(YAML::NodeType::Map);
                 immediateEvent["time"] = _simulationTime;
                 bool hasImmediateInput = false;
-                for (const char *field : {"keyboard", "mouse", "gamepad", "vr", "focus"})
+                for (const char *field : {"keyboard", "mouse", "gamepad", "vr", "focus", "text"})
                 {
                     if (command[field])
                     {
@@ -923,6 +923,8 @@ namespace Canis
         {
             const YAML::Node &data = _event.data;
             if(data["focus"])_input.SetSyntheticFocus(data["focus"].as<bool>());
+            if (data["text"] && data["text"].IsScalar())
+                _input.AddSyntheticText(data["text"].as<std::string>());
 
             if (const YAML::Node keyboard = data["keyboard"]; keyboard && keyboard.IsMap())
             {
