@@ -2586,6 +2586,9 @@ namespace Canis
                     currentShader->SetVec4("waterBands[" + std::to_string(i) + "]", bands[i]);
                 currentShader->SetVec4("waterWake", water->wake);
                 currentShader->SetVec2("wakeDirection", water->wakeDirection);
+                currentShader->SetInt("waterTrailCount", water->trailCount);
+                for (int i = 0; i < water->trailCount; ++i)
+                    currentShader->SetVec4("waterTrail[" + std::to_string(i) + "]", water->trail[i]);
             }
             auto* terrainComponent = _registry.try_get<Terrain>(entityHandle);
             currentShader->SetBool("canisTerrain", terrainComponent != nullptr);
@@ -2694,6 +2697,8 @@ namespace Canis
                 materialAsset,
                 useVisibility?&visibility:nullptr,
                 ranges);
+            if (ranges == &overview)
+                _registry.get<TerrainStream>(entityHandle).DrawFoliage(*currentShader, visibility, materialAsset);
             // Model material-slot overrides can bind these units themselves.
             if (!slotMaterialOverrides.empty()) boundSurfaceTextures.fill(~0u);
             RenderMetrics::SetLODLevel(-1);

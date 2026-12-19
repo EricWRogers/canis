@@ -663,11 +663,7 @@ void RegisterSceneBindings(App& app)
         Finite(point);
         Finite(velocity);
         auto& water = context->Component<WaterSurface>(id);
-        const Vector2 horizontal(velocity.x, velocity.z);
-        const float speed = glm::length(horizontal);
-        water.wake = Vector4(point, speed);
-        if (speed > 0.001f)
-            water.wakeDirection = horizontal / speed;
+        water.SetWake(point, velocity, float(context->app.scene.GetCloudSimulationTime()));
     });
     bindings.Method(owner, "Terrain", "SampleSurface", [context](uint64_t id, Vector3 point) {
         Finite(point);

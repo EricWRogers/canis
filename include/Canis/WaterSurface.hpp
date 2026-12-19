@@ -32,6 +32,32 @@ vec4 CanisWaterSample(vec2 xz, float level) {
         Vector4 wake = Vector4(0);
         Vector2 wakeDirection = Vector2(0, 1);
 
+        // World XZ, time and speed, spaced by travel rather than frame count.
+        std::array<Vector4, 10> trail{};
+        int trailCount = 0;
+
+        void SetWake(Vector3 _point, Vector3 _velocity, float _time) {
+            const Vector2 velocity(_velocity.x, _velocity.z);
+            const float speed = glm::length(velocity);
+            wake = Vector4(_point, speed);
+            if (speed > .001f)
+                wakeDirection = velocity / speed;
+
+            const Vector2 position(_point.x, _point.z);
+            const float distance = trailCount ? glm::distance(position, Vector2(trail[0])) : 0;
+            if (distance > 6 || (trailCount && _time < trail[0].z))
+                trailCount = 0;
+            while (trailCount && _time - trail[trailCount - 1].z > 3)
+                --trailCount;
+            if (speed < .1f || (trailCount && distance < 1.45f))
+                return;
+            if (trailCount < int(trail.size()))
+                ++trailCount;
+            for (int i = trailCount - 1; i > 0; --i)
+                trail[i] = trail[i - 1];
+            trail[0] = Vector4(position, _time, speed);
+        }
+
         std::array<Vector4, 4> Bands() const {
             return {
                 Vector4(.42f, .31f, 1.15f * speed, .105f * amplitude),

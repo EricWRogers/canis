@@ -7,6 +7,7 @@
 namespace Canis
 {
     class Entity;
+    struct TerrainFoliage;
     // The small overview stays resident. Only high-detail render meshes page
     // in and out. Physics and surface queries use the same full height field.
     struct TerrainStream
@@ -18,6 +19,8 @@ namespace Canis
             std::shared_ptr<ModelAsset> detail;
         };
 
+        std::shared_ptr<TerrainFoliage> foliage;
+        void DrawFoliage(Shader& _shader, const VisibilityView& _view, const MaterialAsset* _material);
         TerrainResidency residency;
         std::vector<Tile> tiles;
         void Rebuild(Entity& _entity, TerrainAsset& _terrain, ModelAsset::PrimitiveBuild3D& _overview);

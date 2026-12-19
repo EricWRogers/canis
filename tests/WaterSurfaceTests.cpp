@@ -36,6 +36,14 @@ int main() {
         std::abs(std::tan(hull.y) * 6 - (front - back)) > .0001f ||
         std::abs(std::tan(hull.z) * 2 - (right - left)) > .0001f)
         throw std::runtime_error("Hull pose did not follow the waterline");
+    for (int i = 0; i < 18; ++i)
+        field.SetWake(Vector3(i, 0, 0), Vector3(10, 0, 0), .1f * i);
+    field.SetWake(Vector3(17, 0, 2), Vector3(0, 0, 10), 2);
+    if (field.trailCount != 10 || field.trail[0].y != 2 || field.trail[1].y != 0)
+        throw std::runtime_error("Wake failed to retain a bounded path around a turn");
+    field.SetWake(Vector3(17, 0, 2), Vector3(0), 6);
+    if (field.trailCount)
+        throw std::runtime_error("Expired wake remained visible");
     field.amplitude = 0;
     if (field.Sample(Vector3(2), 7, 100) != Vector4(0, 1, 0, 7))
         throw std::runtime_error("Flat water must match the transform level");

@@ -1,3 +1,11 @@
+#include <Canis/Frustum.hpp>
+#include <Canis/RenderMetrics.hpp>
+#include <Canis/Shader.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <map>
 #include <Canis/TerrainStream.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -143,7 +151,141 @@ namespace Canis
         }
     }
 
+    // A sibling .foliage file describes ground-anchored instance sets.
+    // Each layer shares the terrain material and groups immutable matrices
+    // by tile, so culling never rebuilds an individual instance buffer.
+    struct TerrainFoliage
+    {
+        struct Patch
+        {
+            int model = -1;
+            Vector2 range{};
+            Vector3 low{}, high{};
+            std::vector<Matrix4> matrices;
+        };
+        std::vector<Patch> patches;
+        std::filesystem::file_time_type stamp{};
+        std::chrono::steady_clock::time_point nextCheck{};
+        Matrix4 transform{1};
+
+        bool Load(const std::filesystem::path& _path, const TerrainAsset& _terrain, const Matrix4& _matrix) {
+            std::ifstream input(_path);
+            std::string word;
+            int version = 0;
+            if (!(input >> word >> version) || word != "CANIS_FOLIAGE" || version != 1)
+                return false;
+
+            std::vector<Patch> pending;
+            size_t total = 0;
+            while (input >> word)
+            {
+                std::string modelPath;
+                Vector2 range;
+                float margin;
+                unsigned count;
+                if (word != "layer" || !(input >> std::quoted(modelPath) >> range.x >> range.y >> margin >> count) ||
+                    range.x < 0 || range.y <= range.x || margin <= 0 || count > 1000000 - total ||
+                    modelPath.rfind("assets/", 0) != 0 || modelPath.find("..") != std::string::npos ||
+                    !std::filesystem::is_regular_file(modelPath))
+                    return false;
+
+                int model = AssetManager::LoadModel(modelPath);
+                if (model < 0)
+                    return false;
+                std::map<std::pair<int,int>, size_t> tiles;
+                total += count;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    float x, z, offset, scale, yaw, height;
+                    Vector3 normal;
+                    if (!(input >> x >> z >> offset >> scale >> yaw) || scale <= 0 ||
+                        !SampleTerrainSurface(_terrain, Matrix4(1), {x,0,z}, height, normal))
+                        return false;
+
+                    const float span = TerrainChunk::cells * _terrain.cellSize;
+                    const auto key = std::make_pair(int(std::floor((x + _terrain.size.x * .5f) / span)),
+                                                    int(std::floor((z + _terrain.size.y * .5f) / span)));
+                    const Vector3 root(x, height + offset, z);
+                    auto [slot, created] = tiles.emplace(key, pending.size());
+                    if (created)
+                        pending.push_back({model, range, root, root, {}});
+                    auto& patch = pending[slot->second];
+                    patch.low = glm::min(patch.low, root - Vector3(scale * margin));
+                    patch.high = glm::max(patch.high, root + Vector3(scale * margin));
+                    patch.matrices.push_back(glm::scale(glm::rotate(glm::translate(_matrix, root),
+                        yaw, Vector3(0,1,0)), Vector3(scale)));
+                }
+            }
+            if (!input.eof())
+                return false;
+            patches.swap(pending);
+            if (std::getenv("CANIS_TERRAIN_TRACE"))
+                std::fprintf(stderr, "Terrain foliage: %zu instances in %zu patches\n", total, patches.size());
+            return true;
+        }
+
+        void Refresh(const TerrainAsset& _terrain, const Matrix4& _matrix) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool moved = transform != _matrix;
+            if (!moved && now < nextCheck)
+                return;
+            nextCheck = now + std::chrono::milliseconds(600);
+            auto path = std::filesystem::path(_terrain.GetPath()).replace_extension(".foliage");
+            std::error_code ec;
+            auto modified = std::filesystem::last_write_time(path, ec);
+            if (ec)
+            {
+                if (ec == std::errc::no_such_file_or_directory)
+                {
+                    patches.clear();
+                    stamp = {};
+                }
+                return;
+            }
+            if (!moved && stamp == modified)
+                return;
+            stamp = modified;
+            transform = _matrix;
+            if (!Load(path, _terrain, _matrix))
+                std::fprintf(stderr, "Rejected foliage update for %s, keeping previous patches\n", path.string().c_str());
+        }
+    };
+
+    void TerrainStream::DrawFoliage(Shader& _shader, const VisibilityView& _view, const MaterialAsset* _material) {
+        if (!foliage || foliage->patches.empty())
+            return;
+        _shader.SetBool("canisTerrain", false);
+        for (auto& patch : foliage->patches)
+        {
+            bool visible = false;
+            for (int eye = 0; eye < _view.count && !visible; ++eye)
+            {
+                if (BoundsOutsideFrustum(_view.clip[eye] * foliage->transform, patch.low, patch.high))
+                    continue;
+                const Vector3 center = foliage->transform * Vector4((patch.high + patch.low) * .5f, 1);
+                const auto axes = glm::mat3(foliage->transform);
+                const auto extent = (patch.high - patch.low) * .5f;
+                const float radius = glm::length(glm::abs(axes[0]) * extent.x +
+                    glm::abs(axes[1]) * extent.y + glm::abs(axes[2]) * extent.z);
+                const float distance = glm::distance(center, _view.eye[eye]);
+                visible = distance - radius < patch.range.y && distance + radius > patch.range.x;
+            }
+            const int level = patch.range.x > 0 ? 1 : 0;
+            RenderMetrics::LOD(level, !visible);
+            if (!visible)
+                continue;
+            if (auto* model = AssetManager::GetModel(patch.model))
+            {
+                _shader.SetVec2("canisFoliageRange", patch.range);
+                RenderMetrics::SetLODLevel(level);
+                model->DrawInstanced(_shader, patch.matrices, -1, Color(1.f), -1, true, nullptr, _material);
+            }
+        }
+        _shader.SetVec2("canisFoliageRange", Vector2(0));
+    }
+
     void TerrainStream::Rebuild(Entity& _entity, TerrainAsset& _terrain, ModelAsset::PrimitiveBuild3D& _overview) {
+        foliage = std::make_shared<TerrainFoliage>();
         residency.Reset(_terrain.GetSampleWidth() - 1, _terrain.GetSampleDepth() - 1);
         tiles.clear();
         for (const auto& chunk : residency.chunks)
@@ -168,7 +310,10 @@ namespace Canis
     }
 
     void TerrainStream::Update(Entity& _entity, TerrainAsset& _terrain, Vector3 _eye) {
-        const auto local = glm::inverse(_entity.GetComponent<Transform>().GetModelMatrix()) * Vector4(_eye, 1);
+        const auto matrix = _entity.GetComponent<Transform>().GetModelMatrix();
+        if (foliage)
+            foliage->Refresh(_terrain, matrix);
+        const auto local = glm::inverse(matrix) * Vector4(_eye, 1);
         const float x = local.x / _terrain.cellSize + (_terrain.GetSampleWidth() - 1) * 0.5f;
         const float z = local.z / _terrain.cellSize + (_terrain.GetSampleDepth() - 1) * 0.5f;
         int loads = 0, evictions = 0;
