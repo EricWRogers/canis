@@ -1,3 +1,4 @@
+#include <Canis/EnvironmentPreview.hpp>
 #if CANIS_MCP
 #include "../tools/mcp/Bridge.hpp"
 #endif
@@ -6190,6 +6191,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             InitializeSceneTabs();
         }
+        m_scene->GetRegistry().ctx().emplace<EnvironmentPreview>().Update(m_mode == EditorMode::EDIT, _deltaTime);
         PollAssetHotReload(_deltaTime);
         ProcessModelMaterialExportDialog();
 
@@ -6661,6 +6663,16 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             const Matrix4 projection = glm::perspective(DEG2RAD * m_editorCamera3DFovDegrees, aspect, 0.05f, 2000.0f);
 
             m_scene->SetEditorCamera3DOverride(view, projection);
+            if (std::getenv("CANIS_PREVIEW_TRACE"))
+            {
+                const auto& preview = m_scene->GetRegistry().ctx().emplace<EnvironmentPreview>();
+                static int frames = 0;
+                if (frames++ % 600 == 0)
+                    Debug::Log("Scene preview %dx%d eye=(%.7g,%.7g,%.7g) yaw=%.7g pitch=%.7g fov=%.7g time=%.3f",
+                        renderWidth, renderHeight, m_editorCamera3DPosition.x, m_editorCamera3DPosition.y,
+                        m_editorCamera3DPosition.z, m_editorCamera3DYaw, m_editorCamera3DPitch,
+                        m_editorCamera3DFovDegrees, preview.time);
+            }
         }
         else
         {
@@ -8263,6 +8275,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             m_sceneCameraMode = static_cast<SceneCameraMode>(sceneCameraMode);
             MarkSceneCameraConfigDirty();
+        }
+
+        if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D && m_mode == EditorMode::EDIT)
+        {
+            ImGui::SameLine();
+            auto& preview = m_scene->GetRegistry().ctx().emplace<EnvironmentPreview>();
+            ImGui::Checkbox("Animate environment", &preview.animate);
+            ImGui::SetItemTooltip("Preview environmental shaders without running game scripts or physics.");
         }
 
         int zoomSteps = 0;

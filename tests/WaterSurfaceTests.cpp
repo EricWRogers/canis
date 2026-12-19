@@ -1,9 +1,18 @@
+#include <Canis/EnvironmentPreview.hpp>
 #include <Canis/WaterSurface.hpp>
 #include <stdexcept>
 
 using namespace Canis;
 
 int main() {
+    EnvironmentPreview preview;
+    preview.Update(true, .5f);
+    preview.animate = false;
+    preview.Update(true, 1);
+    preview.animate = true;
+    preview.Update(false, 1);
+    if (preview.time != .5 || preview.editing)
+        throw std::runtime_error("Preview advanced while paused or playing");
     WaterSurface field;
     for (float t : {0.f, 1.31f, 24.f})
     {

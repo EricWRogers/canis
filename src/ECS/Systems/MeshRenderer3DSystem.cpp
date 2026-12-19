@@ -1,3 +1,4 @@
+#include <Canis/EnvironmentPreview.hpp>
 #include <Canis/WaterSurface.hpp>
 #include <Canis/TerrainStream.hpp>
 #include <Canis/StaticVisibility.hpp>
@@ -1597,7 +1598,7 @@ namespace Canis
         m_skyboxShader->SetVec3("cloudBoundsMax", Vector3(clouds.center.x + clouds.halfExtents.x,
             clouds.baseHeight + clouds.thickness, clouds.center.y + clouds.halfExtents.y));
         m_skyboxShader->SetFloat("cloudNoiseScale", clouds.noiseScale);
-        const double cloudTime = m_capturingProbe ? 0 : scene->GetCloudSimulationTime();
+        const double cloudTime = m_capturingProbe ? 0 : EnvironmentPreview::RenderTime(*scene);
         // Keep drift bounded without a discontinuity: the volume repeats exactly
         // every noise period. Double precision keeps long-running sessions stable.
         const double period = 1.0 / double(clouds.noiseScale);
@@ -2091,7 +2092,7 @@ namespace Canis
                 }
                 currentShader->SetVec3("cameraPosition", cameraPosition);
                 currentShader->SetFloat("softTime", m_effectTime);
-                currentShader->SetFloat("simulationTime", float(scene->GetCloudSimulationTime()));
+                currentShader->SetFloat("simulationTime", float(EnvironmentPreview::RenderTime(*scene)));
                 currentShader->SetBool("weatherWetnessEnabled", wetness.enabled);
                 currentShader->SetFloat("weatherWetness", wetness.amount);
                 currentShader->SetFloat("weatherDryRoughness", wetness.dryRoughness);
