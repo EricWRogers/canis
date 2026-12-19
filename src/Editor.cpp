@@ -1,3 +1,6 @@
+#if CANIS_MCP
+#include "../tools/mcp/Bridge.hpp"
+#endif
 #include <Canis/TileMap2D.hpp>
 #include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/AnimationTimeline.hpp>
@@ -19466,6 +19469,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::MenuItem("Input Actions", nullptr, &m_showInputActionsPanel);
 
         ImGui::Separator();
+#if CANIS_MCP
+        Mcp::Menu();
+#endif
         ImGui::MenuItem("Hot Reload Assets", nullptr, &m_hotReloadAssets);
         ImGui::Separator();
         if (ImGui::MenuItem("Show All"))
@@ -20108,6 +20114,131 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         (void)Canis::RebuildTerrainEntity(_entity);
     }
 
+    void ApplyTerrainBrushSample(TerrainAsset &tileAsset, const Matrix4 &model, Vector3 worldPoint,
+        float radius, float strength, int selectedTool, int selectedLayer, float flattenHeight,
+        bool shift, bool &changedTileHeights, bool &changedTilePaint, float exponent = 1.0f)
+    {
+        if (selectedTool != 4)
+        {
+            const int width = tileAsset.GetSampleWidth();
+            const int depth = tileAsset.GetSampleDepth();
+            for (int z = 0; z < depth; ++z)
+            {
+                for (int x = 0; x < width; ++x)
+                {
+                    const Vector3 localSample = tileAsset.GetLocalPosition(x, z);
+                    const Vector3 worldSample = Vector3(model * Vector4(localSample, 1.0f));
+                    const float distance = glm::distance(Vector2(worldSample.x, worldSample.z), Vector2(worldPoint.x, worldPoint.z));
+                    if (distance > radius)
+                        continue;
+
+                    const float falloff = std::pow(1.0f - distance / radius, exponent);
+                    const float amount = strength * falloff * 0.08f;
+                    if (selectedTool == 0 || selectedTool == 1)
+                    {
+                        const float direction = (selectedTool == 1 || shift) ? -1.0f : 1.0f;
+                        tileAsset.SetHeight(x, z, tileAsset.GetHeight(x, z) + direction * amount);
+                        changedTileHeights = true;
+                    }
+                    else if (selectedTool == 2)
+                    {
+                        float total = 0.0f;
+                        int count = 0;
+                        for (int oz = -1; oz <= 1; ++oz)
+                        {
+                            for (int ox = -1; ox <= 1; ++ox)
+                            {
+                                total += tileAsset.GetHeight(x + ox, z + oz);
+                                count++;
+                            }
+                        }
+                        const float average = total / static_cast<float>(std::max(count, 1));
+                        tileAsset.SetHeight(x, z, glm::mix(tileAsset.GetHeight(x, z), average, std::min(amount, 1.0f)));
+                        changedTileHeights = true;
+                    }
+                    else if (selectedTool == 3)
+                    {
+                        tileAsset.SetHeight(x, z, glm::mix(tileAsset.GetHeight(x, z), flattenHeight, std::min(amount, 1.0f)));
+                        changedTileHeights = true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            const int splatWidth = tileAsset.GetSplatmapWidth();
+            const int splatHeight = tileAsset.GetSplatmapHeight();
+            for (int z = 0; z < splatHeight; ++z)
+            {
+                for (int x = 0; x < splatWidth; ++x)
+                {
+                    const float px = -tileAsset.size.x * 0.5f + (static_cast<float>(x) / static_cast<float>(std::max(1, splatWidth - 1))) * tileAsset.size.x;
+                    const float pz = -tileAsset.size.y * 0.5f + (static_cast<float>(z) / static_cast<float>(std::max(1, splatHeight - 1))) * tileAsset.size.y;
+                    const Vector3 worldSample = Vector3(model * Vector4(px, 0.0f, pz, 1.0f));
+                    const float distance = glm::distance(Vector2(worldSample.x, worldSample.z), Vector2(worldPoint.x, worldPoint.z));
+                    if (distance > radius)
+                        continue;
+
+                    const float falloff = std::pow(1.0f - distance / radius, exponent);
+                    const float gain = std::clamp(strength * falloff * 0.35f, 0.0f, 1.0f);
+                    if (gain <= 0.0f)
+                        continue;
+
+                    const int index = tileAsset.GetSplatIndex(x, z);
+                    if (index < 0 || index + 3 >= static_cast<int>(tileAsset.splatmap.size()))
+                        continue;
+
+                    float weights[TerrainAsset::MaxLayers] = {
+                        tileAsset.splatmap[index + 0] / 255.0f,
+                        tileAsset.splatmap[index + 1] / 255.0f,
+                        tileAsset.splatmap[index + 2] / 255.0f,
+                        tileAsset.splatmap[index + 3] / 255.0f
+                    };
+
+                    float total = 0.0f;
+                    for (float weight : weights)
+                        total += weight;
+
+                    if (total <= 0.0001f)
+                    {
+                        for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
+                            weights[channel] = 0.0f;
+                        weights[0] = 1.0f;
+                        total = 1.0f;
+                    }
+                    else
+                    {
+                        for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
+                            weights[channel] /= total;
+                    }
+
+                    const float selectedBefore = weights[selectedLayer];
+                    const float appliedGain = std::min(gain, 1.0f - selectedBefore);
+                    const float otherTotal = std::max(1.0f - selectedBefore, 0.0f);
+                    if (appliedGain <= 0.0f || otherTotal <= 0.0001f)
+                        continue;
+
+                    for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
+                    {
+                        if (channel == selectedLayer)
+                            continue;
+
+                        weights[channel] = std::max(0.0f, weights[channel] - appliedGain * (weights[channel] / otherTotal));
+                    }
+                    weights[selectedLayer] = std::min(1.0f, selectedBefore + appliedGain);
+
+                    total = 0.0f;
+                    for (float weight : weights)
+                        total += weight;
+                    total = std::max(total, 0.0001f);
+                    for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
+                        tileAsset.splatmap[index + channel] = static_cast<unsigned char>(std::round(std::clamp(weights[channel] / total, 0.0f, 1.0f) * 255.0f));
+                    changedTilePaint = true;
+                }
+            }
+        }
+    }
+
     void Editor::UpdateTerrainBrush()
     {
         if (!m_terrainToolEnabled || m_scene == nullptr || m_mode != EditorMode::EDIT || m_sceneCameraMode != SceneCameraMode::SCENE_CAMERA_3D)
@@ -20222,126 +20353,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 TerrainAsset &tileAsset = *tile.asset;
                 bool changedTileHeights = false;
                 bool changedTilePaint = false;
-
-                if (selectedTool != 4)
-                {
-                    const int width = tileAsset.GetSampleWidth();
-                    const int depth = tileAsset.GetSampleDepth();
-                    for (int z = 0; z < depth; ++z)
-                    {
-                        for (int x = 0; x < width; ++x)
-                        {
-                            const Vector3 localSample = tileAsset.GetLocalPosition(x, z);
-                            const Vector3 worldSample = Vector3(tile.model * Vector4(localSample, 1.0f));
-                            const float distance = glm::distance(Vector2(worldSample.x, worldSample.z), Vector2(worldPoint.x, worldPoint.z));
-                            if (distance > radius)
-                                continue;
-
-                            const float falloff = 1.0f - (distance / radius);
-                            const float amount = strength * falloff * 0.08f;
-                            if (selectedTool == 0 || selectedTool == 1)
-                            {
-                                const float direction = (selectedTool == 1 || ImGui::GetIO().KeyShift) ? -1.0f : 1.0f;
-                                tileAsset.SetHeight(x, z, tileAsset.GetHeight(x, z) + direction * amount);
-                                changedTileHeights = true;
-                            }
-                            else if (selectedTool == 2)
-                            {
-                                float total = 0.0f;
-                                int count = 0;
-                                for (int oz = -1; oz <= 1; ++oz)
-                                {
-                                    for (int ox = -1; ox <= 1; ++ox)
-                                    {
-                                        total += tileAsset.GetHeight(x + ox, z + oz);
-                                        count++;
-                                    }
-                                }
-                                const float average = total / static_cast<float>(std::max(count, 1));
-                                tileAsset.SetHeight(x, z, glm::mix(tileAsset.GetHeight(x, z), average, std::min(amount, 1.0f)));
-                                changedTileHeights = true;
-                            }
-                            else if (selectedTool == 3)
-                            {
-                                tileAsset.SetHeight(x, z, glm::mix(tileAsset.GetHeight(x, z), asset->flattenHeight, std::min(amount, 1.0f)));
-                                changedTileHeights = true;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    const int splatWidth = tileAsset.GetSplatmapWidth();
-                    const int splatHeight = tileAsset.GetSplatmapHeight();
-                    for (int z = 0; z < splatHeight; ++z)
-                    {
-                        for (int x = 0; x < splatWidth; ++x)
-                        {
-                            const float px = -tileAsset.size.x * 0.5f + (static_cast<float>(x) / static_cast<float>(std::max(1, splatWidth - 1))) * tileAsset.size.x;
-                            const float pz = -tileAsset.size.y * 0.5f + (static_cast<float>(z) / static_cast<float>(std::max(1, splatHeight - 1))) * tileAsset.size.y;
-                            const Vector3 worldSample = Vector3(tile.model * Vector4(px, 0.0f, pz, 1.0f));
-                            const float distance = glm::distance(Vector2(worldSample.x, worldSample.z), Vector2(worldPoint.x, worldPoint.z));
-                            if (distance > radius)
-                                continue;
-
-                            const float falloff = 1.0f - (distance / radius);
-                            const float gain = std::clamp(strength * falloff * 0.35f, 0.0f, 1.0f);
-                            if (gain <= 0.0f)
-                                continue;
-
-                            const int index = tileAsset.GetSplatIndex(x, z);
-                            if (index < 0 || index + 3 >= static_cast<int>(tileAsset.splatmap.size()))
-                                continue;
-
-                            float weights[TerrainAsset::MaxLayers] = {
-                                tileAsset.splatmap[index + 0] / 255.0f,
-                                tileAsset.splatmap[index + 1] / 255.0f,
-                                tileAsset.splatmap[index + 2] / 255.0f,
-                                tileAsset.splatmap[index + 3] / 255.0f
-                            };
-
-                            float total = 0.0f;
-                            for (float weight : weights)
-                                total += weight;
-
-                            if (total <= 0.0001f)
-                            {
-                                for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
-                                    weights[channel] = 0.0f;
-                                weights[0] = 1.0f;
-                                total = 1.0f;
-                            }
-                            else
-                            {
-                                for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
-                                    weights[channel] /= total;
-                            }
-
-                            const float selectedBefore = weights[selectedLayer];
-                            const float appliedGain = std::min(gain, 1.0f - selectedBefore);
-                            const float otherTotal = std::max(1.0f - selectedBefore, 0.0f);
-                            if (appliedGain <= 0.0f || otherTotal <= 0.0001f)
-                                continue;
-
-                            for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
-                            {
-                                if (channel == selectedLayer)
-                                    continue;
-
-                                weights[channel] = std::max(0.0f, weights[channel] - appliedGain * (weights[channel] / otherTotal));
-                            }
-                            weights[selectedLayer] = std::min(1.0f, selectedBefore + appliedGain);
-
-                            total = 0.0f;
-                            for (float weight : weights)
-                                total += weight;
-                            total = std::max(total, 0.0001f);
-                            for (int channel = 0; channel < TerrainAsset::MaxLayers; ++channel)
-                                tileAsset.splatmap[index + channel] = static_cast<unsigned char>(std::round(std::clamp(weights[channel] / total, 0.0f, 1.0f) * 255.0f));
-                            changedTilePaint = true;
-                        }
-                    }
-                }
+                ApplyTerrainBrushSample(tileAsset, tile.model, worldPoint, radius, strength,
+                    selectedTool, selectedLayer, asset->flattenHeight, ImGui::GetIO().KeyShift,
+                    changedTileHeights, changedTilePaint);
 
                 if (changedTileHeights)
                     changedHeightEntities.insert(tile.entity);

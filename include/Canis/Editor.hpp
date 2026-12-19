@@ -70,6 +70,7 @@ namespace Canis
     friend class Scene;
     friend class App;
     friend struct EditorSceneTabsTestAccess;
+    friend class McpBridge;
 
     public:
         void OpenScriptDocument(const std::filesystem::path& path, int line = 0, int column = 1);

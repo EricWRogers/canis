@@ -1,3 +1,6 @@
+#if CANIS_MCP
+#include "../tools/mcp/Bridge.hpp"
+#endif
 #include <Canis/PlayerPrefs.hpp>
 #include <Canis/RectLayoutEditor.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
@@ -2837,6 +2840,9 @@ namespace Canis
         {
             Profiler::Scope scope("Editor.Draw", Profiler::Category::Editor);
             editor.Draw(&scene, &window, this, &gameCodeObject, deltaTime);
+#if CANIS_MCP
+            Mcp::Tick(editor, runtime.simulationFrame);
+#endif
             // Editor captures include the scene, hierarchy, inspector and mirror.
             captureFramebuffer = 0;
             captureWidth = window.GetWindowWidth();
@@ -3024,6 +3030,9 @@ namespace Canis
         if (m_runtime == nullptr)
             return;
 
+#if CANIS_MCP
+        Mcp::Shutdown();
+#endif
         RuntimeContext *runtime = m_runtime;
         m_runtime = nullptr;
         if (const char* capture = std::getenv("CANIS_PROFILE_OUTPUT"); capture && *capture)

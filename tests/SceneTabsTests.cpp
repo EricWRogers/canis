@@ -452,16 +452,18 @@ namespace Canis
 
             app.scene.Unload();AssetManager::FreeModel(modelId);editor.m_scene=nullptr;
         }
-        static void Run(App& app, Editor& editor, Window& window, const fs::path& executable)
+        static void Run(App& app, Editor& editor, Window& window, const fs::path& executable, bool batchOnly)
         {
             InputManager input;
             app.scene.Init(&app, &window, &input);
             editor.m_scene = &app.scene;
             editor.m_app = &app;
             editor.m_window = &window;
-            MaterialAndModelPreviews(editor);
-            PostProcessColorSliders(editor);
-            LightingAnimationPreview(app, editor);
+            if (!batchOnly) {
+                MaterialAndModelPreviews(editor);
+                PostProcessColorSliders(editor);
+                LightingAnimationPreview(app, editor);
+            }
             auto seed = [&](const char* path) {
                 std::ofstream(path) << "Entities:\n- Entity: 101\n  Name: Original\n";
             };
@@ -496,6 +498,28 @@ namespace Canis
             editor.RestoreSceneHistoryState(cleanRoundTrip);
             Check(editor.CaptureSceneHistoryState().sceneYaml == cleanRoundTrip.sceneYaml,
                   "An unedited scene changed its serialized history after load (including empty lighting sources)");
+            // An externally authored batch must put its roots in history before
+            // the next hierarchy redraw. A later flush must not add another undo.
+            const auto beforeBatch = editor.CaptureSceneHistoryState();
+            for (int i = 0; i < 5; ++i)
+            {
+                Entity* added = app.scene.CreateEntity("Blockout " + std::to_string(i));
+                added->GetOrAddComponent<Transform>().position = Vector3(i * 2.f, 0, 0);
+                editor.m_hierarchyRootOrder.push_back(added->GetUUID());
+            }
+            editor.CommitSceneHistoryImmediateChange(beforeBatch);
+            editor.FlushSceneHistoryPendingChange();
+            Check(editor.m_sceneUndoStack.size() == 1, "A batch generated duplicate history entries");
+            const auto afterBatch = editor.CaptureSceneHistoryState();
+            editor.UndoSceneEdit();
+            Check(editor.SceneHistoryContentEquals(beforeBatch, editor.CaptureSceneHistoryState()),
+                  "One undo did not restore all batch roots");
+            editor.RedoSceneEdit();
+            Check(editor.SceneHistoryContentEquals(afterBatch, editor.CaptureSceneHistoryState()),
+                  "Redo lost a root from the batch");
+            editor.UndoSceneEdit();
+            editor.ResetSceneHistory();
+            if (batchOnly) { app.scene.Unload(); editor.m_scene = nullptr; return; }
             // A changed sentinel distinguishes "no capture" from taking an
             // expensive snapshot and then discarding it as identical.
             app.scene.GetEntities()[0]->SetName("Scene edit sentinel");
@@ -747,7 +771,8 @@ int main(int argc, char** argv)
     if(argc==2 && std::string(argv[1])=="--fake-bake-success")return 0;
     if(argc==2 && std::string(argv[1])=="--fake-bake-failure")return 7;
     const bool framingOnly=argc==3 && std::string(argv[2])=="--framing-only";
-    if (argc != 2 && !framingOnly) return 1;
+    const bool batchOnly=argc==3 && std::string(argv[2])=="--batch-only";
+    if (argc != 2 && !framingOnly && !batchOnly) return 1;
     const auto executable=fs::absolute(argv[0]);
     const auto original=fs::current_path();
     const auto sourceAssets=fs::absolute(argv[1]).parent_path();
@@ -757,7 +782,7 @@ int main(int argc, char** argv)
     try {
         fs::create_directories("assets");
         fs::copy(argv[1], "assets/shaders", fs::copy_options::recursive);
-        if (!framingOnly) {
+        if (!framingOnly && !batchOnly) {
         fs::create_directories("assets/defaults/models");
         fs::create_directories("assets/defaults/materials");
         fs::create_directories("assets/brutal-city/shaders");
@@ -785,7 +810,7 @@ int main(int argc, char** argv)
         {
             Canis::App app; Canis::Editor editor;
             Canis::EditorSceneTabsTestAccess::Framing(app,editor);
-            if (!framingOnly) Canis::EditorSceneTabsTestAccess::Run(app,editor,window,executable);
+            if (!framingOnly) Canis::EditorSceneTabsTestAccess::Run(app,editor,window,executable,batchOnly);
         }
         ImGui::DestroyContext();
         fs::current_path(original); fs::remove_all(temp);

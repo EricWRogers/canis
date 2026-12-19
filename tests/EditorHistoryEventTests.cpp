@@ -21,7 +21,7 @@ int main()
         bool changed = false;
         // A new panel is excluded by default; no window-name or ID denylist.
         for (const char* panel : {"Console", "Assets", "Scripts", "ProjectSettings",
-             "Release", "Input Actions", "Shader Graph", "Animation", "Future panel"})
+             "Release", "Input Actions", "Shader Graph", "Animation", "Review MCP changes", "Future panel"})
         {
             ImGui::NewFrame();
             ImGui::Begin(panel);

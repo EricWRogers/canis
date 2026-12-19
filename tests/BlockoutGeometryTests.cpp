@@ -26,6 +26,9 @@ namespace
             std::cerr << "Shape " << _type << " failed: " << error << '\n';
             return false;
         }
+        // Terrain placement and layout expansion rely on base-centered primitives.
+        if (mesh.boundsMin.y != 0.0f || mesh.boundsMax.y != shape.size.y)
+            return false;
         if (mesh.vertices.empty() || mesh.indices.empty() || (mesh.indices.size() % 3u) != 0u)
             return false;
         for (u32 index : mesh.indices)
