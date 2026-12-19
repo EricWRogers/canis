@@ -126,6 +126,7 @@ namespace Canis
             unsigned int cacheFramebuffer = 0, cacheTexture = 0;
             int size = 0, cacheProgram = 0;
             bool cacheValid = false;
+            glm::ivec4 dynamicRect{0}; // Min inclusive, max exclusive in shadow texels.
             Matrix4 matrix{1}, cacheMatrix{1};
             Vector2 scale{1}; // World units per texel, light-space depth range.
             std::vector<StaticShadowCaster> cachedCasters;

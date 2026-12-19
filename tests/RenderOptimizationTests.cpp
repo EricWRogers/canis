@@ -1861,6 +1861,14 @@ static void StaticShadowBaking(Window& window) {
     draw(true);Check(renderer.HasStaticShadowCache(),"Explicit shadow rebuild did not refill cache");
     auto verify=[&]() {auto a=draw(true);auto b=draw(false);Check(a==b,"Static shadow invalidation/composition differs from uncached rendering");};
     draw(true);moving.GetComponent<Transform>().position.x=-.2f;verify();
+    draw(true);
+    moving.GetComponent<Transform>().position.x=1.8f;
+    draw(true);
+    moving.GetComponent<Model>().castShadow=false;
+    verify();
+    draw(true);
+    moving.GetComponent<Model>().castShadow=true;
+    verify();
     draw(true);wall.GetComponent<Transform>().position.y=.6f;verify();
     draw(true);wall.GetComponent<Model>().castShadow=false;verify();
     draw(true);wall.GetComponent<Model>().castShadow=true;wall.GetComponent<Transform>().active=false;verify();

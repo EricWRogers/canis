@@ -1367,16 +1367,60 @@ namespace Canis
             }
         const bool cacheHit=cacheEnabled && _map.cacheValid && staticCasters==_map.cachedCasters &&
             _map.matrix==_map.cacheMatrix && _map.cacheProgram==m_shadowShader->GetProgramID();
-        if(cacheHit) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER,_map.cacheFramebuffer);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,_map.framebuffer);
-            glBlitFramebuffer(0,0,_map.size,_map.size,0,0,_map.size,_map.size,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER,_map.framebuffer);
+        // The main map retains static depth outside the dynamic casters.
+        // Restore last frame's footprint before saving this frame's footprint.
+        auto copyDepth = [&](GLuint source, GLuint destination, glm::ivec4 rect) {
+            if (rect.x >= rect.z || rect.y >= rect.w)
+                return;
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
+            glBlitFramebuffer(rect.x, rect.y, rect.z, rect.w, rect.x, rect.y, rect.z, rect.w,
+                              GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, _map.framebuffer);
+        };
+        if (cacheHit)
+            copyDepth(_map.cacheFramebuffer, _map.framebuffer, _map.dynamicRect);
+        else
+            glClear(GL_DEPTH_BUFFER_BIT);
+        if (cacheEnabled)
+        {
+            glm::ivec4 rect(_map.size, _map.size, 0, 0);
+            for (const auto& candidate : m_batchCache->candidates)
+            {
+                const auto handle = candidate.handle;
+                if (!_registry.get<Model>(handle).castShadow || isStatic(candidate))
+                    continue;
+                if (!candidate.cullable)
+                {
+                    rect = {0, 0, _map.size, _map.size};
+                    break;
+                }
+                const Matrix4 clip = _map.matrix * RenderMatrix(handle, _registry.get<Transform>(handle));
+                for (int i = 0; i < 8; ++i)
+                {
+                    const auto& lo = candidate.minimum;
+                    const auto& hi = candidate.maximum;
+                    const Vector4 point = clip * Vector4(i&1 ? hi.x : lo.x, i&2 ? hi.y : lo.y, i&4 ? hi.z : lo.z, 1);
+                    if (point.w != 1 || !std::isfinite(point.x) || !std::isfinite(point.y))
+                    {
+                        rect = {0, 0, _map.size, _map.size};
+                        break;
+                    }
+                    for (int axis = 0; axis < 2; ++axis)
+                    {
+                        const int pixel = int(std::clamp(point[axis] * .5f + .5f, 0.f, 1.f) * _map.size);
+                        rect[axis] = std::min(rect[axis], std::max(0, pixel - 2));
+                        rect[axis+2] = std::max(rect[axis+2], std::min(_map.size, pixel + 3));
+                    }
+                }
+            }
+            _map.dynamicRect = rect;
         }
-        else glClear(GL_DEPTH_BUFFER_BIT);
         m_batchCache->visibility.Query(_map.matrix,m_batchCache->candidates.size(),m_batchCache->hiddenCandidates);
         // Cache contains only static depth; dynamic casters are composed every frame.
         for(int phase=0;phase<2;++phase) {
+        if (phase == 1 && cacheEnabled)
+            copyDepth(_map.framebuffer, _map.cacheFramebuffer, _map.dynamicRect);
         if(phase==0 && cacheHit)continue;
         shadowBatches.clear();
         size_t candidateIndex=0;
@@ -1432,10 +1476,6 @@ namespace Canis
             if(auto* model=AssetManager::GetModel(std::get<0>(key)))
                 model->DrawInstanced(*m_shadowShader,matrices,-1,Color(1.f),std::get<1>(key),std::get<2>(key));
         if(phase==0 && cacheEnabled) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER,_map.framebuffer);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,_map.cacheFramebuffer);
-            glBlitFramebuffer(0,0,_map.size,_map.size,0,0,_map.size,_map.size,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER,_map.framebuffer);
             _map.cachedCasters=std::move(staticCasters);_map.cacheMatrix=_map.matrix;
             _map.cacheProgram=m_shadowShader->GetProgramID();_map.cacheValid=true;
         }
