@@ -19,6 +19,7 @@
 #undef FILE_UNKNOWN
 #else
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -41,14 +42,18 @@ inline std::string nonce() {
 // One in-flight command. Only owned JSON and pixel buffers cross the thread
 // boundary.
 struct Request {
+  uint32_t clientPid = 0;
   Json message;
   Clock::time_point expires;
+  Clock::time_point dispatchStart = Clock::now();
+  double dispatchMs = 0;
   std::atomic<bool> complete{false};
   Json response;
   std::vector<unsigned char> pixels;
   std::shared_ptr<Preview> preview;
 };
 class Transport {
+  uint32_t peerPid = 0;
   std::mutex mutex;
   std::shared_ptr<Request> pending;
   std::string secret = nonce(), instance = nonce(), address;
@@ -57,12 +62,35 @@ class Transport {
   std::thread worker;
 #ifdef _WIN32
   HANDLE pipe = INVALID_HANDLE_VALUE;
+  // Use the actual account SID. The object owner can be a group when the
+  // editor runs elevated, and OWNER RIGHTS is not supported by all runtimes.
+  static PSECURITY_DESCRIPTOR userAccess(bool directory) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+      throw std::runtime_error("process identity");
+    alignas(TOKEN_USER) unsigned char
+        storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+    DWORD received = 0;
+    BOOL found = GetTokenInformation(token, TokenUser, storage, sizeof(storage),
+                                     &received);
+    CloseHandle(token);
+    LPWSTR sid = nullptr;
+    if (!found || !ConvertSidToStringSidW(
+                      reinterpret_cast<TOKEN_USER *>(storage)->User.Sid, &sid))
+      throw std::runtime_error("account SID");
+    std::wstring acl = directory ? L"D:P(A;OICI;FA;;;" : L"D:P(A;;GA;;;";
+    acl += sid;
+    LocalFree(sid);
+    acl += L")";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+      throw std::runtime_error("user access permissions");
+    return descriptor;
+  }
   void openEndpoint() {
     address = R"(\\.\pipe\canis-)" + instance;
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, nullptr))
-      throw std::runtime_error("pipe ACL");
+    auto sd = userAccess(false);
     SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), sd, FALSE};
     pipe = CreateNamedPipeA(address.c_str(),
                             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -74,8 +102,16 @@ class Transport {
       throw std::runtime_error("pipe creation");
   }
   bool connectPeer() {
-    return ConnectNamedPipe(pipe, nullptr) ||
-           GetLastError() == ERROR_PIPE_CONNECTED;
+    if (!ConnectNamedPipe(pipe, nullptr) &&
+        GetLastError() != ERROR_PIPE_CONNECTED)
+      return false;
+    ULONG pid = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !pid) {
+      disconnect();
+      return false;
+    }
+    peerPid = pid;
+    return true;
   }
   int transfer(char *data, int size, bool sending) {
     DWORD done = 0;
@@ -114,6 +150,12 @@ class Transport {
     uid_t uid;
     gid_t gid;
     valid = valid && getpeereid(peer, &uid, &gid) == 0 && uid == geteuid();
+    pid_t pid = 0;
+    socklen_t size = sizeof(pid);
+    valid = valid &&
+            getsockopt(peer, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 &&
+            pid > 0;
+    peerPid = pid;
     int enabled = 1;
     setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #else
@@ -121,7 +163,8 @@ class Transport {
     socklen_t length = sizeof(cred);
     valid = valid &&
             getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &cred, &length) == 0 &&
-            cred.uid == geteuid();
+            cred.uid == geteuid() && cred.pid > 0;
+    peerPid = cred.pid;
 #endif
     if (!valid)
       disconnect();
@@ -174,6 +217,7 @@ class Transport {
       return;
     auto started = Clock::now();
     auto request = std::make_shared<Request>();
+    request->clientPid = peerPid;
     auto &msg = request->message;
     msg = Json::parse(body);
     if (msg.at("secret") != secret || msg.at("version") != 1 ||
@@ -181,7 +225,10 @@ class Transport {
         !msg.at("method").is_string())
       return;
     msg.erase("secret");
-    request->expires = Clock::now() + 5s;
+    const auto deadlineMs = msg.value("deadlineMs", 5000);
+    if (deadlineMs <= 0 || deadlineMs > 5000)
+      return;
+    request->expires = started + std::chrono::milliseconds(deadlineMs);
     {
       std::lock_guard lock(mutex);
       pending = request;
@@ -194,6 +241,14 @@ class Transport {
       request->pixels =
           request->preview->render(msg.at("params").at("source") == "overhead");
     auto &reply = request->response;
+    auto &params = msg.at("params");
+    std::string target;
+    if (params.contains("uuid") && params.at("uuid").is_string()) {
+      auto value = params.at("uuid").get<std::string>();
+      if (value.size() <= 20 &&
+          value.find_first_not_of("0123456789") == std::string::npos)
+        target = value;
+    }
     auto audit = record.parent_path() / "audit.jsonl";
     try {
       if (fs::is_regular_file(audit) &&
@@ -213,6 +268,9 @@ class Transport {
                        {"durationMs", std::chrono::duration<double, std::milli>(
                                           Clock::now() - started)
                                           .count()},
+                       {"target", target},
+                       {"dispatchMs", request->dispatchMs},
+                       {"overBudget", request->dispatchMs > 1.0},
                        {"success", !reply.contains("error")}}
                       .dump()
                << '\n';
@@ -239,6 +297,20 @@ class Transport {
   }
 
 public:
+  static bool alive(uint32_t pid) {
+    if (!pid)
+      return false;
+#ifdef _WIN32
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process)
+      return GetLastError() == ERROR_ACCESS_DENIED;
+    auto state = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return state == WAIT_TIMEOUT;
+#else
+    return kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#endif
+  }
   void start() {
     auto directory = fs::current_path() / "user_settings" / "mcp";
     fs::create_directories(directory);
@@ -249,11 +321,9 @@ public:
       throw std::runtime_error("private directory");
 #else
     // Keep the discovery secret private even for a shared project folder.
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (fs::is_symlink(directory) ||
-        !ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;OICI;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+    if (fs::is_symlink(directory))
       throw std::runtime_error("private directory");
+    auto descriptor = userAccess(true);
     BOOL secured = SetFileSecurityW(directory.c_str(),
                                     DACL_SECURITY_INFORMATION |
                                         PROTECTED_DACL_SECURITY_INFORMATION,

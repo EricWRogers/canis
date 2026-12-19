@@ -406,6 +406,9 @@ include(cmake/OpenXR.cmake)
 
 if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND CANIS_XVFB_RUN)
     add_executable(CanisSceneTabsTests tests/SceneTabsTests.cpp)
+    if(CANIS_ENABLE_MCP)
+        target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)
+    endif()
     target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static)
     add_test(NAME CanisBatchHistoryTests COMMAND "${CANIS_XVFB_RUN}" -a $<TARGET_FILE:CanisSceneTabsTests>
         "${PROJECT_SOURCE_DIR}/project/assets/shaders" --batch-only)

@@ -22,6 +22,12 @@ void ApplyTerrainBrushSample(TerrainAsset &tileAsset, const Matrix4 &model,
                              bool &changedTileHeights, bool &changedTilePaint,
                              float exponent);
 using Mcp::Json;
+namespace Mcp {
+static unsigned int gameOutput = 0, sceneOutput = 0;
+void BeginFrame() { gameOutput = sceneOutput = 0; }
+void GamePresented(unsigned int framebuffer) { gameOutput = framebuffer; }
+void ScenePresented(unsigned int framebuffer) { sceneOutput = framebuffer; }
+} // namespace Mcp
 namespace {
 std::string id(Entity &e) { return std::to_string(uint64_t(e.GetUUID())); }
 Json vec(Vector3 v) { return {v.x, v.y, v.z}; }
@@ -34,6 +40,28 @@ void require(bool ok, const char *message) {
 class McpBridge {
   Mcp::Transport transport;
   std::string session, token, operation, action;
+  uint32_t owner = 0;
+  Mcp::Clock::time_point checkOwner{};
+  void discardPreview() {
+    approved = false;
+    preview.clear();
+    previewState = {};
+    changes = nullptr;
+    terrainPaths.clear();
+  }
+  void releaseSession() {
+    session.clear();
+    owner = 0;
+    discardPreview();
+    results.clear();
+    operation.clear();
+    readers = Json::object();
+  }
+  void approvePreview() {
+    if (preview.empty() || Mcp::Clock::now() >= expiry)
+      return;
+    approved = true;
+  }
   uint64_t epoch = 0, revision = 0, frame = 0;
   int tab = -1;
   bool playing = false;
@@ -144,12 +172,12 @@ class McpBridge {
     unsigned int target = 0;
     int w = e.m_window->GetWindowWidth(), h = e.m_window->GetWindowHeight();
     if (source == "game") {
-      target = e.m_playFramebuffer;
+      target = Mcp::gameOutput;
       w = e.m_playTextureWidth;
       h = e.m_playTextureHeight;
       require(target && e.m_showGamePanel, "game_view_unavailable");
     } else if (source == "scene") {
-      target = e.m_gameFramebuffer;
+      target = Mcp::sceneOutput;
       w = e.m_gameTextureWidth;
       h = e.m_gameTextureHeight;
       require(target && e.m_showScenePanel, "scene_view_unavailable");
@@ -182,6 +210,7 @@ class McpBridge {
       require(readers.is_object() && readers.size() <= 32, "invalid_readers");
       for (auto &[k, v] : readers.items())
         require(v.is_array() && v.size() <= 32, "invalid_fields");
+      owner = request.clientPid;
       session = Mcp::nonce();
       auto result = state(e);
       result["session"] = session;
@@ -192,12 +221,11 @@ class McpBridge {
           {"save", save},       {"managed", bool(CANIS_CSHARP)}};
       return result;
     }
-    require(!session.empty() && p.at("session") == session, "invalid_session");
+    require(!session.empty() && request.clientPid == owner &&
+                p.at("session") == session,
+            "invalid_session");
     if (method == "detach") {
-      session.clear();
-      preview.clear();
-      results.clear();
-      operation.clear();
+      releaseSession();
       return {{"detached", true}};
     }
     if (method == "get_scene" || method == "status")
@@ -205,6 +233,10 @@ class McpBridge {
     if (method == "get_logs") {
       auto after = p.at("after").get<uint64_t>();
       auto limit = std::clamp(p.at("limit").get<int>(), 1, 100);
+      auto severity = p.value("severity", "");
+      require(severity.empty() || severity == "Log" || severity == "Warning" ||
+                  severity == "Error" || severity == "Fatal",
+              "invalid_severity");
       auto entries = Debug::GetEntries();
       Json page = Json::array();
       bool reset = after && (entries.empty() || entries.back().id < after);
@@ -213,14 +245,18 @@ class McpBridge {
       bool gap = reset || (!entries.empty() && entries.front().id > after + 1);
       for (auto &item : entries)
         if (item.id > after) {
+          after = item.id;
+          if (!severity.empty() && severity != Debug::LogLevelName(item.level))
+            continue;
           page.push_back({{"id", item.id},
                           {"level", Debug::LogLevelName(item.level)},
                           {"message", item.message.substr(0, 4096)}});
-          after = item.id;
           if (int(page.size()) == limit)
             break;
         }
-      return {{"entries", page}, {"nextCursor", after}, {"truncated", gap}};
+      return {{"entries", page},    {"nextCursor", after},
+              {"truncated", gap},   {"frame", frame},
+              {"source", "editor"}, {"operation", operation}};
     }
     if (method == "get_operation" &&
         results.contains(p.at("operation").get<std::string>())) {
@@ -258,7 +294,10 @@ class McpBridge {
       auto name = p.value("name", ""), component = p.value("component", "");
       Json page = Json::array();
       size_t end = std::min(entities.size(), offset + 256);
-      auto budget = Mcp::Clock::now() + std::chrono::milliseconds(1);
+      // Include revision checks in the page budget. Reserve time for building
+      // the response and always visit at least one entity to advance the
+      // cursor.
+      auto budget = request.dispatchStart + std::chrono::microseconds(850);
       size_t first = offset;
       while (offset < end && int(page.size()) < limit) {
         if (offset != first && Mcp::Clock::now() >= budget)
@@ -310,6 +349,9 @@ class McpBridge {
       return capture(e, p, request);
     if (method == "play" || method == "stop") {
       if (method == "play") {
+        require(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
+                                                 ImGuiPopupFlags_AnyPopupLevel),
+                "busy");
         require(!playing && !e.IsPlayPending() &&
                     e.m_pendingSceneTabClose < 0 &&
                     !e.IsSceneHistoryEditInProgress(),
@@ -329,6 +371,9 @@ class McpBridge {
 public:
   bool control = false, edit = false, save = false, unattended = false;
   McpBridge() { transport.start(); }
+#ifdef CANIS_MCP_TESTING
+#include "../../tests/McpEditorChecks.inl"
+#endif
   void menu() {
     ImGui::TextDisabled("%s",
                         session.empty() ? "MCP listening" : "MCP connected");
@@ -338,7 +383,7 @@ public:
       ImGui::MenuItem("Allow MCP save", nullptr, &save);
     else {
       save = false;
-      preview.clear();
+      discardPreview();
     }
     if (edit && !preview.empty() && !approved &&
         ImGui::BeginMenu("Review MCP changes")) {
@@ -349,33 +394,49 @@ public:
       ImGui::EndChild();
       if (ImGui::MenuItem("Approve this preview", nullptr, false,
                           Mcp::Clock::now() < expiry))
-        approved = true;
+        approvePreview();
       if (ImGui::MenuItem("Reject"))
-        preview.clear();
+        discardPreview();
       ImGui::EndMenu();
     }
     if (!session.empty() && ImGui::MenuItem("Disconnect MCP")) {
-      session.clear();
-      preview.clear();
-      results.clear();
-      operation.clear();
+      releaseSession();
       control = edit = save = unattended = false;
     }
   }
   void tick(Editor &editor, uint64_t current) {
     frame = current;
     auto request = transport.take();
+    const auto now = Mcp::Clock::now();
+    if (!preview.empty() && now >= expiry)
+      discardPreview();
+    if (owner &&
+        (now >= checkOwner || (request && request->clientPid != owner))) {
+      checkOwner = now + std::chrono::seconds(1);
+      if (!Mcp::Transport::alive(owner)) {
+        releaseSession();
+        if (!unattended)
+          control = edit = save = false;
+      }
+    }
     if (!request || Mcp::Clock::now() >= request->expires)
       return;
     try {
+      request->dispatchStart = now;
       refresh(editor);
       request->response["result"] = dispatch(editor, *request);
     } catch (const std::exception &ex) {
       request->response["error"] = ex.what();
     }
+    request->dispatchMs =
+        std::chrono::duration<double, std::milli>(Mcp::Clock::now() - now)
+            .count();
     request->complete = true;
   }
 };
+#ifdef CANIS_MCP_TESTING
+void RunMcpEditorChecks(Editor &editor) { McpBridge().checkEditor(editor); }
+#endif
 namespace Mcp {
 static std::unique_ptr<McpBridge> bridge;
 static bool enabled = false, initialized = false;

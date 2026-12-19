@@ -6160,6 +6160,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     void Editor::Draw(Scene *_scene, Window *_window, App *_app, GameCodeObject *_gameSharedLib, float _deltaTime)
     {
+#if CANIS_MCP
+        Mcp::BeginFrame();
+#endif
 #if CANIS_EDITOR
         // if (GetProjectConfig().editor)
         //{
@@ -8422,6 +8425,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_gameTextureWidth,m_gameTextureHeight);
                 }
 
+#if CANIS_MCP
+                Mcp::ScenePresented(renderResult.framebuffer);
+#endif
                 float targetW = static_cast<float>((m_gameTextureWidth > 0) ? m_gameTextureWidth : 1);
                 float targetH = static_cast<float>((m_gameTextureHeight > 0) ? m_gameTextureHeight : 1);
                 float targetAspect = targetW / targetH;
@@ -8934,6 +8940,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     m_playRenderView,
                     &m_playViewPostProcessTarget);
                 m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_playTextureWidth,m_playTextureHeight);
+#if CANIS_MCP
+                Mcp::GamePresented(renderResult.framebuffer);
+#endif
 
                 ImVec2 cursorScreen = ImGui::GetCursorScreenPos();
                 float targetW = static_cast<float>((m_playTextureWidth > 0) ? m_playTextureWidth : 1);

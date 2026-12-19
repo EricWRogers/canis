@@ -337,12 +337,12 @@ Json author(Editor &e, const std::string &method, const Json &p) {
     auto tiles = terrainPlan(e, changes);
     auto result = commit(e, plan(e, changes, tiles), tiles);
     results[key] = {preview, result};
-    preview.clear();
+    discardPreview();
     return result;
   }
   require(p.at("expectedRevision") == revision, "stale_revision");
   if (method == "preview_edits") {
-    preview.clear();
+    discardPreview();
     terrainPaths.clear();
     auto tiles = terrainPlan(e, p.at("operations"));
     auto drafts = plan(e, p.at("operations"), tiles);
@@ -408,7 +408,7 @@ Json author(Editor &e, const std::string &method, const Json &p) {
     saveFiles(e, p);
   } else
     throw std::runtime_error("unknown_method");
-  preview.clear();
+  discardPreview();
   refresh(e);
   return state(e);
 }

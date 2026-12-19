@@ -29,6 +29,9 @@ static void Check(bool value, const char* message)
 
 namespace Canis
 {
+#ifdef CANIS_MCP_TESTING
+    void RunMcpEditorChecks(Editor&);
+#endif
     struct EditorSceneTabsTestAccess
     {
         struct PreviewGLState
@@ -519,7 +522,14 @@ namespace Canis
                   "Redo lost a root from the batch");
             editor.UndoSceneEdit();
             editor.ResetSceneHistory();
-            if (batchOnly) { app.scene.Unload(); editor.m_scene = nullptr; return; }
+            if (batchOnly) {
+#ifdef CANIS_MCP_TESTING
+                RunMcpEditorChecks(editor);
+#endif
+                app.scene.Unload();
+                editor.m_scene = nullptr;
+                return;
+            }
             // A changed sentinel distinguishes "no capture" from taking an
             // expensive snapshot and then discarding it as identical.
             app.scene.GetEntities()[0]->SetName("Scene edit sentinel");
