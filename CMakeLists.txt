@@ -404,17 +404,21 @@ endif()
 
 include(cmake/OpenXR.cmake)
 
-if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND CANIS_XVFB_RUN)
+if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND (CANIS_XVFB_RUN OR CANIS_ENABLE_MCP))
+    set(_canis_editor_test_runner)
+    if(CANIS_XVFB_RUN)
+        set(_canis_editor_test_runner "${CANIS_XVFB_RUN}" -a)
+    endif()
     add_executable(CanisSceneTabsTests tests/SceneTabsTests.cpp)
     if(CANIS_ENABLE_MCP)
         target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)
     endif()
     target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static)
-    add_test(NAME CanisBatchHistoryTests COMMAND "${CANIS_XVFB_RUN}" -a $<TARGET_FILE:CanisSceneTabsTests>
+    add_test(NAME CanisBatchHistoryTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
         "${PROJECT_SOURCE_DIR}/project/assets/shaders" --batch-only)
-    add_test(NAME CanisPrefabFramingTests COMMAND "${CANIS_XVFB_RUN}" -a $<TARGET_FILE:CanisSceneTabsTests>
+    add_test(NAME CanisPrefabFramingTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
         "${PROJECT_SOURCE_DIR}/project/assets/shaders" --framing-only)
-    add_test(NAME CanisSceneTabsTests COMMAND "${CANIS_XVFB_RUN}" -a $<TARGET_FILE:CanisSceneTabsTests>
+    add_test(NAME CanisSceneTabsTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
         "${PROJECT_SOURCE_DIR}/project/assets/shaders")
 endif()
 

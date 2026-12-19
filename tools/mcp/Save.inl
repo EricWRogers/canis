@@ -15,9 +15,27 @@ static void writeFile(const std::filesystem::path &path,
   out.close();
   require(out.good(), "write_failed");
 }
+static std::filesystem::path recoveryPath() {
+  return std::filesystem::path("user_settings") / "mcp" / "recovery";
+}
+static bool identical(const std::filesystem::path &a,
+                      const std::filesystem::path &b) {
+  std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+  if (!left || !right)
+    return false;
+  char x[16384], y[16384];
+  do {
+    left.read(x, sizeof x);
+    right.read(y, sizeof y);
+    if (left.gcount() != right.gcount() || !std::equal(x, x + left.gcount(), y))
+      return false;
+  } while (left && right);
+  return left.eof() && right.eof() && !left.bad() && !right.bad();
+}
 void saveFiles(Editor &e, const Json &params) {
   namespace fs = std::filesystem;
-  require(!recoveryNeeded, "recovery_required");
+  const auto pending = recoveryPath();
+  require(!recoveryNeeded && !fs::exists(pending), "recovery_required");
   auto scene = e.m_scene->GetPath();
   auto tiles = collectTiles(e, true);
   std::vector<std::string> files;
@@ -47,13 +65,10 @@ void saveFiles(Editor &e, const Json &params) {
   };
   for (auto &path : files)
     check(path);
-  if (tiles.empty()) {
-    require(e.SaveActiveSceneTab(), "save_failed");
-    diskTimes[scene] = fs::last_write_time(scene);
-    return;
-  }
-  auto root = fs::path("user_settings") / "mcp" / "recovery";
-  require(!fs::exists(root), "recovery_required");
+  // Only publish a complete backup set. Orphan staging directories have
+  // never touched the destination files and can be discarded offline.
+  auto root = pending.parent_path() / ("staging-" + Mcp::nonce());
+  const auto retired = pending.parent_path() / ("finished-" + Mcp::nonce());
   require(fs::create_directories(root), "recovery_required");
   auto replace = [&](const fs::path &source, const fs::path &destination) {
     auto temporary = root / "replacement";
@@ -96,38 +111,55 @@ void saveFiles(Editor &e, const Json &params) {
             "stale_history");
     writeFile(stage(index), snapshot.sceneYaml);
     writeFile(root / "journal.json", journal.dump(2));
+    auto published = pending;
+    fs::rename(root, published);
+    root.swap(published);
     for (int i = 0; i < int(files.size()); ++i) {
       check(files[i]);
+      if (fs::exists(old(i)))
+        require(identical(old(i), files[i]), "disk_conflict");
       replace(stage(i), files[i]);
       ++count;
 #ifdef CANIS_MCP_TESTING
+      if (count == 2 && std::getenv("CANIS_MCP_TEST_INTERRUPT"))
+        std::_Exit(86);
       static int failAfter = 1;
-      if (std::getenv("CANIS_MCP_FAULTS") && count == failAfter) {
+      if (!tiles.empty() && std::getenv("CANIS_MCP_FAULTS") &&
+          count == failAfter) {
         ++failAfter;
         throw std::runtime_error("injected_save_failure");
       }
 #endif
-      require(fs::file_size(files[i]) == fs::file_size(stage(i)),
-              "incomplete_write");
+      require(identical(files[i], stage(i)), "incomplete_write");
     }
     e.StoreActiveSceneTab();
     auto &active = e.m_sceneTabs.at(tab);
-    active.savedState = active.workingState;
-    for (auto &path : files) {
-      diskTimes[path] = fs::last_write_time(path);
+    auto saved = active.workingState;
+    auto timestamps = diskTimes;
+    for (auto &path : files)
+      timestamps[path] = fs::last_write_time(path);
+    // Removing the published journal is the commit point.
+    fs::rename(root, retired);
+    active.savedState = std::move(saved);
+    diskTimes.swap(timestamps);
+    for (auto &path : files)
       newPaths.erase(path);
-    }
   } catch (...) {
     try {
       while (count > 0) {
         int i = --count;
+        require(!fs::is_symlink(files[i]) && identical(files[i], stage(i)),
+                "disk_conflict");
         if (fs::exists(old(i))) {
           replace(old(i), files[i]);
+          require(identical(old(i), files[i]), "restore_failed");
           diskTimes[files[i]] = fs::last_write_time(files[i]);
         } else
           fs::remove(files[i]);
       }
-      fs::remove_all(root);
+      fs::rename(root, retired);
+      std::error_code ignored;
+      fs::remove_all(retired, ignored);
     } catch (...) {
       recoveryNeeded = true;
       save = edit = false;
@@ -137,5 +169,6 @@ void saveFiles(Editor &e, const Json &params) {
     }
     throw;
   }
-  fs::remove_all(root);
+  std::error_code ignored;
+  fs::remove_all(retired, ignored);
 }

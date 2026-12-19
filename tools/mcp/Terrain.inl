@@ -379,7 +379,27 @@ Tiles terrainPlan(Editor &e, const Json &ops) {
   }
   return tiles;
 }
-void applyTiles(Editor &e, const Tiles &tiles, Json &targets) {
+struct TileRegistration {
+  std::string path;
+  int assetId, metaId;
+  UUID uuid;
+  std::unique_ptr<TerrainAsset> terrain;
+  std::unique_ptr<MetaFileAsset> meta;
+};
+void unregisterTiles(const std::vector<TileRegistration> &created) {
+  auto &library = AssetManager::GetAssetLibrary();
+  for (auto &t : created) {
+    library.assets.erase(t.assetId);
+    library.assets.erase(t.metaId);
+    library.assetPath.erase(t.path);
+    library.assetPath.erase(t.path + ".meta");
+    library.uuidAssetPath.erase(t.uuid);
+    newPaths.erase(t.path);
+    newPaths.erase(t.path + ".meta");
+  }
+}
+void applyTiles(Editor &e, const Tiles &tiles, Json &targets,
+                std::vector<TileRegistration> &created) {
   auto &library = AssetManager::GetAssetLibrary();
   std::vector<Entity *> rebuild;
   for (auto &[key, t] : tiles) {
@@ -402,13 +422,15 @@ void applyTiles(Editor &e, const Tiles &tiles, Json &targets) {
       auto terrain = std::make_unique<TerrainAsset>();
       copyTerrain(*terrain, t.data);
       int assetId = library.nextId++, metaId = library.nextId++;
+      created.push_back(
+          {t.path, assetId, metaId, uuid, std::move(terrain), std::move(meta)});
       library.assetPath[t.path] = assetId;
       library.assetPath[t.path + ".meta"] = metaId;
       library.uuidAssetPath[uuid] = t.path;
       newPaths.insert(t.path);
       newPaths.insert(t.path + ".meta");
-      library.assets[assetId] = terrain.release();
-      library.assets[metaId] = meta.release();
+      library.assets[assetId] = created.back().terrain.get();
+      library.assets[metaId] = created.back().meta.get();
       entity = e.m_scene->CreateEntity(t.name);
       require(entity, "create_failed");
       e.m_hierarchyRootOrder.push_back(entity->GetUUID());

@@ -34,6 +34,7 @@ namespace Canis::Scripting
         void SetReloadOnSave(bool value);
         bool ReadyToPlay() const;
         bool Busy() const;
+        std::uint64_t AssemblyRevision() const;
         const std::string& Status() const;
         const std::string& BuildOutput() const;
         int CollectRetiredContexts();

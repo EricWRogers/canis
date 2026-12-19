@@ -62,6 +62,7 @@ namespace
         }
         return result;
     }
+    std::filesystem::path HostDirectory();
     Sources Scan(const std::filesystem::path& assets, const std::filesystem::path& cache,
                  const std::string& bindings)
     {
@@ -91,8 +92,8 @@ namespace
             const auto ide=cache.parent_path()/"IDE";std::filesystem::create_directories(ide);
             std::string project="<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup><ItemGroup>";
             for(auto& [path,_]:sources)project += (std::filesystem::path(path).extension()==".meta" ? "<AdditionalFiles Include=\"" : "<Compile Include=\"") + Xml(path) + "\" />";
-            project+="<Analyzer Include=\""+Xml(CANIS_MANAGED_HOST_DIR "/Canis.ScriptMetadata.dll")+"\" />";
-            project+="<Reference Include=\"Canis.Core\"><HintPath>"+Xml(CANIS_MANAGED_HOST_DIR "/Canis.Core.dll")+"</HintPath></Reference></ItemGroup></Project>";
+            project+="<Analyzer Include=\""+Xml((HostDirectory() / "Canis.ScriptMetadata.dll").string())+"\" />";
+            project+="<Reference Include=\"Canis.Core\"><HintPath>"+Xml((HostDirectory() / "Canis.Core.dll").string())+"</HintPath></Reference></ItemGroup></Project>";
             if(!std::filesystem::exists(ide/"Game.Runtime.csproj") || Read(ide/"Game.Runtime.csproj")!=project)Write(ide/"Game.Runtime.csproj",project);
             const std::string solution="<Solution><Project Path=\"Game.Runtime.csproj\" /></Solution>";
             if(!std::filesystem::exists(ide/"Canis.Game.slnx") || Read(ide/"Canis.Game.slnx")!=solution)
@@ -110,8 +111,8 @@ namespace
             std::string project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework>"
                 "<AssemblyName>Game.Runtime</AssemblyName><EnableDefaultCompileItems>false</EnableDefaultCompileItems>"
                 "<ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><DebugType>portable</DebugType>"
-                "</PropertyGroup><ItemGroup><Reference Include=\"Canis.Core\"><HintPath>" + Xml(CANIS_MANAGED_HOST_DIR "/Canis.Core.dll") +
-                "</HintPath><Private>false</Private></Reference><Analyzer Include=\"" + Xml(CANIS_MANAGED_HOST_DIR "/Canis.ScriptMetadata.dll") + "\" />";
+                "</PropertyGroup><ItemGroup><Reference Include=\"Canis.Core\"><HintPath>" + Xml((HostDirectory() / "Canis.Core.dll").string()) +
+                "</HintPath><Private>false</Private></Reference><Analyzer Include=\"" + Xml((HostDirectory() / "Canis.ScriptMetadata.dll").string()) + "\" />";
             int index = 0;
             for (const auto& [path, source] : result.sources)
             {
@@ -139,7 +140,8 @@ namespace
             Write(directory / "NuGet.Config", "<configuration><packageSources><clear /></packageSources></configuration>");
             const auto csproj = (directory / "Game.Runtime.csproj").string();
             const auto output = (directory / "out").string();
-            const char* args[] = {CANIS_DOTNET_EXECUTABLE, "build", csproj.c_str(), "--output", output.c_str(), "--nologo", "--verbosity", "minimal", nullptr};
+            const auto* dotnet = std::filesystem::exists(CANIS_DOTNET_EXECUTABLE) ? CANIS_DOTNET_EXECUTABLE : "dotnet";
+            const char* args[] = {dotnet, "build", csproj.c_str(), "--output", output.c_str(), "--nologo", "--verbosity", "minimal", nullptr};
             SDL_Process* process = SDL_CreateProcess(args, true);
             if (!process) throw std::runtime_error(SDL_GetError());
             size_t size = 0; int exitCode = -1;
@@ -174,7 +176,12 @@ namespace
 #else
         roots.emplace_back("/usr/share/dotnet");roots.emplace_back("/usr/lib/dotnet");
         if(const char* home=SDL_getenv("HOME"))roots.emplace_back(std::filesystem::path(home)/".dotnet");
+#ifdef __APPLE__
+        roots.emplace_back("/usr/local/share/dotnet");
+        const auto name="libhostfxr.dylib";
+#else
         const auto name="libhostfxr.so";
+#endif
 #endif
         for(auto& root:roots) {
             auto fxr=root/"host/fxr";if(!std::filesystem::exists(fxr))continue;
@@ -240,6 +247,7 @@ struct CSharpRuntime::Impl
     bool liveReload = false;
     bool automatic = true, dirty = true, initialized = false, loaded = false, pending = false, playing = false, force = false, failed = false;
     unsigned generation = 0;
+    std::uint64_t assemblyRevision = 0;
     std::string status = "C#: waiting for asset scan", output;
     int Call(int op, const void* data = nullptr, int length = 0, double dt = 0)
     { Command command{op, length, data, dt}; return dispatch ? dispatch(&command, sizeof(command)) : -1; }
@@ -341,6 +349,7 @@ void CSharpRuntime::RequestBuild() { impl->force = true; impl->dirty = true; Ref
 bool CSharpRuntime::ReloadOnSave() const { return impl->automatic; }
 void CSharpRuntime::SetReloadOnSave(bool value) { impl->automatic = value; }
 bool CSharpRuntime::ReadyToPlay() const { return impl->initialized && impl->appliedScanRequest==impl->scanRequest && !impl->dirty && !impl->failed && !impl->build.valid() && !impl->validatingBuild && !impl->pending; }
+std::uint64_t CSharpRuntime::AssemblyRevision() const { return impl->assemblyRevision; }
 bool CSharpRuntime::Busy() const { return impl->build.valid() || impl->validatingBuild || !impl->initialized || impl->appliedScanRequest!=impl->scanRequest; }
 const std::string& CSharpRuntime::Status() const { return impl->status; }
 const std::string& CSharpRuntime::BuildOutput() const { return impl->output; }
@@ -372,7 +381,7 @@ void CSharpRuntime::Tick(bool playSession, bool paused, float dt, bool executeCa
             s.InitializeHost();
             const auto path=std::filesystem::absolute("managed/Game.Runtime.dll").string();
             if(s.Call(1,path.data(),static_cast<int>(path.size()))!=0 || s.Call(2)!=0)throw std::runtime_error("Packaged gameplay assembly failed validation.");
-            s.activeAssembly=path;s.loaded=true;s.dirty=false;s.status="C#: packaged player ready";Debug::Log("%s",s.status.c_str());
+            ++s.assemblyRevision;s.activeAssembly=path;s.loaded=true;s.dirty=false;s.status="C#: packaged player ready";Debug::Log("%s",s.status.c_str());
         }
         if(s.player) {
             if(s.playing && !playSession)StopSession();
@@ -434,13 +443,18 @@ void CSharpRuntime::Tick(bool playSession, bool paused, float dt, bool executeCa
         if (s.playing && !playSession) StopSession();
         const bool snapshotCurrent=s.appliedScanRequest==s.scanRequest;
         if(s.pending && s.playing && s.liveReload && snapshotCurrent && !s.validatingBuild && !s.dirty && !s.failed && !s.build.valid()) {
-            if(s.Call(10)==0){s.activeAssembly=s.stagedAssembly;s.pending=false;s.status="C#: stateful reload applied";}
+            if(s.Call(10)==0){++s.assemblyRevision;s.activeAssembly=s.stagedAssembly;s.pending=false;s.status="C#: stateful reload applied";}
             else {s.liveReload=false;s.status="C#: live reload rejected; current generation retained, replacement waits for Stop";}
         }
         if (s.pending && !s.playing && snapshotCurrent && !s.validatingBuild && !s.dirty && !s.failed && !s.build.valid())
         {
             if (s.Call(2) != 0) throw std::runtime_error("C# activation failed.");
-            if(!s.stagedAssembly.empty())s.activeAssembly=s.stagedAssembly;
+            // Resetting statics after Play reuses the same assembly.
+            if (!s.stagedAssembly.empty() && s.activeAssembly != s.stagedAssembly)
+            {
+                s.activeAssembly = s.stagedAssembly;
+                ++s.assemblyRevision;
+            }
             s.pending = false; s.loaded = true; s.status = "C#: ready (reload on save)";
         }
         if (s.initialized && snapshotCurrent && s.dirty && !s.validatingBuild && !s.build.valid() && (s.automatic || s.force) && now - s.changedAt > std::chrono::milliseconds(400))

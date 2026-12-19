@@ -106,6 +106,7 @@ namespace Canis::Scripting
     }
     bool CSharpRuntime::ReadyToPlay() const { return impl->initialized && !impl->failed; }
     bool CSharpRuntime::HasBuildError() const { return impl->failed; }
+    std::uint64_t CSharpRuntime::AssemblyRevision() const { return ReadyToPlay() ? 1 : 0; }
     bool CSharpRuntime::Busy() const { return false; }
     const std::string& CSharpRuntime::Status() const { return impl->status; }
     const std::string& CSharpRuntime::BuildOutput() const { return impl->output; }

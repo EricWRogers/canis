@@ -71,7 +71,16 @@ class McpBridge {
            : e.GetMode() == EditorMode::PLAY ? "playing"
                                              : "edit";
   }
+  uint64_t assemblyRevision = 0;
   void refresh(Editor &e) {
+#if CANIS_CSHARP
+    const auto current = e.m_csharp ? e.m_csharp->AssemblyRevision() : 0;
+    if (current != assemblyRevision) {
+      assemblyRevision = current;
+      discardPreview();
+      ++revision;
+    }
+#endif
     auto &scene = *e.m_scene;
     rememberFiles(e);
     if (!diskTimes.contains(scene.GetPath()) &&
@@ -107,7 +116,27 @@ class McpBridge {
     }
   }
   Json state(Editor &e) {
-    return {{"scene", e.m_scene->GetPath()},
+    Json scripts = nullptr;
+#if CANIS_CSHARP
+    if (auto *runtime = e.m_csharp.get()) {
+      scripts = {{"revision", assemblyRevision},
+                 {"ready", runtime->ReadyToPlay()},
+                 {"busy", runtime->Busy()},
+                 {"failed", runtime->HasBuildError()}};
+      if (runtime->HasBuildError()) {
+        const auto &output = runtime->BuildOutput();
+        const auto at = output.find("error CS");
+        if (at != std::string::npos) {
+          const auto code = output.substr(at + 6, 6);
+          if (code.size() == 6 &&
+              code.find_first_not_of("0123456789", 2) == std::string::npos)
+            scripts["errorCode"] = code;
+        }
+      }
+    }
+#endif
+    return {{"scripts", scripts},
+            {"scene", e.m_scene->GetPath()},
             {"sceneToken", token},
             {"revision", revision},
             {"tab", tab},
@@ -395,10 +424,20 @@ public:
       if (ImGui::MenuItem("Approve this preview", nullptr, false,
                           Mcp::Clock::now() < expiry))
         approvePreview();
+#ifdef CANIS_MCP_TESTING
+      approvePoint = itemCenter();
+#endif
       if (ImGui::MenuItem("Reject"))
         discardPreview();
+#ifdef CANIS_MCP_TESTING
+      rejectPoint = itemCenter();
+#endif
       ImGui::EndMenu();
     }
+#ifdef CANIS_MCP_TESTING
+    if (edit && !preview.empty() && !approved)
+      reviewPoint = itemCenter();
+#endif
     if (!session.empty() && ImGui::MenuItem("Disconnect MCP")) {
       releaseSession();
       control = edit = save = unattended = false;

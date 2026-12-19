@@ -1,5 +1,43 @@
 // Compiled only into a test build. Run requests against real editor history
 // while changing tabs and editing locally between client operations.
+ImVec2 reviewPoint, approvePoint, rejectPoint;
+static ImVec2 itemCenter() {
+  auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  return {(a.x + b.x) / 2, (a.y + b.y) / 2};
+}
+void reviewInMenu(bool accept) {
+  auto frame = [&](ImVec2 mouse, bool down, bool open = false) {
+    auto &io = ImGui::GetIO();
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    io.AddMouseButtonEvent(0, down);
+    ImGui::NewFrame();
+    ImGui::Begin("Test editor");
+    if (open)
+      ImGui::OpenPopup("Windows");
+    ImGui::SetNextWindowPos({10, 10});
+    if (ImGui::BeginPopup("Windows")) {
+      menu();
+      ImGui::EndPopup();
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+  approvePoint = rejectPoint = {0, 0};
+  frame({0, 0}, false, true);
+  frame({0, 0}, false);
+  auto parent = reviewPoint;
+  frame(parent, false);
+  frame(parent, true);
+  frame(parent, false);
+  frame(parent, false);
+  auto choice = accept ? approvePoint : rejectPoint;
+  require(choice.x > 0 && choice.y > 0, "review_menu_closed");
+  frame(choice, false);
+  frame(choice, true);
+  frame(choice, false);
+  frame({0, 0}, false);
+  require(accept ? approved : preview.empty(), "menu_decision_failed");
+}
 void checkEditor(Editor &e) {
   auto call = [&](const std::string &method, Json params = Json::object()) {
     refresh(e);
@@ -65,7 +103,11 @@ void checkEditor(Editor &e) {
   Json apply = {{"preview", review.at("preview")}, {"operationKey", "rename"}};
   rejected("local_approval_required", "apply_edits", apply);
   require(call("get_scene").at("dirty") == false, "preview_mutated_scene");
-  approvePreview();
+  reviewInMenu(false);
+  rejected("expired_preview", "apply_edits", apply);
+  review = call("preview_edits", rename);
+  apply["preview"] = review.at("preview");
+  reviewInMenu(true);
   auto before = e.CaptureSceneHistoryState();
   auto *first = e.m_scene->GetEntities().at(0);
   first->SetName("Local");
@@ -77,7 +119,7 @@ void checkEditor(Editor &e) {
           "local_edit_lost");
   review = call("preview_edits", rename);
   apply["preview"] = review.at("preview");
-  approvePreview();
+  reviewInMenu(true);
   call("apply_edits", apply);
   require(first->GetName() == "Client", "approval_failed");
   rejected("save_denied", "save_scene", Json::object());

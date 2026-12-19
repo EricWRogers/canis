@@ -244,8 +244,22 @@ Json commit(Editor &e, const Drafts &drafts, const Tiles &tiles) {
               e.SceneHistoryContentEquals(before, previewState),
           "stale_history");
   Json targets = Json::object();
+  std::vector<TileRegistration> created;
+  auto transferAssets = [&] {
+    for (auto &t : created) {
+      t.terrain.release();
+      t.meta.release();
+    }
+  };
   try {
-    applyTiles(e, tiles, targets);
+    applyTiles(e, tiles, targets, created);
+#ifdef CANIS_MCP_TESTING
+    static bool failTiles = std::getenv("CANIS_MCP_FAULTS") != nullptr;
+    if (failTiles && !created.empty()) {
+      failTiles = false;
+      throw std::runtime_error("injected_tile_failure");
+    }
+#endif
     for (auto &[key, d] : drafts) {
       Entity *entity =
           d.uuid.empty()
@@ -293,14 +307,24 @@ Json commit(Editor &e, const Drafts &drafts, const Tiles &tiles) {
     }
     e.CommitSceneHistoryImmediateChange(before);
   } catch (...) {
-    e.RestoreSceneHistoryState(before);
+    // Keep registered assets alive if the editor cannot restore the scene.
+    try {
+      e.RestoreSceneHistoryState(before);
+    } catch (...) {
+      transferAssets();
+      edit = save = false;
+      throw std::runtime_error("rollback_failed");
+    }
     if (!e.SceneHistoryContentEquals(before, e.m_sceneHistoryCurrentState)) {
       edit = save = false;
+      transferAssets();
       Debug::Error("MCP rollback failed. Inspect scene before saving.");
       throw std::runtime_error("rollback_failed");
     }
+    unregisterTiles(created);
     throw;
   }
+  transferAssets();
   refresh(e);
   auto result = state(e);
   result["targets"] = targets;
@@ -308,6 +332,8 @@ Json commit(Editor &e, const Drafts &drafts, const Tiles &tiles) {
 }
 Json author(Editor &e, const std::string &method, const Json &p) {
   require(edit, "edit_denied");
+  require(!recoveryNeeded && !std::filesystem::exists(recoveryPath()),
+          "recovery_required");
   require(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
                                            ImGuiPopupFlags_AnyPopupLevel),
           "busy");
