@@ -1,3 +1,4 @@
+#include <Canis/FoliageBounds.hpp>
 #include <Canis/TerrainStream.hpp>
 #include <set>
 #include <stdexcept>
@@ -73,6 +74,16 @@ static void VerifySeams() {
 }
 
 int main() {
+    const FoliageBounds flat(Matrix4(1), {-16,0,-2}, {16,1,2});
+    Check(!flat.InRange({0,0,16}, {0,13}));
+    Check(flat.InRange({0,0,14}, {0,13}));
+    Check(flat.InRange({0,0,0}, {10,33}));
+    Check(!flat.InRange({0,0,0}, {18,33}));
+    auto moved = glm::scale(glm::translate(Matrix4(1), {30,1,0}), {-2,1,1});
+    const FoliageBounds mirrored(moved, {1,0,0}, {5,1,1});
+    Check(mirrored.InRange({19,1,0}, {0,2}));
+    Check(!mirrored.InRange({32,1,0}, {0,2}));
+
     VerifySeams();
     TerrainResidency residency;
     residency.Reset(513, 257);
