@@ -5,6 +5,12 @@ namespace Canis;
 /// <summary>A horizontal wave field shared by simulation and the water material.</summary>
 public sealed class WaterSurface : NativeComponent
 {
+    /// <summary>Scale of all bands in the rendered and sampled wave field.</summary>
+    public float amplitude {
+        get => NativeBridge.Call<float>("WaterSurface.Amplitude", entity.handle);
+        set => NativeBridge.Call("WaterSurface.SetAmplitude", entity.handle, value);
+    }
+
     public float Sample(Vector3 _point, out Vector3 _normal) {
         Vector4 surface = NativeBridge.Call<Vector4>("WaterSurface.Sample", entity.handle, _point);
         _normal = new Vector3(surface.X, surface.Y, surface.Z);

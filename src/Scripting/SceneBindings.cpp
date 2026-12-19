@@ -643,6 +643,45 @@ void RegisterSceneBindings(App& app)
         }
         return results.dump();
     });
+    bindings.Method(owner, "Scene", "AmbientLight", [context]() -> Vector4 {
+        return context->app.scene.GetEnvironmentAmbientLight();
+    });
+    bindings.Method(owner, "Scene", "SetAmbientLight", [context](Vector4 color) {
+        for (int i = 0; i < 4; ++i)
+            if (!std::isfinite(color[i]))
+                throw std::invalid_argument("Ambient light must be finite");
+        context->app.scene.SetEnvironmentAmbientLight(color);
+    });
+    bindings.Method(owner, "Scene", "AmbientIntensity", [context]() {
+        return context->app.scene.GetEnvironmentAmbientLightIntensity();
+    });
+    bindings.Method(owner, "Scene", "SetAmbientIntensity", [context](float value) {
+        if (!std::isfinite(value))
+            throw std::invalid_argument("Ambient intensity must be finite");
+        context->app.scene.SetEnvironmentAmbientLightIntensity(value);
+    });
+    bindings.Method(owner, "Scene", "WetnessEnabled", [context]() {
+        return context->app.scene.GetSurfaceWetnessSettings().enabled;
+    });
+    bindings.Method(owner, "Scene", "SetWetnessEnabled", [context](bool value) {
+        context->app.scene.GetSurfaceWetnessSettings().enabled = value;
+    });
+    bindings.Method(owner, "Scene", "Wetness", [context]() {
+        return context->app.scene.GetSurfaceWetnessSettings().amount;
+    });
+    bindings.Method(owner, "Scene", "SetWetness", [context](float value) {
+        auto& wetness = context->app.scene.GetSurfaceWetnessSettings();
+        wetness.amount = value;
+        wetness.Sanitize();
+    });
+    bindings.Method(owner, "WaterSurface", "Amplitude", [context](uint64_t id) {
+        return context->Component<WaterSurface>(id).amplitude;
+    });
+    bindings.Method(owner, "WaterSurface", "SetAmplitude", [context](uint64_t id, float value) {
+        if (!std::isfinite(value))
+            throw std::invalid_argument("Wave amplitude must be finite");
+        context->Component<WaterSurface>(id).amplitude = std::clamp(value, 0.f, 10.f);
+    });
     bindings.Method(owner, "WaterSurface", "Sample", [context](uint64_t id, Vector3 point) {
         Finite(point);
         auto& water = context->Component<WaterSurface>(id);
