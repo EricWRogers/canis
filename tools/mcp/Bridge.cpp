@@ -245,7 +245,7 @@ class McpBridge {
       result["session"] = session;
       result["version"] = 1;
       result["capabilities"] = {
-          {"inspect", true},    {"play", control},
+          {"inspect", true},    {"listComponents", true}, {"play", control},
           {"capture", control}, {"edit", edit},
           {"save", save},       {"managed", bool(CANIS_CSHARP)}};
       return result;
@@ -259,6 +259,27 @@ class McpBridge {
     }
     if (method == "get_scene" || method == "status")
       return state(e);
+    if (method == "list_components") {
+      // Discover names without invoking getters or expanding the profile's readers.
+      const auto &registry = e.m_app->GetComponentRegistry();
+      size_t offset = p.value("offset", size_t(0));
+      require(offset <= registry.size(), "invalid_offset");
+      const auto limit = std::clamp(p.value("limit", 50), 1, 100);
+      const auto end = std::min(registry.size(), offset + size_t(limit));
+      Json page = Json::array();
+      for (size_t i = offset; i < end; ++i) {
+        const auto &entry = registry[i];
+        std::set<std::string> fields;
+        for (const auto &[name, getter] : entry.registry.getters)
+          fields.insert(name);
+        page.push_back({{"name", entry.name},
+                        {"kind", entry.kind == RegistryEntryKind::Script
+                                     ? "script" : "component"},
+                        {"fields", fields}});
+      }
+      return {{"components", page},
+              {"next", end < registry.size() ? Json(end) : Json(nullptr)}};
+    }
     if (method == "get_logs") {
       auto after = p.at("after").get<uint64_t>();
       auto limit = std::clamp(p.at("limit").get<int>(), 1, 100);

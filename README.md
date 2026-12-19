@@ -1,5 +1,9 @@
 # canis
 
+## Local automation
+
+[Canis MCP](tools/canis-mcp/README.md) runs disposable playtests and connects to an opt-in desktop editor. Run `canis-mcp init` from a game project to generate its profile.
+
 ## naming convention
 
 - Class name noun PascalCase

@@ -1,0 +1,19 @@
+[project]
+name = "canis-mcp"
+version = "0.2.0"
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.12,<2", "pillow>=11", "psutil>=6", "pyyaml>=6"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pyinstaller>=6", "ruff"]
+
+[project.scripts]
+canis-mcp = "canis_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = ["canis_mcp"]

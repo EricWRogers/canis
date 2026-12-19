@@ -1,0 +1,52 @@
+name: Canis MCP
+on:
+  push:
+    paths: ['tools/canis-mcp/**', 'tools/mcp/**', '.github/workflows/canis-mcp.yml']
+  pull_request:
+    paths: ['tools/canis-mcp/**', 'tools/mcp/**', '.github/workflows/canis-mcp.yml']
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: tools/canis-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked
+      - run: uv run --locked python -m pytest -q
+      - run: uv run --locked python package.py
+      - run: uv run --locked python -m pytest -q tests/test_cli.py -k handshake
+        env:
+          CANIS_MCP_BIN: ${{ github.workspace }}/tools/canis-mcp/dist/canis-mcp/canis-mcp${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: uv run --locked python -m tarfile -c canis-mcp-${{ runner.os }}-${{ runner.arch }}.tar.gz dist/canis-mcp README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canis-mcp-${{ runner.os }}
+          path: tools/canis-mcp/canis-mcp-*.tar.gz
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'release'
+    needs: server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: canis-mcp-*
+          merge-multiple: true
+      - run: gh release upload "$GITHUB_REF_NAME" canis-mcp-*.tar.gz --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
