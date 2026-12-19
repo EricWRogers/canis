@@ -2851,6 +2851,7 @@ namespace Canis
                 }
             }
 
+            const auto *renderer = _scene ? _scene->GetSystem<MeshRenderer3DSystem>() : nullptr;
             return ApplyPostProcessChain(
                 postProcess,
                 _sourceFramebuffer,
@@ -2860,7 +2861,8 @@ namespace Canis
                 _height,
                 _projection,
                 _outputTarget,
-                _view);
+                _view,
+                renderer ? renderer->GetPostProcessEnvironment() : PostProcessEnvironment{});
         }
 
         constexpr const char* kDefaultImguiIniContents = R"([Window][DockSpaceViewport_11111111]

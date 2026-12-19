@@ -1,5 +1,6 @@
 #pragma once
 #include <Canis/System.hpp>
+#include <Canis/PostProcessPipeline.hpp>
 #include <Canis/Math.hpp>
 #include <Canis/LightingProbe.hpp>
 #include <Canis/LightingScenario.hpp>
@@ -53,7 +54,10 @@ namespace Canis
             m_stereoEyes[0]=leftEye; m_stereoEyes[1]=rightEye;
         }
 
+        const PostProcessEnvironment &GetPostProcessEnvironment() const { return m_postProcessEnvironment; }
+
     private:
+        PostProcessEnvironment m_postProcessEnvironment;
         bool m_capturingProbe=false, m_probesDirty=true, m_forceProbeCapture=false;
         Matrix4 m_probeView{1}, m_probeProjection{1};
         Vector3 m_probePosition{0};

@@ -1923,6 +1923,7 @@ namespace Canis
                     postProcess = AssetManager::GetPostProcess(postProcessPath);
             }
 
+            const auto *renderer = _scene.GetSystem<MeshRenderer3DSystem>();
             return ApplyPostProcessChain(
                 postProcess,
                 _sourceFramebuffer,
@@ -1932,7 +1933,8 @@ namespace Canis
                 _height,
                 _scene.GetLastRenderProjection(),
                 _outputTarget,
-                _scene.GetLastRenderView());
+                _scene.GetLastRenderView(),
+                renderer ? renderer->GetPostProcessEnvironment() : PostProcessEnvironment{});
         }
 
         std::string ResolvePendingSceneLoadPath(const std::string& _requestedPath, const Color& _clearColor)

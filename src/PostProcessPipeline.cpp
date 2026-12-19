@@ -207,7 +207,8 @@ namespace Canis
         int _height,
         const Matrix4 &_projection,
         RenderTarget *_outputTarget,
-        const Matrix4 &_view)
+        const Matrix4 &_view,
+        const PostProcessEnvironment &_environment)
     {
         PostProcessResult result = {
             .framebuffer = _sourceFramebuffer,
@@ -289,6 +290,8 @@ namespace Canis
                     shader->SetVec2("resolution", resolution);
                     shader->SetVec2("texelSize", texelSize);
                     shader->SetFloat("time", elapsedTime);
+                    shader->SetFloat("simulationTime", _environment.simulationTime);
+                    shader->SetVec3("directionalLightDirection", _environment.directionalLightDirection);
                     shader->SetInt("passIndex", renderedPassIndex);
                     shader->SetInt("passCount", enabledPassCount);
                     shader->SetFloat("exposure", pass.exposure);

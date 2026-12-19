@@ -1953,6 +1953,10 @@ namespace Canis
             directionalLight.enabled=directionalLight.intensity>0;
             directionalLight.mode=LightMode::Baked;
         }
+        // Keep the resolved scenario and preview clock of the visible frame.
+        if (!m_capturingProbe)
+            m_postProcessEnvironment = {directionalLight.direction, float(EnvironmentPreview::RenderTime(*scene))};
+
         // Non-water draws (floating props, wildlife) can respond to the closest hull.
         // Negative speed distinguishes no emitter from a stationary one.
         Vector4 nearestWake(0, 0, 0, -1);

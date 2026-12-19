@@ -1108,7 +1108,12 @@ static void ScreenUiAfterPostProcessing(Window& window) {
     auto root=std::filesystem::temp_directory_path()/("canis-post-ui-"+std::to_string(SDL_GetTicksNS()));
     std::filesystem::create_directories(root);
     std::filesystem::copy_file("assets/shaders/postprocess_color_correction.vs",root/"black.vs");
-    std::ofstream(root/"black.fs") << "[OPENGL VERSION]\nout vec4 color;void main(){color=vec4(0,0,0,1);}\n";
+    std::ofstream(root/"black.fs") << R"([OPENGL VERSION]
+uniform float simulationTime;
+uniform vec3 directionalLightDirection;
+out vec4 color;
+void main() { color=vec4(simulationTime, directionalLightDirection.xz, 1); }
+)";
     std::ofstream(root/"test.postprocess") << "passes:\n- shader: {path: '"<<(root/"black").string()<<"'}\n";
     PostProcessAsset effect;Check(effect.Load((root/"test.postprocess").string()),"Post UI fixture shader failed");
     Scene scene;scene.Init(nullptr,&window,nullptr);window.SetRenderSize(320,240);
@@ -1156,6 +1161,13 @@ static void ScreenUiAfterPostProcessing(Window& window) {
           translucent[2]>=126 && translucent[2]<=129 && translucent[3]==255,
           "Translucent UI reduced opaque viewport alpha, creating dark compositing fringes");
     Check(glGetError()==GL_NO_ERROR,"Post UI composition produced an OpenGL error");
+    const PostProcessEnvironment dusk = {Vector3(.6f, 0, .8f), .25f};
+    output = ApplyPostProcessChain(&effect, raw.framebuffer, raw.colorTexture, raw.depthTexture,
+        320, 240, projection, &processed, Matrix4(1), dusk);
+    glBindFramebuffer(GL_FRAMEBUFFER, output.framebuffer);
+    const auto environment = pixel(160);
+    Check(std::abs(int(environment[0])-64)<=1 && std::abs(int(environment[1])-153)<=1 &&
+          std::abs(int(environment[2])-204)<=1, "Postprocessing lost simulation time or light direction");
     const auto graphics = GetGraphicsSettings();
     const auto clear = window.GetClearColor();
     window.SetClearColor({1,0,0,1});
