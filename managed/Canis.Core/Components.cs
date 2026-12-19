@@ -53,7 +53,17 @@ public abstract class ScriptableEntity : Behaviour
     public virtual void OnDisable() { }
     public virtual void OnDestroy() { }
 }
-public static class Time { public static float deltaTime {get;internal set;} public static double elapsed {get;internal set;} }
+public static class Time
+{
+    public static float deltaTime { get; internal set; }
+    public static double elapsed { get; internal set; }
+    public static float unscaledDeltaTime => NativeBridge.Call<float>("Time.UnscaledDelta");
+    public static float timeScale
+    {
+        get => NativeBridge.Call<float>("Time.GetScale");
+        set => NativeBridge.Call("Time.SetScale", value);
+    }
+}
 public static class World
 {
     public static IEnumerable<T> Query<T>() where T:Component => ComponentStore.Query<T>();

@@ -25,6 +25,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -2130,6 +2131,64 @@ namespace Canis
               ApplyContactFrameData(_registry); }
         }
 
+        static bool MatchesLayer(entt::registry& _registry, entt::entity _handle, u32 _mask) {
+            if (const auto* body = _registry.try_get<Rigidbody>(_handle))
+                return (u32(body->layer) & _mask) != 0;
+            return _registry.any_of<CombineMeshCollider, Ragdoll>(_handle) && (u32(Rigidbody::DefaultLayer) & _mask);
+        }
+
+        std::vector<RaycastHit> CastShapeAll(entt::registry& _registry, const Vector3& _origin,
+            const Vector3& _direction, float _distance, float _radius, float _halfSegment, u32 _mask) const {
+            std::vector<RaycastHit> hits;
+            const float length = glm::length(_direction);
+            if (!physicsSystem || !std::isfinite(length) || length < 1e-6f ||
+                !std::isfinite(_distance) || _distance <= 0 || !std::isfinite(_radius) || _radius <= 0 ||
+                !std::isfinite(_halfSegment) || _halfSegment < 0 || !std::isfinite(glm::length(_origin)))
+                return hits;
+
+            const auto start = ToJoltPosition(_origin);
+            const auto step = ToJoltVec3((_direction / length) * _distance);
+            JPH::AllHitCollisionCollector<JPH::CastShapeCollector> collector;
+            auto cast = [&](JPH::Shape& shape) {
+                shape.SetEmbedded();
+                JPH::RShapeCast sweep(&shape, JPH::Vec3::sReplicate(1), JPH::RMat44::sTranslation(start), step);
+                physicsSystem->GetNarrowPhaseQuery().CastShape(sweep, JPH::ShapeCastSettings{}, start, collector);
+            };
+            if (_halfSegment > 0)
+            {
+                JPH::CapsuleShape capsule(_halfSegment, _radius);
+                cast(capsule);
+            }
+            else
+            {
+                JPH::SphereShape sphere(_radius);
+                cast(sphere);
+            }
+
+            collector.Sort();
+            for (const auto& hit : collector.mHits)
+            {
+                JPH::BodyLockRead lock(physicsSystem->GetBodyLockInterface(), hit.mBodyID2);
+                if (!lock.Succeeded())
+                    continue;
+
+                const auto handle = ToEntity(lock.GetBody().GetUserData());
+                Entity* entity = ResolveEntity(_registry, handle);
+                if (!entity || !MatchesLayer(_registry, handle, _mask))
+                    continue;
+
+                auto normal = (-hit.mPenetrationAxis).NormalizedOr(-step.Normalized());
+                hits.push_back(RaycastHit{
+                    .entity = entity,
+                    .point = ToCanisPosition(start + hit.mContactPointOn2),
+                    .normal = Vector3(normal.GetX(), normal.GetY(), normal.GetZ()),
+                    .distance = _distance * hit.mFraction,
+                    .fraction = hit.mFraction
+                });
+            }
+            return hits;
+        }
+
         std::vector<RaycastHit> RaycastAll(entt::registry &_registry, const Vector3 &_origin, const Vector3 &_direction, float _maxDistance, u32 _mask) const
         {
             std::vector<RaycastHit> hits = {};
@@ -2169,10 +2228,7 @@ namespace Canis
                 if (entity == nullptr)
                     continue;
 
-                const Rigidbody *rigidbody = _registry.try_get<Rigidbody>(entityHandle);
-                const auto* combined=_registry.try_get<CombineMeshCollider>(entityHandle);
-                const u32 layer=rigidbody?u32(rigidbody->layer):(combined||_registry.all_of<Ragdoll>(entityHandle))?u32(Rigidbody::DefaultLayer):0u;
-                if ((layer & _mask) == 0u)
+                if (!MatchesLayer(_registry, entityHandle, _mask))
                     continue;
 
                 const JPH::RVec3 hitPoint = ray.GetPointOnRay(hitResult.mFraction);
@@ -2274,6 +2330,13 @@ namespace Canis
     {
         RaycastHit hit = {};
         return Raycast(_origin, _direction, hit, _maxDistance, _mask);
+    }
+
+    std::vector<RaycastHit> JoltPhysics3DSystem::CastShapeAll(const Vector3& _origin, const Vector3& _direction,
+        float _distance, float _radius, float _halfSegment, u32 _mask) const {
+        if (!m_impl || !scene)
+            return {};
+        return m_impl->CastShapeAll(scene->GetRegistry(), _origin, _direction, _distance, _radius, _halfSegment, _mask);
     }
 
     std::vector<RaycastHit> JoltPhysics3DSystem::RaycastAll(const Vector3 &_origin, const Vector3 &_direction, float _maxDistance, u32 _mask) const

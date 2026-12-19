@@ -2997,7 +2997,8 @@ namespace Canis
             return false;
         }
 
-        runtime.simulationTime += static_cast<double>(deltaTime);
+        // Keep replay input and stop events reachable when gameplay pauses.
+        runtime.simulationTime += static_cast<double>(Time::UnscaledDeltaTime());
 
         return true;
     }

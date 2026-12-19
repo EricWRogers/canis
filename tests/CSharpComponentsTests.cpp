@@ -1,3 +1,4 @@
+#include <Canis/Time.hpp>
 #include <Canis/PlayerPrefs.hpp>
 #include <Canis/Scripting/CSharpRuntime.hpp>
 #include <Canis/Scripting/SceneBindings.hpp>
@@ -46,6 +47,9 @@ int main(){
     SDL_Init(0);auto root=fs::temp_directory_path()/("canis-components-"+std::to_string(SDL_GetTicksNS()));fs::create_directories(root/"assets");
     try {
         PlayerPrefs::Init("Canis", "IntegrationTest", (root/"prefs.yaml").string());
+        Time::Init(60);
+        Time::SetFixedDelta(1.f / 60);
+        Time::StartFrame();
         App app; Editor editor; app.RegisterDefaults(editor); app.scene.app=&app;RegisterSceneBindings(app);
         struct BindingCleanup { ~BindingCleanup() { UnregisterSceneBindings(); } } bindingCleanup;
         CheckScriptIdentityPersistence(app.scene);
@@ -190,6 +194,31 @@ public override void Start(){
      throw new Exception("Invalid ray was accepted");
  }
  catch (InvalidOperationException) { }
+ var origin = System.Numerics.Vector3.Zero;
+ var axis = System.Numerics.Vector3.UnitX;
+ if (!Geometry.RaycastCircleXZ(origin, axis * 2, 2, axis * 3, 1, out float t) || MathF.Abs(t - 1) > .001f)
+     throw new Exception("Circle sweep parameter");
+ var up = System.Numerics.Vector3.UnitY;
+ if (!Geometry.RaycastCylinder(up * 3, -up, 4, origin, 1, 2, out t) || MathF.Abs(t - 1) > .001f)
+     throw new Exception("Vertical cylinder hit");
+ if (Physics.Linecast(origin, origin).hit || !Geometry.ContainsXZ(origin, axis, up * 10))
+     throw new Exception("Zero length segment or height-independent gate");
+ float savedScale = Time.timeScale;
+ try
+ {
+     Time.timeScale = 0;
+     if (Time.timeScale != 0 || MathF.Abs(Time.unscaledDeltaTime - 1f / 60) > .00001f)
+         throw new Exception("Pause or unscaled clock failed");
+ }
+ finally { Time.timeScale = savedScale; }
+ var emitter = child.AddComponent<ParticleEmitter>();
+ emitter.Play();
+ emitter.Stop();
+ var box = child.AddComponent<BoxCollider>();
+ if (box.GetContacts(ContactPhase.Entered).Length != 0)
+     throw new Exception("Unexpected initial contacts");
+ if (Physics.RaycastAll(origin, axis, 3, 0u).Length != 0)
+     throw new Exception("Zero layer mask returned hits");
  child.Destroy();parent.Destroy();
  var spawned=Prefabs.Instantiate(Prefab);
  if(spawned.Length!=1 || spawned[0].name!="Spawned")throw new Exception("Prefab instantiate failed");
@@ -327,6 +356,6 @@ public override void OnDestroy()=>Emit("destroy");
         Check(copyData[0]["fields"]["Transforms"][0]["entity"].get<std::string>()==referenced,"Duplicate retained source array component reference");
         Check(copyData[0]["fields"]["Targets"][1]["entity"]=="0","Duplicate changed null array reference");
         Check(referenced==std::to_string(static_cast<uint64_t>(copied[1]->GetUUID())),"Duplicate retained source entity reference");
-        UnregisterSceneBindings();app.scene.Unload();fs::remove_all(root);SDL_Quit();std::cout<<"C# component lifecycle, persistence, class queries and reload passed\n";return 0;
+        UnregisterSceneBindings();app.scene.Unload();fs::remove_all(root);Time::Quit();SDL_Quit();std::cout<<"C# component lifecycle, persistence, class queries and reload passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<"\nFixtures: "<<root<<'\n';return 1;}
 }

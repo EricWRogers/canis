@@ -1,8 +1,23 @@
+using System.Numerics;
 using System.Text.Json;
 namespace Canis;
 
 public static class Prefabs
 {
+    /// <summary>Apply a world pose to each root, preserving authored offsets and child transforms.</summary>
+    public static Entity[] Instantiate(PrefabAsset _prefab, Vector3 _position, Quaternion _rotation, Vector3? _scale = null)
+    {
+        var entities = Instantiate(_prefab);
+        foreach (var entity in entities)
+        {
+            if (entity.GetComponent<Transform>() is not { parent: null } root) continue;
+            root.position = _position + Vector3.Transform(root.localPosition, _rotation);
+            root.rotation = _rotation * root.localRotation;
+            if (_scale is { } scale) root.localScale *= scale;
+        }
+        return entities;
+    }
+
     public static Entity[] Instantiate(PrefabAsset _prefab, Entity? _parent=null) {
         ArgumentNullException.ThrowIfNull(_prefab);
         var handles=JsonSerializer.Deserialize<ulong[]>(NativeBridge.Call<string>("Scene.Instantiate",_prefab.uuid))!;

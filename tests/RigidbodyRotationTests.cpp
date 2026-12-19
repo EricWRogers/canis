@@ -355,6 +355,19 @@ static void StaticEdits()
     auto step=[&] { physics.Update(scene.GetRegistry(),1.f/60.f); };
     auto hit=[&](float x) { return physics.Raycast(Vector3(x,3,0),Vector3(0,-1,0),6.f); };
     step();Check(hit(0),"Static collider missing");
+    auto sweep = [&](float x, float segment, unsigned mask = ~0u) {
+        return physics.CastShapeAll({x,3,0}, {0,-2,0}, 6, .25f, segment, mask);
+    };
+    auto sphere = sweep(0,0);
+    Check(!sphere.empty() && std::abs(sphere[0].distance - 2.25f) < .002f &&
+        std::abs(sphere[0].point.y - .5f) < .002f && sphere[0].normal.y > .99f, "Sphere contact geometry");
+    auto capsule = sweep(0,.5f);
+    Check(!capsule.empty() && std::abs(capsule[0].distance - 1.75f) < .002f, "Capsule cap distance");
+    Check(sweep(0,0,0).empty(), "Empty mask included collider");
+    Check(!hit(.7f) && !sweep(.7f,0).empty(), "Sphere missed grazing contact");
+    Check(sweep(0,-1).empty(), "Negative capsule segment accepted");
+    auto overlap = physics.CastShapeAll({0,.6f,0}, {0,-1,0}, 1, .25f, 0, ~0u);
+    Check(!overlap.empty() && overlap[0].distance == 0, "Starting overlap missed");
     for(int i=0;i<10;++i)step();
     Check(hit(0),"Unchanged static collider lost");
     parent.GetComponent<Transform>().position.x=4;

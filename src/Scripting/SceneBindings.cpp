@@ -1,3 +1,5 @@
+#include <Canis/TileMap2D.hpp>
+#include <Canis/LightingBake.hpp>
 #include <Canis/Time.hpp>
 #include <Canis/PlayerPrefs.hpp>
 #include <Canis/Scripting/TweenBindings.hpp>
@@ -11,6 +13,7 @@
 #include <Canis/Components.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Terrain.hpp>
+#include <Canis/ECS/Systems/JoltPhysics3DSystem.hpp>
 #include <Canis/Blockout.hpp>
 #include <Canis/InputManager.hpp>
 #include <Canis/Scripting/InputBindings.hpp>
@@ -71,6 +74,12 @@ namespace
             r.on_destroy<Material>().connect<&Context::Removed<Material>>(this);
             r.on_destroy<MeshCollider>().connect<&Context::Removed<MeshCollider>>(this);
             r.on_destroy<CombineMeshCollider>().connect<&Context::Removed<CombineMeshCollider>>(this);
+            r.on_destroy<SpotLight>().connect<&Context::Removed<SpotLight>>(this);
+            r.on_destroy<BakeLight>().connect<&Context::Removed<BakeLight>>(this);
+            r.on_destroy<CharacterBody2D>().connect<&Context::Removed<CharacterBody2D>>(this);
+            r.on_destroy<BoxCollider2D>().connect<&Context::Removed<BoxCollider2D>>(this);
+            r.on_destroy<TileMap2D>().connect<&Context::Removed<TileMap2D>>(this);
+            r.on_destroy<CombineModel>().connect<&Context::Removed<CombineModel>>(this);
             r.on_destroy<WheeledVehicle>().connect<&Context::Removed<WheeledVehicle>>(this);
             r.on_destroy<Ragdoll>().connect<&Context::Removed<Ragdoll>>(this);
             r.on_destroy<LODGroup>().connect<&Context::Removed<LODGroup>>(this);
@@ -114,6 +123,12 @@ namespace
             r.on_destroy<Material>().disconnect(this);
             r.on_destroy<MeshCollider>().disconnect(this);
             r.on_destroy<CombineMeshCollider>().disconnect(this);
+            r.on_destroy<SpotLight>().disconnect(this);
+            r.on_destroy<BakeLight>().disconnect(this);
+            r.on_destroy<CharacterBody2D>().disconnect(this);
+            r.on_destroy<BoxCollider2D>().disconnect(this);
+            r.on_destroy<TileMap2D>().disconnect(this);
+            r.on_destroy<CombineModel>().disconnect(this);
             r.on_destroy<WheeledVehicle>().disconnect(this);
             r.on_destroy<Ragdoll>().disconnect(this);
             r.on_destroy<LODGroup>().disconnect(this);
@@ -229,6 +244,32 @@ namespace
         }
         transform.rotation = glm::normalize(rotation);
     }
+    bool IsIgnored(Entity entity, Entity root) {
+        if (!root) return false;
+        std::unordered_set<uint32_t> visited;
+        while (entity && visited.insert(static_cast<uint32_t>(entity.GetHandle())).second)
+        {
+            if (entity == root) return true;
+            auto* transform = entity.TryGetComponent<Transform>();
+            entity = transform ? transform->parent : Entity{};
+        }
+        return false;
+    }
+
+    template<class Collider>
+    void RegisterContacts(NativeBindingRegistry& bindings, const std::shared_ptr<Context>& context) {
+        bindings.Method("Canis.Scene", std::string(Collider::ScriptName).substr(7), "Contacts", [context](uint64_t id, int phase) {
+            auto& collider = context->Component<Collider>(id);
+            if (phase < 0 || phase > 2) throw std::invalid_argument("Unknown contact phase");
+            auto& list = phase == 0 ? collider.entered : phase == 1 ? collider.stayed : collider.exited;
+            auto handles = ManagedJson::array();
+            for (auto& other : list)
+                if (auto handle = context->Handle(other.TryGet()))
+                    handles.push_back(handle);
+            return handles.dump();
+        });
+    }
+
     bool QueryRaycast(Context& context, Vector3 origin, Vector3 direction, float distance, uint64_t ignoreRoot,
                       SceneRaycastResult& result)
     {
@@ -239,19 +280,7 @@ namespace
         Entity ignoredRoot = ignoreRoot ? context.Resolve(ignoreRoot) : Entity{};
         for (const auto& hit : context.app.scene.RaycastAll(origin, glm::normalize(direction), distance))
         {
-            bool ignored = false;
-            std::unordered_set<uint32_t> visited;
-            for (Entity node = hit.entity; node && visited.insert(static_cast<uint32_t>(node.GetHandle())).second;)
-            {
-                if (node == ignoredRoot)
-                {
-                    ignored = true;
-                    break;
-                }
-                auto* transform = node.TryGetComponent<Transform>();
-                node = transform ? transform->parent : Entity{};
-            }
-            if (ignored) continue;
+            if (IsIgnored(hit.entity, ignoredRoot)) continue;
             result = {context.Handle(hit.entity), {hit.point.x, hit.point.y, hit.point.z},
                       {hit.normal.x, hit.normal.y, hit.normal.z}, hit.distance};
             return true;
@@ -544,6 +573,59 @@ void RegisterSceneBindings(App& app)
         animation.poseInitialized = false;
         animation.lastEvaluatedAnimationIndex = -1;
     });
+    RegisterContacts<BoxCollider>(bindings, context);
+    RegisterContacts<SphereCollider>(bindings, context);
+    RegisterContacts<CapsuleCollider>(bindings, context);
+    RegisterContacts<CombineMeshCollider>(bindings, context);
+    RegisterContacts<MeshCollider>(bindings, context);
+    RegisterContacts<ConvexMeshCollider>(bindings, context);
+    bindings.Method(owner, "Physics", "Cast", [context](Vector3 origin, Vector3 direction, float distance,
+        float radius, float halfSegment, uint64_t mask, uint64_t ignoreRoot, bool all) {
+        Finite(origin);
+        Finite(direction);
+        if (!std::isfinite(distance) || distance <= 0 || glm::length(direction) < 1e-6f ||
+            !std::isfinite(radius) || radius < 0 || !std::isfinite(halfSegment) || halfSegment < 0 ||
+            (halfSegment > 0 && radius == 0) || mask > UINT32_MAX)
+            throw std::invalid_argument("Invalid cast dimensions, direction or mask");
+
+        auto& scene = context->app.scene;
+        auto ignored = ignoreRoot ? context->Resolve(ignoreRoot) : Entity{};
+        std::vector<RaycastHit> hits;
+        if (radius == 0)
+            hits = scene.RaycastAll(origin, direction, distance, u32(mask));
+        else if (auto* physics = scene.GetSystem<JoltPhysics3DSystem>())
+            hits = physics->CastShapeAll(origin, direction, distance, radius, halfSegment, u32(mask));
+
+        auto results = ManagedJson::array();
+        for (auto& hit : hits)
+        {
+            if (IsIgnored(hit.entity, ignored)) continue;
+            results.push_back({context->Handle(hit.entity.TryGet()), hit.point.x, hit.point.y, hit.point.z,
+                               hit.normal.x, hit.normal.y, hit.normal.z, hit.distance});
+            if (!all) break;
+        }
+        return results.dump();
+    });
+    bindings.Method(owner, "Terrain", "SampleSurface", [context](uint64_t id, Vector3 point) {
+        Finite(point);
+        auto entity = context->Resolve(id);
+        float height;
+        Vector3 normal;
+        return SampleTerrainSurface(entity, point, height, normal) ? Vector4(normal, height) : Vector4(0);
+    });
+    bindings.Method(owner, "Transform", "LookAt", [context](uint64_t id, Vector3 target, Vector3 up) {
+        Finite(target);
+        Finite(up);
+        context->Component<Transform>(id).LookAt(target, up);
+    });
+    bindings.Method(owner, "ParticleEmitter", "Play", [context](uint64_t id) { context->Component<ParticleEmitter>(id).Play(); });
+    bindings.Method(owner, "ParticleEmitter", "Stop", [context](uint64_t id) { context->Component<ParticleEmitter>(id).Stop(); });
+    bindings.Method(owner, "Time", "GetScale", []() { return Time::GetTimeScale(); });
+    bindings.Method(owner, "Time", "SetScale", [](float scale) {
+        if (!std::isfinite(scale) || scale < 0) throw std::invalid_argument("Invalid time scale");
+        Time::SetTimeScale(scale);
+    });
+    bindings.Method(owner, "Time", "UnscaledDelta", []() { return Time::UnscaledDeltaTime(); });
     bindings.Method(owner, "Physics", "Raycast", [context](Vector3 origin, Vector3 direction, float distance, uint64_t ignoreRoot) -> std::string {
         SceneRaycastResult hit;
         if (!QueryRaycast(*context, origin, direction, distance, ignoreRoot, hit)) return "null";

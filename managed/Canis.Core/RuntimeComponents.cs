@@ -2,6 +2,16 @@ using System.Numerics;
 
 namespace Canis;
 
+// These components use the native scene codec through NativeComponent.ReadFields and ApplyFields.
+public sealed class CombineMeshCollider : NativeComponent { }
+public sealed class CombineModel : NativeComponent { }
+public sealed class WheeledVehicle : NativeComponent { }
+public sealed class Ragdoll : NativeComponent { }
+public sealed class TileMap2D : NativeComponent { }
+public sealed class BoxCollider2D : NativeComponent { }
+public sealed class CharacterBody2D : NativeComponent { }
+public sealed class BakeLight : NativeComponent { }
+
 public sealed partial class Animator
 {
     public void SetBool(string _name, bool _value)
@@ -109,5 +119,46 @@ public sealed partial class Canvas
         var point = NativeBridge.Call<Vector3>("Canvas.ScreenPoint", entity.handle, _localPoint);
         _screenPoint = new(point.X, point.Y);
         return point.Z > 0;
+    }
+}
+
+public static class SceneExtensions
+{
+    public static void LookAt(this Transform _transform, Vector3 _target, Vector3? _up = null) =>
+        NativeBridge.Call("Transform.LookAt", _transform.entity.handle, _target, _up ?? Vector3.UnitY);
+
+    public static void Play(this ParticleEmitter _emitter) =>
+        NativeBridge.Call("ParticleEmitter.Play", _emitter.entity.handle);
+
+    public static void Stop(this ParticleEmitter _emitter) =>
+        NativeBridge.Call("ParticleEmitter.Stop", _emitter.entity.handle);
+}
+
+/// <summary>Crop a bottom-anchored sprite using its authored layout and UV rectangle.</summary>
+public sealed class VerticalFill
+{
+    private readonly RectLayout m_layout;
+    private readonly Sprite2D m_sprite;
+    private readonly Vector2 m_size;
+    private readonly Vector4 m_uv;
+    private float m_fraction = -1;
+
+    public VerticalFill(Entity _entity)
+    {
+        m_layout = _entity.GetComponent<RectLayout>() ?? throw new ArgumentException("Missing RectLayout.");
+        m_sprite = _entity.GetComponent<Sprite2D>() ?? throw new ArgumentException("Missing Sprite2D.");
+        m_size = m_layout.size;
+        m_uv = m_sprite.uv;
+    }
+
+    public void Set(float _fraction)
+    {
+        if (!float.IsFinite(_fraction)) throw new ArgumentOutOfRangeException(nameof(_fraction));
+        float value = Math.Clamp(_fraction, 0, 1);
+        if (value == m_fraction) return;
+        m_layout.active = value > 0;
+        m_layout.size = new(m_size.X, m_size.Y * value);
+        m_sprite.uv = new(m_uv.X, m_uv.Y, m_uv.Z, m_uv.W * value);
+        m_fraction = value;
     }
 }

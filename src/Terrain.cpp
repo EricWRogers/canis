@@ -119,6 +119,48 @@ namespace Canis
         }
     }
 
+    bool SampleTerrainSurface(Entity& _entity, const Vector3& _point, float& _height, Vector3& _normal) {
+        auto* component = _entity.TryGetComponent<Terrain>();
+        auto* transform = _entity.TryGetComponent<Transform>();
+        if (!component || !transform)
+            return false;
+
+        const auto path = AssetManager::ResolvePath(component->terrain);
+        auto* terrain = path.empty() ? nullptr : AssetManager::GetTerrain(path);
+        if (!terrain || !(terrain->cellSize > 0))
+            return false;
+
+        const Matrix4 model = transform->GetModelMatrix();
+        // A tilted height field needs a vertical ray instead of a single XZ lookup.
+        if (std::abs(model[1].x) > 1e-6f || std::abs(model[1].z) > 1e-6f || model[1].y <= 0 ||
+            std::abs(glm::determinant(model)) < 1e-9f)
+            return false;
+
+        const auto inverse = glm::inverse(model);
+        const auto local = inverse * Vector4(_point, 1);
+        const int lastX = terrain->GetSampleWidth() - 1;
+        const int lastZ = terrain->GetSampleDepth() - 1;
+        const float x = local.x / terrain->cellSize + lastX * 0.5f;
+        const float z = local.z / terrain->cellSize + lastZ * 0.5f;
+        if (lastX < 1 || lastZ < 1 || !(x >= 0 && z >= 0 && x <= lastX && z <= lastZ))
+            return false;
+
+        const int col = std::min(int(x), lastX - 1);
+        const int row = std::min(int(z), lastZ - 1);
+        // Use the same diagonal as RebuildTerrainEntity, including at cell edges.
+        const auto a = terrain->GetLocalPosition(col + 1, row);
+        const auto b = terrain->GetLocalPosition(col, row + 1);
+        const auto c = x - col + z - row <= 1 ? terrain->GetLocalPosition(col, row)
+                                              : terrain->GetLocalPosition(col + 1, row + 1);
+        auto n = glm::cross(b - a, c - a);
+        if (n.y < 0)
+            n = -n;
+        const float y = a.y - (n.x * (local.x - a.x) + n.z * (local.z - a.z)) / n.y;
+        _height = (model * Vector4(local.x, y, local.z, 1)).y;
+        _normal = glm::normalize(Vector3(glm::transpose(inverse) * Vector4(n, 0)));
+        return true;
+    }
+
     bool RebuildTerrainEntity(Entity &_entity)
     {
         if (!_entity.HasComponent<Terrain>())

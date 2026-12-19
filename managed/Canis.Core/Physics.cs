@@ -11,7 +11,7 @@ public readonly record struct RaycastHit(
     [property: JsonPropertyName("Normal")] Vector3 normal,
     [property: JsonPropertyName("Distance")] float distance);
 
-public static class Physics
+public static partial class Physics
 {
     /// <summary>Nearest collision; optionally exclude an entity and its transform descendants.</summary>
     public static RaycastHit Raycast(Vector3 _origin, Vector3 _direction, float _distance, Entity? _ignoreHierarchy = null)
