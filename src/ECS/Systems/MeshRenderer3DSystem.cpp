@@ -609,6 +609,9 @@ namespace Canis
             uint64_t boundsRevision=0;
             Vector3 localMinimum{0},localMaximum{0},worldMinimum{0},worldMaximum{0};
             bool finiteBounds=false;
+            // Reuse the prepared record across passes instead of allocating
+            // three hash table nodes per model on every view.
+            int visualModel=-1, shadowModel=-1, lodLevel=0;
         };
         std::unordered_map<entt::entity,TransformRecord> frameMatrices;
         uint64_t preparationFrame = 0, transformRevision = 0;
@@ -616,14 +619,13 @@ namespace Canis
             entt::entity handle;
             ModelAsset* asset;
             bool transparent;
-            bool cullable;
+            bool cullable, hasLODBounds;
             Vector3 minimum, maximum;
         };
         struct LODBoundsRecord { uint64_t profile=0,reload=0,geometry=0; Vector3 low{0},high{0}; bool valid=false; };
         std::map<std::tuple<int,std::string,int,bool>,LODBoundsRecord> lodBounds;
-        struct LODState { int level=-1, source=-1; uint64_t revision=0; };
+        struct LODState { int level=-1, source=-1; uint64_t revision=0, frame=0; };
         std::unordered_map<uint64_t,std::unordered_map<entt::entity,LODState>> lodViews;
-        std::unordered_map<entt::entity,int> renderModels,shadowModels,levels;
         std::vector<Candidate> candidates;
         StaticVisibility visibility;
         std::vector<StaticVisibility::Bounds> staticBounds;
@@ -823,36 +825,37 @@ namespace Canis
 
     int MeshRenderer3DSystem::RenderModelId(entt::entity handle, const Model& model) const
     {
-        auto found = m_batchCache->renderModels.find(handle);
-        return found == m_batchCache->renderModels.end() ? model.modelId : found->second;
+        auto found = m_batchCache->frameMatrices.find(handle);
+        return found == m_batchCache->frameMatrices.end() ? model.modelId : found->second.visualModel;
     }
     int MeshRenderer3DSystem::ShadowModelId(entt::entity handle, const Model& model) const
     {
-        auto found = m_batchCache->shadowModels.find(handle);
-        return found == m_batchCache->shadowModels.end() ? model.modelId : found->second;
+        auto found = m_batchCache->frameMatrices.find(handle);
+        return found == m_batchCache->frameMatrices.end() ? model.modelId : found->second.shadowModel;
     }
     Color MeshRenderer3DSystem::LODColor(entt::entity handle, Color color) const
     {
         auto* group = scene->GetRegistry().try_get<LODGroup>(handle);
         if (!group || !group->debugColors) return color;
         static const Color colors[] = {Color(1,.3f,.3f,1),Color(1,.9f,.2f,1),Color(.2f,.8f,1,1),Color(.8f,.3f,1,1)};
-        auto found = m_batchCache->levels.find(handle);
-        return color * colors[found == m_batchCache->levels.end() ? 0 : std::clamp(found->second,0,3)];
+        auto found = m_batchCache->frameMatrices.find(handle);
+        return color * colors[found == m_batchCache->frameMatrices.end() ? 0 : std::clamp(found->second.lodLevel,0,3)];
     }
     void MeshRenderer3DSystem::SelectLODs(entt::registry& registry, const Matrix4& view, const Matrix4& projection, uint64_t viewKey)
     {
         auto& cache = *m_batchCache;
-        cache.renderModels.clear();cache.shadowModels.clear();cache.levels.clear();
         auto& states = cache.lodViews[viewKey];
         if (cache.lodViews.size() > 16)
             for (auto it=cache.lodViews.begin();it!=cache.lodViews.end();++it) if (it->first!=viewKey) { cache.lodViews.erase(it);break; }
-        std::unordered_set<entt::entity> live;
         const char* disabled = std::getenv("CANIS_DISABLE_LOD");
         const bool enabled = !disabled || std::string(disabled)!="1";
         for (const auto& candidate : cache.candidates)
         {
-            auto handle=candidate.handle;live.insert(handle);
+            auto handle=candidate.handle;
             auto& model=registry.get<Model>(handle);
+            auto& record=cache.frameMatrices.at(handle);
+            record.visualModel=record.shadowModel=model.modelId;
+            record.lodLevel=0;
             auto* group=registry.try_get<LODGroup>(handle);
             if(group){group->activeLevel=0;group->projectedHeight=0;}
             if (!group || !group->enabled || !enabled || m_capturingProbe || model.nodeIndex>=0 || candidate.asset->HasDeformingGeometry() || registry.try_get<ModelAnimation>(handle)) continue;
@@ -869,23 +872,23 @@ namespace Canis
             auto& state=states[handle];
             if(state.source!=model.modelId || state.revision!=profile->revision)state.level=-1;
             auto& transform=registry.get<Transform>(handle);
-            Vector3 low,high;
-            if (!LODBounds(handle,model,low,high)) continue;
+            Vector3 low=candidate.minimum, high=candidate.maximum;
+            if (!candidate.hasLODBounds && !LODBounds(handle,model,low,high)) continue;
             float height=ProjectedLODHeight(low,high,RenderMatrix(handle,transform),view,projection);
             if(m_stereoFrame)for(int eye=0;eye<2;++eye)
                 height=std::max(height,ProjectedLODHeight(low,high,RenderMatrix(handle,transform),m_stereoViews[eye],m_stereoProjections[eye]));
             height*=std::clamp(group->bias,.01f,100.f);
             int chosen=group->forcedLevel>=0 ? std::min(group->forcedLevel,int(chain->levels.size())-1)
                 : SelectLOD(chain->levels,height,state.level,group->hysteresis);
-            state={chosen,model.modelId,profile->revision};
+            state={chosen,model.modelId,profile->revision,cache.preparationFrame};
             group->activeLevel=chosen;group->projectedHeight=height;
             bool culled=group->forcedLevel<0 && group->cullHeight>0 && height<group->cullHeight;
-            cache.renderModels[handle]=culled ? -1 : chain->levels[chosen].modelId;
-            cache.shadowModels[handle]=chain->levels[std::min(chosen+std::max(0,group->shadowBias),int(chain->levels.size())-1)].modelId;
-            cache.levels[handle]=chosen;
+            record.visualModel=culled ? -1 : chain->levels[chosen].modelId;
+            record.shadowModel=chain->levels[std::min(chosen+std::max(0,group->shadowBias),int(chain->levels.size())-1)].modelId;
+            record.lodLevel=chosen;
             RenderMetrics::LOD(chosen,culled);
         }
-        for(auto it=states.begin();it!=states.end();)if(!live.contains(it->first))it=states.erase(it);else++it;
+        for(auto it=states.begin();it!=states.end();)if(it->second.frame!=cache.preparationFrame)it=states.erase(it);else++it;
     }
 
     void MeshRenderer3DSystem::Ready() {}
@@ -1812,7 +1815,7 @@ namespace Canis
                 const auto& matrix=RenderMatrix(handle, transform);
                 Vector3 minimum{0},maximum{0};
                 const bool cullable=CullBounds(_registry,handle,*asset,model,m_shader,minimum,maximum);
-                if(cullable)LODBounds(handle,model,minimum,maximum);
+                const bool hasLODBounds=cullable && LODBounds(handle,model,minimum,maximum);
                 // Moving rigid models use per-view bounds tests. Keep the spatial
                 // tree static so one moving actor cannot rebuild the city BVH.
                 if(cullable && !asset->HasDeformingGeometry() && !_registry.try_get<ModelAnimation>(handle) && StaticRenderTransform(_registry, handle, model)) {
@@ -1832,7 +1835,7 @@ namespace Canis
                     }
                     if(record.finiteBounds)cache.staticBounds.push_back({cache.candidates.size(),record.worldMinimum,record.worldMaximum});
                 }
-                cache.candidates.push_back({handle, asset, EntityUsesTransparency(_registry, handle),cullable,minimum,maximum});
+                cache.candidates.push_back({handle, asset, EntityUsesTransparency(_registry, handle),cullable,hasLODBounds,minimum,maximum});
             }
             cache.visibility.Update(cache.staticBounds);
             // Bound memory across entity churn, including generation-bearing handles.
@@ -2306,7 +2309,7 @@ namespace Canis
             const Color materialColor = (!graph && material != nullptr) ? material->color : Color(1.0f);
             StaticModelBatchKey key = {};
             key.modelId = RenderModelId(entry.entityHandle,modelRenderer);
-            if(auto level=m_batchCache->levels.find(entry.entityHandle);level!=m_batchCache->levels.end())key.lodLevel=level->second;
+            key.lodLevel=m_batchCache->frameMatrices.at(entry.entityHandle).lodLevel;
             key.materialId = materialId;
             key.nodeIndex = modelRenderer.nodeIndex;
             key.applyNodeTransform = modelRenderer.applyNodeTransform;
@@ -2699,8 +2702,7 @@ namespace Canis
             const char* disabledBake=std::getenv("CANIS_DISABLE_BAKED_VISIBILITY");
             const bool useVisibility=modelRenderer.staticModel && modelRenderer.bakedVisibility && !pose &&
                 !_registry.try_get<ModelAnimation>(entityHandle) && !EntityUsesTransparency(_registry,entityHandle) && (!disabledBake || std::string(disabledBake)!="1");
-            auto level=m_batchCache->levels.find(entityHandle);
-            RenderMetrics::SetLODLevel(level==m_batchCache->levels.end()?0:level->second);
+            RenderMetrics::SetLODLevel(m_batchCache->frameMatrices.at(entityHandle).lodLevel);
             ModelAsset::DrawRanges3D overview;
             if (auto* stream = _registry.try_get<TerrainStream>(entityHandle);
                 stream && !stream->tiles.empty() && !merged && entity && !m_capturingProbe)
