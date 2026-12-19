@@ -1,3 +1,4 @@
+#include <Canis/WaterSurface.hpp>
 #include <Canis/TileMap2D.hpp>
 #include <Canis/LightingBake.hpp>
 #include <Canis/Time.hpp>
@@ -97,6 +98,7 @@ namespace
             r.on_destroy<SphereCollider>().connect<&Context::Removed<SphereCollider>>(this);
             r.on_destroy<Sprite2D>().connect<&Context::Removed<Sprite2D>>(this);
             r.on_destroy<SpriteAnimation>().connect<&Context::Removed<SpriteAnimation>>(this);
+            r.on_destroy<WaterSurface>().connect<&Context::Removed<WaterSurface>>(this);
             r.on_destroy<Terrain>().connect<&Context::Removed<Terrain>>(this);
             r.on_destroy<Text>().connect<&Context::Removed<Text>>(this);
             r.on_destroy<Transform>().connect<&Context::Removed<Transform>>(this);
@@ -146,6 +148,7 @@ namespace
             r.on_destroy<SphereCollider>().disconnect(this);
             r.on_destroy<Sprite2D>().disconnect(this);
             r.on_destroy<SpriteAnimation>().disconnect(this);
+            r.on_destroy<WaterSurface>().disconnect(this);
             r.on_destroy<Terrain>().disconnect(this);
             r.on_destroy<Text>().disconnect(this);
             r.on_destroy<Transform>().disconnect(this);
@@ -639,6 +642,32 @@ void RegisterSceneBindings(App& app)
             if (!all) break;
         }
         return results.dump();
+    });
+    bindings.Method(owner, "WaterSurface", "Sample", [context](uint64_t id, Vector3 point) {
+        Finite(point);
+        auto& water = context->Component<WaterSurface>(id);
+        const float level = context->Component<Transform>(id).GetGlobalPosition().y;
+        return water.Sample(point, level, float(context->app.scene.GetCloudSimulationTime()));
+    });
+    bindings.Method(owner, "WaterSurface", "SampleHull", [context](uint64_t id, Vector3 point,
+        float heading, float length, float beam) {
+        Finite(point);
+        Finite(Vector3(heading, length, beam));
+        if (length <= 0 || beam <= 0)
+            throw std::invalid_argument("Hull dimensions must be positive");
+        auto& water = context->Component<WaterSurface>(id);
+        const float level = context->Component<Transform>(id).GetGlobalPosition().y;
+        return water.SampleHull(point, level, float(context->app.scene.GetCloudSimulationTime()), heading, length, beam);
+    });
+    bindings.Method(owner, "WaterSurface", "SetWake", [context](uint64_t id, Vector3 point, Vector3 velocity) {
+        Finite(point);
+        Finite(velocity);
+        auto& water = context->Component<WaterSurface>(id);
+        const Vector2 horizontal(velocity.x, velocity.z);
+        const float speed = glm::length(horizontal);
+        water.wake = Vector4(point, speed);
+        if (speed > 0.001f)
+            water.wakeDirection = horizontal / speed;
     });
     bindings.Method(owner, "Terrain", "SampleSurface", [context](uint64_t id, Vector3 point) {
         Finite(point);

@@ -1,0 +1,33 @@
+#include <Canis/WaterSurface.hpp>
+#include <stdexcept>
+
+using namespace Canis;
+
+int main() {
+    WaterSurface field;
+    for (float t : {0.f, 1.31f, 24.f})
+    {
+        for (auto point : {Vector3(0), Vector3(21, 4, -31), Vector3(-85, -1, 62)})
+        {
+            const auto sample = field.Sample(point, 3, t);
+            auto derivative = [&](Vector3 axis) {
+                return (field.Sample(point + axis, 3, t).w - field.Sample(point - axis, 3, t).w) / .02f;
+            };
+            const auto gradient = glm::normalize(Vector3(-derivative({.01f, 0, 0}), 1, -derivative({0, 0, .01f})));
+            if (glm::length(gradient - Vector3(sample)) > .001f || std::abs(sample.w - 3) > .218f)
+                throw std::runtime_error("Wave slope or amplitude mismatch");
+        }
+    }
+    const Vector3 hull = field.SampleHull(Vector3(0), 7, 1, 0, 6, 2);
+    const float front = field.Sample(Vector3(0, 0, -3), 7, 1).w;
+    const float back = field.Sample(Vector3(0, 0, 3), 7, 1).w;
+    const float right = field.Sample(Vector3(1, 0, 0), 7, 1).w;
+    const float left = field.Sample(Vector3(-1, 0, 0), 7, 1).w;
+    if (std::abs(hull.x - (front + back + right + left) / 4) > .0001f ||
+        std::abs(std::tan(hull.y) * 6 - (front - back)) > .0001f ||
+        std::abs(std::tan(hull.z) * 2 - (right - left)) > .0001f)
+        throw std::runtime_error("Hull pose did not follow the waterline");
+    field.amplitude = 0;
+    if (field.Sample(Vector3(2), 7, 100) != Vector4(0, 1, 0, 7))
+        throw std::runtime_error("Flat water must match the transform level");
+}

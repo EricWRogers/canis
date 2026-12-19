@@ -1,3 +1,5 @@
+#include <Canis/WaterSurface.hpp>
+#include <Canis/TerrainStream.hpp>
 #include <Canis/StaticVisibility.hpp>
 #include <Canis/GraphicsSettings.hpp>
 #include <Canis/DirectLightingGLSL.hpp>
@@ -856,7 +858,8 @@ namespace Canis
             if(auto* material=registry.try_get<Material>(handle)) {
                 if(!material->materialIds.empty())continue;
                 if(material->materialId>=0)if(auto* asset=AssetManager::GetMaterial(material->materialId);asset && asset->shaderId>=0)
-                    if(auto* shader=AssetManager::Get<ShaderAsset>(asset->shaderId);shader && shader->GetShader()!=m_shader && shader->HasVertexDeformation())continue;
+                    if(auto* shader=AssetManager::Get<ShaderAsset>(asset->shaderId);shader && shader->GetShader()!=m_shader &&
+                        !shader->GetShader()->SupportsStaticBatching() && shader->HasVertexDeformation())continue;
             }
             auto profile=GetLODProfile(group->profilePath);
             if (!profile) continue;
@@ -2088,6 +2091,7 @@ namespace Canis
                 }
                 currentShader->SetVec3("cameraPosition", cameraPosition);
                 currentShader->SetFloat("softTime", m_effectTime);
+                currentShader->SetFloat("simulationTime", float(scene->GetCloudSimulationTime()));
                 currentShader->SetBool("weatherWetnessEnabled", wetness.enabled);
                 currentShader->SetFloat("weatherWetness", wetness.amount);
                 currentShader->SetFloat("weatherDryRoughness", wetness.dryRoughness);
@@ -2574,7 +2578,17 @@ namespace Canis
                 nextCustomTextureUnit = material->materialFields.Use(*currentShader, nextCustomTextureUnit);
             }
 
-            if (Terrain *terrainComponent = _registry.try_get<Terrain>(entityHandle))
+            if (auto* water = _registry.try_get<WaterSurface>(entityHandle))
+            {
+                const auto bands = water->Bands();
+                for (int i = 0; i < int(bands.size()); ++i)
+                    currentShader->SetVec4("waterBands[" + std::to_string(i) + "]", bands[i]);
+                currentShader->SetVec4("waterWake", water->wake);
+                currentShader->SetVec2("wakeDirection", water->wakeDirection);
+            }
+            auto* terrainComponent = _registry.try_get<Terrain>(entityHandle);
+            currentShader->SetBool("canisTerrain", terrainComponent != nullptr);
+            if (terrainComponent)
             {
                 TerrainAsset *terrainAsset = AssetManager::GetTerrain(AssetManager::ResolvePath(terrainComponent->terrain));
                 if (terrainAsset != nullptr)
@@ -2643,6 +2657,30 @@ namespace Canis
                 !_registry.try_get<ModelAnimation>(entityHandle) && !EntityUsesTransparency(_registry,entityHandle) && (!disabledBake || std::string(disabledBake)!="1");
             auto level=m_batchCache->levels.find(entityHandle);
             RenderMetrics::SetLODLevel(level==m_batchCache->levels.end()?0:level->second);
+            ModelAsset::DrawRanges3D overview;
+            if (auto* stream = _registry.try_get<TerrainStream>(entityHandle);
+                stream && !stream->tiles.empty() && !merged && entity && !m_capturingProbe)
+            {
+                overview.resize(1);
+                const auto matrix = RenderMatrix(entityHandle, transform);
+                const auto& terrain = _registry.get<Terrain>(entityHandle);
+                if (auto* data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain.terrain)))
+                    stream->Update(*entity, *data, cameraPosition);
+                for (auto& tile : stream->tiles)
+                {
+                    bool visible = false;
+                    for (int eye = 0; eye < visibility.count; ++eye)
+                        visible |= !BoundsOutsideFrustum(visibility.clip[eye] * matrix, tile.low, tile.high);
+                    if (!visible)
+                        continue;
+                    if (tile.detail)
+                        tile.detail->Draw(*currentShader, matrix, nullptr, overrideTextureId, baseColor,
+                            nullptr, -1, true, materialAsset);
+                    else
+                        overview[0].push_back(tile.range);
+                }
+                ranges = &overview;
+            }
             model->Draw(
                 *currentShader,
                 merged ? Matrix4(1) : RenderMatrix(entityHandle,transform),
@@ -2739,6 +2777,7 @@ namespace Canis
             currentShader->SetFloat("specularValue", specularValue);
             currentShader->SetFloat("roughnessValue", roughnessValue);
             currentShader->SetFloat("metallicValue", metallicValue);
+            currentShader->SetBool("canisTerrain", false);
             currentShader->SetBool("weatherSurface", _batch.key.weatherSurface);
             currentShader->SetVec4("emissionColor", emissionColor);
             currentShader->SetFloat("emissionIntensity", emissionIntensity);

@@ -1,3 +1,6 @@
+#include <Canis/TerrainStream.hpp>
+#include <cstdio>
+#include <cstdlib>
 #include <Canis/Terrain.hpp>
 
 #include <Canis/AssetManager.hpp>
@@ -119,6 +122,98 @@ namespace Canis
         }
     }
 
+    namespace
+    {
+        void AppendChunk(Entity& _entity, TerrainAsset& _terrain, const TerrainChunk& _chunk,
+                         bool _detail, ModelAsset::PrimitiveBuild3D& _out) {
+            const auto* transform = _entity.TryGetComponent<Transform>();
+            const auto matrix = transform ? transform->GetModelMatrix() : Matrix4(1);
+            const auto inverse = glm::inverse(matrix);
+            const Vector2 extent(_terrain.GetSampleWidth() - 1, _terrain.GetSampleDepth() - 1);
+            _chunk.Build(_detail, [&](int x, int z) {
+                ModelAsset::RenderVertex3D vertex;
+                vertex.position = _terrain.GetLocalPosition(x, z);
+                vertex.normal = CalculateTerrainNormal(_entity, _terrain, matrix, inverse, x, z);
+                vertex.uv = Vector2(x, z) / extent;
+                _out.vertices.push_back(vertex);
+                return int(_out.vertices.size()) - 1;
+            }, [&](unsigned a, unsigned b, unsigned c) {
+                _out.indices.insert(_out.indices.end(), {a, b, c});
+            });
+        }
+    }
+
+    void TerrainStream::Rebuild(Entity& _entity, TerrainAsset& _terrain, ModelAsset::PrimitiveBuild3D& _overview) {
+        residency.Reset(_terrain.GetSampleWidth() - 1, _terrain.GetSampleDepth() - 1);
+        tiles.clear();
+        for (const auto& chunk : residency.chunks)
+        {
+            Tile tile;
+            tile.range.first = unsigned(_overview.indices.size());
+            AppendChunk(_entity, _terrain, chunk, false, _overview);
+            tile.range.count = unsigned(_overview.indices.size()) - tile.range.first;
+            tile.low = _terrain.GetLocalPosition(chunk.x, chunk.z);
+            tile.high = _terrain.GetLocalPosition(chunk.x + chunk.width, chunk.z + chunk.depth);
+            for (int z = chunk.z; z <= chunk.z + chunk.depth; ++z)
+            {
+                for (int x = chunk.x; x <= chunk.x + chunk.width; ++x)
+                {
+                    const float height = _terrain.GetHeight(x, z);
+                    tile.low.y = std::min(tile.low.y, height);
+                    tile.high.y = std::max(tile.high.y, height);
+                }
+            }
+            tiles.push_back(tile);
+        }
+    }
+
+    void TerrainStream::Update(Entity& _entity, TerrainAsset& _terrain, Vector3 _eye) {
+        const auto local = glm::inverse(_entity.GetComponent<Transform>().GetModelMatrix()) * Vector4(_eye, 1);
+        const float x = local.x / _terrain.cellSize + (_terrain.GetSampleWidth() - 1) * 0.5f;
+        const float z = local.z / _terrain.cellSize + (_terrain.GetSampleDepth() - 1) * 0.5f;
+        int loads = 0, evictions = 0;
+        residency.Update(x, z, [&](int i) {
+            std::vector<ModelAsset::PrimitiveBuild3D> geometry(1);
+            geometry[0].materialSlot = 0;
+            AppendChunk(_entity, _terrain, residency.chunks[i], true, geometry[0]);
+            auto model = std::shared_ptr<ModelAsset>(new ModelAsset(), [](ModelAsset* asset) {
+                asset->Free();
+                delete asset;
+            });
+            if (!model->SetRuntimePrimitives(geometry, {"Terrain"}))
+                return false;
+
+            tiles[i].detail = std::move(model);
+            ++loads;
+            return true;
+        }, [&](int i) {
+            tiles[i].detail.reset();
+            ++evictions;
+        });
+        if ((loads || evictions) && std::getenv("CANIS_TERRAIN_TRACE"))
+        {
+            int resident = 0;
+            for (const auto& tile : tiles)
+                resident += tile.detail != nullptr;
+            std::fprintf(stderr, "Terrain chunks: loaded=%d evicted=%d resident=%d total=%zu\n",
+                loads, evictions, resident, tiles.size());
+        }
+    }
+
+    bool BuildTerrainCollision(const TerrainAsset& _terrain, std::vector<Vector3>& _vertices,
+                               std::vector<u32>& _indices) {
+        const int w = _terrain.GetSampleWidth(), d = _terrain.GetSampleDepth();
+        _vertices.reserve(size_t(w) * d);
+        _indices.reserve(size_t(w - 1) * (d - 1) * 6);
+        TerrainChunk{0, 0, w - 1, d - 1}.Build(true, [&](int x, int z) {
+            _vertices.push_back(_terrain.GetLocalPosition(x, z));
+            return int(_vertices.size()) - 1;
+        }, [&](unsigned a, unsigned b, unsigned c) {
+            _indices.insert(_indices.end(), {a, b, c});
+        });
+        return !_indices.empty();
+    }
+
     bool SampleTerrainSurface(Entity& _entity, const Vector3& _point, float& _height, Vector3& _normal) {
         auto* component = _entity.TryGetComponent<Terrain>();
         auto* transform = _entity.TryGetComponent<Transform>();
@@ -130,33 +225,39 @@ namespace Canis
         if (!terrain || !(terrain->cellSize > 0))
             return false;
 
-        const Matrix4 model = transform->GetModelMatrix();
+        return SampleTerrainSurface(*terrain, transform->GetModelMatrix(), _point, _height, _normal);
+    }
+
+    bool SampleTerrainSurface(const TerrainAsset& _terrain, const Matrix4& _model,
+        const Vector3& _point, float& _height, Vector3& _normal) {
+        if (!(_terrain.cellSize > 0))
+            return false;
         // A tilted height field needs a vertical ray instead of a single XZ lookup.
-        if (std::abs(model[1].x) > 1e-6f || std::abs(model[1].z) > 1e-6f || model[1].y <= 0 ||
-            std::abs(glm::determinant(model)) < 1e-9f)
+        if (std::abs(_model[1].x) > 1e-6f || std::abs(_model[1].z) > 1e-6f || _model[1].y <= 0 ||
+            std::abs(glm::determinant(_model)) < 1e-9f)
             return false;
 
-        const auto inverse = glm::inverse(model);
+        const auto inverse = glm::inverse(_model);
         const auto local = inverse * Vector4(_point, 1);
-        const int lastX = terrain->GetSampleWidth() - 1;
-        const int lastZ = terrain->GetSampleDepth() - 1;
-        const float x = local.x / terrain->cellSize + lastX * 0.5f;
-        const float z = local.z / terrain->cellSize + lastZ * 0.5f;
+        const int lastX = _terrain.GetSampleWidth() - 1;
+        const int lastZ = _terrain.GetSampleDepth() - 1;
+        const float x = local.x / _terrain.cellSize + lastX * 0.5f;
+        const float z = local.z / _terrain.cellSize + lastZ * 0.5f;
         if (lastX < 1 || lastZ < 1 || !(x >= 0 && z >= 0 && x <= lastX && z <= lastZ))
             return false;
 
         const int col = std::min(int(x), lastX - 1);
         const int row = std::min(int(z), lastZ - 1);
         // Use the same diagonal as RebuildTerrainEntity, including at cell edges.
-        const auto a = terrain->GetLocalPosition(col + 1, row);
-        const auto b = terrain->GetLocalPosition(col, row + 1);
-        const auto c = x - col + z - row <= 1 ? terrain->GetLocalPosition(col, row)
-                                              : terrain->GetLocalPosition(col + 1, row + 1);
+        const auto a = _terrain.GetLocalPosition(col + 1, row);
+        const auto b = _terrain.GetLocalPosition(col, row + 1);
+        const auto c = x - col + z - row <= 1 ? _terrain.GetLocalPosition(col, row)
+                                              : _terrain.GetLocalPosition(col + 1, row + 1);
         auto n = glm::cross(b - a, c - a);
         if (n.y < 0)
             n = -n;
         const float y = a.y - (n.x * (local.x - a.x) + n.z * (local.z - a.z)) / n.y;
-        _height = (model * Vector4(local.x, y, local.z, 1)).y;
+        _height = (_model * Vector4(local.x, y, local.z, 1)).y;
         _normal = glm::normalize(Vector3(glm::transpose(inverse) * Vector4(n, 0)));
         return true;
     }
@@ -184,47 +285,15 @@ namespace Canis
         if (width < 2 || depth < 2)
             return false;
 
-        Matrix4 terrainModel = Matrix4(1.0f);
-        Matrix4 inverseModel = Matrix4(1.0f);
-        if (_entity.HasComponent<Transform>())
+        ModelAsset::PrimitiveBuild3D primitive = {};
+        primitive.materialSlot = 0;
+        if (auto* stream = _entity.TryGetComponent<TerrainStream>())
+            stream->Rebuild(_entity, *terrain, primitive);
+        else
         {
-            terrainModel = _entity.GetComponent<Transform>().GetModelMatrix();
-            inverseModel = glm::inverse(terrainModel);
-        }
-
-        std::vector<ModelAsset::RenderVertex3D> vertices;
-        vertices.reserve(static_cast<size_t>(width * depth));
-        for (int z = 0; z < depth; ++z)
-        {
-            for (int x = 0; x < width; ++x)
-            {
-                ModelAsset::RenderVertex3D vertex = {};
-                vertex.position = terrain->GetLocalPosition(x, z);
-                vertex.normal = CalculateTerrainNormal(_entity, *terrain, terrainModel, inverseModel, x, z);
-                vertex.uv = Vector2(
-                    static_cast<float>(x) / static_cast<float>(width - 1),
-                    static_cast<float>(z) / static_cast<float>(depth - 1));
-                vertices.push_back(vertex);
-            }
-        }
-
-        std::vector<unsigned int> indices;
-        indices.reserve(static_cast<size_t>((width - 1) * (depth - 1) * 6));
-        for (int z = 0; z < depth - 1; ++z)
-        {
-            for (int x = 0; x < width - 1; ++x)
-            {
-                const unsigned int i0 = static_cast<unsigned int>(z * width + x);
-                const unsigned int i1 = static_cast<unsigned int>(z * width + x + 1);
-                const unsigned int i2 = static_cast<unsigned int>((z + 1) * width + x);
-                const unsigned int i3 = static_cast<unsigned int>((z + 1) * width + x + 1);
-                indices.push_back(i0);
-                indices.push_back(i2);
-                indices.push_back(i1);
-                indices.push_back(i1);
-                indices.push_back(i2);
-                indices.push_back(i3);
-            }
+            primitive.vertices.reserve(size_t(width) * depth);
+            primitive.indices.reserve(size_t(width - 1) * (depth - 1) * 6);
+            AppendChunk(_entity, *terrain, {0, 0, width - 1, depth - 1}, true, primitive);
         }
 
         if (terrainComponent.runtimeModelId < 0)
@@ -234,10 +303,6 @@ namespace Canis
         if (modelAsset == nullptr)
             return false;
 
-        ModelAsset::PrimitiveBuild3D primitive = {};
-        primitive.vertices = std::move(vertices);
-        primitive.indices = std::move(indices);
-        primitive.materialSlot = 0;
         if (!modelAsset->SetRuntimePrimitives({primitive}, {"Terrain"}))
             return false;
 

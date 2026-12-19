@@ -1,0 +1,72 @@
+#pragma once
+
+#include <Canis/Math.hpp>
+#include <array>
+#include <cmath>
+
+namespace Canis
+{
+    // Shader expansion and CPU sampling share the same bands and phase convention.
+    inline constexpr const char* WaterSurfaceGLSL = R"GLSL(
+uniform vec4 waterBands[4];
+uniform float simulationTime;
+vec4 CanisWaterSample(vec2 xz, float level) {
+    vec3 normal=vec3(0.,1.,0.);
+    for(int i=0;i<4;++i) {
+        vec4 band=waterBands[i];
+        float phase=dot(xz,band.xy)-simulationTime*band.z;
+        level+=sin(phase)*band.w;
+        normal.xz-=cos(phase)*band.w*band.xy;
+    }
+    return vec4(normalize(normal),level);
+}
+)GLSL";
+
+    // Horizontal surface in world space. The owning transform supplies sea level.
+    // Each band carries angular wavenumber XZ, angular frequency, and amplitude.
+    struct WaterSurface
+    {
+        static constexpr const char* ScriptName = "Canis::WaterSurface";
+        float amplitude = 1;
+        float speed = 1;
+        Vector4 wake = Vector4(0);
+        Vector2 wakeDirection = Vector2(0, 1);
+
+        std::array<Vector4, 4> Bands() const {
+            return {
+                Vector4(.42f, .31f, 1.15f * speed, .105f * amplitude),
+                Vector4(-.58f, .77f, 1.82f * speed, .062f * amplitude),
+                Vector4(1.32f, .83f, 2.12f * speed, .033f * amplitude),
+                Vector4(-1.56f, 2.17f, 2.64f * speed, .017f * amplitude)
+            };
+        }
+
+        Vector4 Sample(Vector3 _point, float _level, float _time) const {
+            float height = _level;
+            Vector3 normal(0, 1, 0);
+            for (const auto& band : Bands())
+            {
+                const float phase = _point.x * band.x + _point.z * band.y - _time * band.z;
+                height += std::sin(phase) * band.w;
+                const float slope = std::cos(phase) * band.w;
+                normal.x -= slope * band.x;
+                normal.z -= slope * band.y;
+            }
+            return Vector4(glm::normalize(normal), height);
+        }
+
+        // Four waterline samples give heave, pitch and roll at the same instant.
+        Vector3 SampleHull(Vector3 _center, float _level, float _time, float _heading,
+                           float _length, float _beam) const {
+            const Vector3 forward(-std::sin(_heading), 0, -std::cos(_heading));
+            const auto bow = forward * (.5f * _length);
+            const auto side = glm::cross(forward, Vector3(0, 1, 0)) * (.5f * _beam);
+            const float front = Sample(_center + bow, _level, _time).w;
+            const float back = Sample(_center - bow, _level, _time).w;
+            const float right = Sample(_center + side, _level, _time).w;
+            const float left = Sample(_center - side, _level, _time).w;
+            return Vector3((front + back + right + left) * .25f,
+                std::atan2(front - back, _length), std::atan2(right - left, _beam));
+        }
+    };
+}

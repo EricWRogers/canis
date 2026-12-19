@@ -1,3 +1,4 @@
+#include <Canis/TerrainStream.hpp>
 #include <Canis/ECS/Systems/JoltPhysics3DSystem.hpp>
 
 #include <Canis/AssetManager.hpp>
@@ -556,7 +557,12 @@ namespace Canis
 
                 std::vector<Vector3> vertices = {};
                 std::vector<u32> indices = {};
-                if (!model->BuildTriangleMesh(vertices, indices, nodeIndex, applyNodeTransform) || indices.size() < 3)
+                TerrainAsset* surface = nullptr;
+                if (_meshCollider->useAttachedModel && _registry.all_of<TerrainStream, Terrain>(_entityHandle))
+                    surface = AssetManager::GetTerrain(AssetManager::ResolvePath(_registry.get<Terrain>(_entityHandle).terrain));
+                const bool built = surface ? BuildTerrainCollision(*surface, vertices, indices)
+                    : model->BuildTriangleMesh(vertices, indices, nodeIndex, applyNodeTransform);
+                if (!built || indices.size() < 3)
                 {
                     Debug::Log("Jolt MeshCollider shape error: source model has no triangle mesh.");
                     return nullptr;

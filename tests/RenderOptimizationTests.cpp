@@ -1084,6 +1084,9 @@ static void OverlayDepthIsolation(Window& window) {
 
     window.SetRenderSize(320,120);
     scene.SetEditorCamera2DOverride(glm::ortho(-160.f,160.f,-60.f,60.f,-100.f,100.f),{0,0});
+    Check(glm::distance(canvasRect.GetResolvedSize(),Vector2(320,120))<.001f,
+          "Constant pixel canvas changed scale in the narrow Scene panel");
+    settings.scaleMode = CanvasScaleMode::SCALE_WITH_SCREEN_WIDTH;
     Check(glm::distance(canvasRect.GetResolvedSize(),Vector2(160,120))<.001f,
           "Narrow Scene panel did not fit the full reference canvas");
     glViewport(0,0,320,120);glDepthMask(GL_TRUE);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);

@@ -1,3 +1,4 @@
+#include <Canis/WaterSurface.hpp>
 #include <Canis/ProbeLightingGLSL.hpp>
 #include <Canis/SkinningGLSL.hpp>
 #include <Canis/DirectLightingGLSL.hpp>
@@ -150,6 +151,9 @@ namespace Canis
         std::string expandedVertex = vertex;
         if (auto at = expandedVertex.find(skinMarker); at != std::string::npos)
             expandedVertex.replace(at, skinMarker.size(), SkinningGLSL);
+        const std::string waterMarker = "[CANIS WATER SURFACE]";
+        if (auto at = expandedVertex.find(waterMarker); at != std::string::npos)
+            expandedVertex.replace(at, waterMarker.size(), WaterSurfaceGLSL);
         m_vertexSource = expandedVertex;
         CompileShaderSource(expandedVertex, name+":vertex", m_vertexShaderId);
         std::string expandedFragment=fragment;

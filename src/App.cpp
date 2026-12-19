@@ -1,3 +1,4 @@
+#include <Canis/WaterSurface.hpp>
 #if CANIS_MCP
 #include "../tools/mcp/Bridge.hpp"
 #endif
@@ -46,6 +47,7 @@
 #include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 #include <Canis/VFX/Trails.hpp>
 #include <Canis/Terrain.hpp>
+#include <Canis/TerrainStream.hpp>
 #include <Canis/TileMap2D.hpp>
 #include <Canis/Blockout.hpp>
 
@@ -5272,6 +5274,7 @@ namespace Canis
                     if (terrain.runtimeModelId >= 0)
                         AssetManager::FreeModel(terrain.runtimeModelId);
                 }
+                _entity.RemoveComponent<TerrainStream>();
                 _entity.RemoveComponent<Terrain>();
             },
             .Get = [this](Entity &_entity) -> void* { return _entity.HasComponent<Terrain>() ? (void*)(&_entity.GetComponent<Terrain>()) : nullptr; },
@@ -5287,6 +5290,8 @@ namespace Canis
                     }
                     if (terrainUUID != UUID(0))
                         comp["TerrainAsset"] = static_cast<uint64_t>(terrainUUID);
+                    if (_entity.HasComponent<TerrainStream>())
+                        comp["streaming"] = true;
                     _node["Canis::Terrain"] = comp;
                 }
             },
@@ -5296,6 +5301,10 @@ namespace Canis
                     return;
 
                 auto &terrain = *_entity.AddComponent<Terrain>();
+                if (comp["streaming"].as<bool>(false))
+                    _entity.AddComponent<TerrainStream>();
+                else if (_entity.HasComponent<TerrainStream>())
+                    _entity.RemoveComponent<TerrainStream>();
                 terrain.terrain = comp["TerrainAsset"].as<TerrainAssetHandle>(TerrainAssetHandle{});
 
                 RebuildTerrainEntity(_entity);
@@ -5305,6 +5314,15 @@ namespace Canis
                 if (terrain == nullptr)
                     return;
 
+                bool streaming = _entity.HasComponent<TerrainStream>();
+                if (ImGui::Checkbox("Stream terrain detail", &streaming))
+                {
+                    if (streaming)
+                        _entity.AddComponent<TerrainStream>();
+                    else
+                        _entity.RemoveComponent<TerrainStream>();
+                    _editor.RebuildTerrainEntity(_entity);
+                }
                 if (_editor.InputTerrainAsset("Terrain Data", _conf.name.c_str(), terrain->terrain))
                     _editor.RebuildTerrainEntity(_entity);
 
@@ -5395,6 +5413,41 @@ namespace Canis
         };
 
         RegisterScript(terrainConf);
+
+        ComponentConf waterConf = {
+            .name = WaterSurface::ScriptName,
+            .Construct = nullptr,
+            .Add = [](Entity& _entity) {
+                _entity.GetOrAddComponent<Transform>();
+                _entity.GetOrAddComponent<WaterSurface>();
+            },
+            .Has = [](Entity& _entity) { return _entity.HasComponent<WaterSurface>(); },
+            .Remove = [](Entity& _entity) { _entity.RemoveComponent<WaterSurface>(); },
+            .Get = [](Entity& _entity) -> void* { return _entity.TryGetComponent<WaterSurface>(); },
+            .Encode = [](YAML::Node& _node, Entity& _entity) {
+                if (auto* water = _entity.TryGetComponent<WaterSurface>())
+                {
+                    auto data = _node[WaterSurface::ScriptName];
+                    data["amplitude"] = water->amplitude;
+                    data["speed"] = water->speed;
+                }
+            },
+            .Decode = [](YAML::Node& _node, Entity& _entity, bool) {
+                if (auto data = _node[WaterSurface::ScriptName])
+                {
+                    _entity.GetOrAddComponent<Transform>();
+                    auto& water = _entity.GetOrAddComponent<WaterSurface>();
+                    water.amplitude = data["amplitude"].as<float>(1);
+                    water.speed = data["speed"].as<float>(1);
+                }
+            },
+            .DrawInspector = [](Editor&, Entity& _entity, const ScriptConf&) {
+                auto& water = _entity.GetComponent<WaterSurface>();
+                ImGui::DragFloat("Amplitude", &water.amplitude, 0.01f, 0, 10);
+                ImGui::DragFloat("Wave speed", &water.speed, 0.01f, 0, 10);
+            },
+        };
+        RegisterComponent(waterConf);
 
         ScriptConf cameraConf = {
             .name = "Canis::Camera",
