@@ -1892,7 +1892,22 @@ static void StaticShadowBaking(Window& window) {
     Check(!renderer.HasStaticShadowCache(),"Explicit shadow rebuild did not invalidate cache");
     draw(true);Check(renderer.HasStaticShadowCache(),"Explicit shadow rebuild did not refill cache");
     auto verify=[&]() {auto a=draw(true);auto b=draw(false);Check(a==b,"Static shadow invalidation/composition differs from uncached rendering");};
-    draw(true);moving.GetComponent<Transform>().position.x=-.2f;verify();
+    // Save a large footprint, shrink inside it, move within the saved area,
+    // then expand across its edge. Compare each chain against a fresh draw.
+    auto &pose = moving.GetComponent<Transform>();
+    pose.scale = Vector3(.85f);
+    draw(true);
+    pose.scale = Vector3(.25f);
+    verify();
+    draw(true);
+    pose.position.x = .52f;
+    verify();
+    draw(true);
+    pose.scale = Vector3(.85f);
+    draw(true);
+    pose.scale = Vector3(.25f);
+    pose.position.x = -.2f;
+    verify();
     draw(true);
     moving.GetComponent<Transform>().position.x=1.8f;
     draw(true);

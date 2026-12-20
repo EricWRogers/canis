@@ -13,6 +13,9 @@ namespace Canis::RenderMetrics
     namespace {
         Frame current,latest;
         uint64_t start=0,presentStart=0,nextFrame=0;
+        // Interval between render starts includes simulation, presentation
+        // and frame limiting. The first frame has no previous timestamp.
+        double frameIntervalMs = -1;
         bool shadow=false,active=false;
         constexpr size_t MaxPasses=128;
         struct Query {
@@ -90,7 +93,9 @@ namespace Canis::RenderMetrics
     }
     void BeginFrame() {
         current={};current.id=++nextFrame;current.gpuMs=-1;active=true;shadow=false;issued=nullptr;depth=0;
+        const uint64_t previousStart = start;
         start=SDL_GetTicksNS();
+        frameIntervalMs = previousStart ? double(start - previousStart) / 1e6 : -1;
 #ifndef __EMSCRIPTEN__
         if (GLEW_VERSION_3_3 || GLEW_ARB_timer_query) {
             std::vector<PassFrame> completed;
@@ -137,12 +142,12 @@ namespace Canis::RenderMetrics
             outputOpened=true;
             if (const char* path=std::getenv("CANIS_RENDER_METRICS_OUTPUT")) {
                 output.open(path);
-                if (output) output<<"frame,cpu_submit_ms,present_ms,gpu_frame,gpu_ms,model_draws,shadow_draws,instances,triangles,culled,shadow_culled,instance_upload_bytes,instance_cache_hits,batch_builds,room_culled_instances,lod0_triangles,lod1_triangles,lod2_triangles,lod3_triangles,lod_culled,skin_upload_bytes,skin_cache_hits,entities\n";
+                if (output) output<<"frame,cpu_submit_ms,present_ms,gpu_frame,gpu_ms,model_draws,shadow_draws,instances,triangles,culled,shadow_culled,instance_upload_bytes,instance_cache_hits,batch_builds,room_culled_instances,lod0_triangles,lod1_triangles,lod2_triangles,lod3_triangles,lod_culled,skin_upload_bytes,skin_cache_hits,entities,frame_interval_ms\n";
             }
         }
         if (output.is_open() && output) output<<current.id<<','<<current.cpuSubmitMs<<','<<current.presentMs<<','<<current.gpuFrame<<','
             <<current.gpuMs<<','<<current.draws<<','<<current.shadowDraws<<','<<current.instances<<','<<current.triangles<<','
-            <<current.culled<<','<<current.shadowCulled<<','<<current.instanceUploadBytes<<','<<current.instanceCacheHits<<','<<current.batchBuilds<<','<<current.roomCulledInstances<<','<<current.lodTriangles[0]<<','<<current.lodTriangles[1]<<','<<current.lodTriangles[2]<<','<<current.lodTriangles[3]<<','<<current.lodCulled<<','<<current.skinUploadBytes<<','<<current.skinCacheHits<<','<<current.entities<<'\n';
+            <<current.culled<<','<<current.shadowCulled<<','<<current.instanceUploadBytes<<','<<current.instanceCacheHits<<','<<current.batchBuilds<<','<<current.roomCulledInstances<<','<<current.lodTriangles[0]<<','<<current.lodTriangles[1]<<','<<current.lodTriangles[2]<<','<<current.lodTriangles[3]<<','<<current.lodCulled<<','<<current.skinUploadBytes<<','<<current.skinCacheHits<<','<<current.entities<<','<<frameIntervalMs<<'\n';
     }
     static int lodLevel=-1;
     void SetLODLevel(int level) { lodLevel=level; }
@@ -158,6 +163,7 @@ namespace Canis::RenderMetrics
             q={};
         }
 #endif
+        start = 0;
         history.clear();latestPasses={};latest={};
         if(output.is_open())output.close();outputOpened=false;active=false;issued=nullptr;
     }

@@ -1371,8 +1371,9 @@ namespace Canis
             }
         const bool cacheHit=cacheEnabled && _map.cacheValid && staticCasters==_map.cachedCasters &&
             _map.matrix==_map.cacheMatrix && _map.cacheProgram==m_shadowShader->GetProgramID();
-        // The main map retains static depth outside the dynamic casters.
-        // Restore last frame's footprint before saving this frame's footprint.
+        // Outside the dynamic footprint the main map still contains static depth.
+        // Restore the old footprint before drawing this frame's moving casters.
+        const glm::ivec4 previousRect = _map.dynamicRect;
         auto copyDepth = [&](GLuint source, GLuint destination, glm::ivec4 rect) {
             if (rect.x >= rect.z || rect.y >= rect.w)
                 return;
@@ -1424,7 +1425,15 @@ namespace Canis
         // Cache contains only static depth; dynamic casters are composed every frame.
         for(int phase=0;phase<2;++phase) {
         if (phase == 1 && cacheEnabled)
-            copyDepth(_map.framebuffer, _map.cacheFramebuffer, _map.dynamicRect);
+        {
+            // A cache hit preserves static depth everywhere in the previous
+            // rectangle, even after restoring it to the main framebuffer.
+            const glm::ivec4 rect = _map.dynamicRect;
+            const bool covered = cacheHit && rect.x >= previousRect.x && rect.y >= previousRect.y &&
+                rect.z <= previousRect.z && rect.w <= previousRect.w;
+            if (!covered)
+                copyDepth(_map.framebuffer, _map.cacheFramebuffer, rect);
+        }
         if(phase==0 && cacheHit)continue;
         shadowBatches.clear();
         size_t candidateIndex=0;
