@@ -1,3 +1,4 @@
+#include <Canis/CameraFocus.hpp>
 #include <Canis/WaterSurface.hpp>
 #include <Canis/TileMap2D.hpp>
 #include <Canis/LightingBake.hpp>
@@ -52,7 +53,10 @@ namespace
                 if (conf.name == name && conf.kind == RegistryEntryKind::Component) return conf;
             throw std::invalid_argument("Unknown native component: " + name);
         }
-        template<class T> void Removed(entt::registry&, entt::entity entity) {
+        template<class T> void Removed(entt::registry& registry, entt::entity entity) {
+            if constexpr (std::is_same_v<T, Camera>)
+                if (registry.try_get<CameraFocus>(entity))
+                    registry.remove<CameraFocus>(entity);
             const auto identity = static_cast<uint32_t>(entity);
             if constexpr (std::is_same_v<T, Transform>) transformTokens.erase(identity);
             else componentTokens.erase({identity, T::ScriptName});
@@ -642,6 +646,20 @@ void RegisterSceneBindings(App& app)
             if (!all) break;
         }
         return results.dump();
+    });
+    bindings.Method(owner, "Camera", "SetFocusSphere", [context](uint64_t id, Vector4 sphere) {
+        Finite(Vector3(sphere));
+        if (!std::isfinite(sphere.w) || sphere.w < 0)
+            throw std::invalid_argument("Camera focus radius must be finite and nonnegative");
+
+        auto entity = context->Resolve(id);
+        if (!entity.TryGetComponent<Camera>())
+            throw std::runtime_error("Camera focus requires a camera");
+        auto& registry = context->app.scene.GetRegistry();
+        if (sphere.w == 0)
+            registry.remove<CameraFocus>(entity.GetHandle());
+        else
+            registry.get_or_emplace<CameraFocus>(entity.GetHandle()).sphere = sphere;
     });
     bindings.Method(owner, "Scene", "AmbientLight", [context]() -> Vector4 {
         return context->app.scene.GetEnvironmentAmbientLight();

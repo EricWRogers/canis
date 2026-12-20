@@ -617,6 +617,26 @@ void main(){
     std::filesystem::remove_all(root);
 }
 
+static void ClipDistanceState() {
+    const std::string fragment = "[OPENGL VERSION]\nout vec4 color;void main(){color=vec4(1);}";
+    Shader cut, plain;
+    cut.CompileSource(R"([OPENGL VERSION]
+// CANIS_CLIP_DISTANCE_0
+layout(location=0) in vec3 p;
+void main(){gl_Position=vec4(p,1);gl_ClipDistance[0]=p.x;}
+)", fragment, "clip distance");
+    cut.Link();
+    plain.CompileSource("[OPENGL VERSION]\nvoid main(){gl_Position=vec4(1);}", fragment, "uncut");
+    plain.Link();
+    cut.Use();
+    Check(glIsEnabled(GL_CLIP_DISTANCE0), "Clip plane did not activate");
+    plain.Use();
+    Check(!glIsEnabled(GL_CLIP_DISTANCE0), "Clip plane leaked into a temporary pass");
+    cut.Use();
+    cut.UnUse();
+    Check(!glIsEnabled(GL_CLIP_DISTANCE0), "Clip plane leaked after unbind");
+}
+
 static void SinglePassPixels() {
     if(!GLEW_VERSION_4_1){std::cout<<"Single-pass test skipped: GL 4.1 unavailable\n";return;}
     Shader mono;
@@ -2599,6 +2619,7 @@ int main(int argc,char** argv) {
         model.Free();
         RoomOcclusion(window);
         StereoPreparation(window);
+        ClipDistanceState();
         SinglePassPixels();
         SoftDepthIntersections(window);
         VertexColorsSurviveInstancing();

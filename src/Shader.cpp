@@ -100,6 +100,7 @@ namespace Canis
     {
         m_path = name;
         const char* disabledStatic = std::getenv("CANIS_DISABLE_STATIC_SHADER_CAPABILITIES");
+        m_clipDistance0 = vertex.find("CANIS_CLIP_DISTANCE_0") != std::string::npos;
         m_staticBatching = vertex.find("CANIS_STATIC_BATCHING") != std::string::npos &&
             (!disabledStatic || std::string(disabledStatic) != "1");
         m_vertexSource = vertex; m_fragmentSource = fragment;
@@ -361,6 +362,14 @@ namespace Canis
     void Shader::Use()
     {
         glUseProgram(m_programId);
+#ifndef __EMSCRIPTEN__
+        // Set the state on every bind, including temporary passes that replace
+        // an active shader without an intervening UnUse().
+        if (m_clipDistance0)
+            glEnable(GL_CLIP_DISTANCE0);
+        else
+            glDisable(GL_CLIP_DISTANCE0);
+#endif
 #if defined(__APPLE__)
         // Apple's driver needs complete active sampler resources even when a
         // uniform disables their branch. Actual scenario draws override this.
@@ -396,6 +405,10 @@ namespace Canis
 
     void Shader::UnUse()
     {
+#ifndef __EMSCRIPTEN__
+        if (m_clipDistance0)
+            glDisable(GL_CLIP_DISTANCE0);
+#endif
         glUseProgram(0);
     }
 

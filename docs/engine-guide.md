@@ -715,6 +715,25 @@ repeatability, parent activation, owner removal, and fast impacts on planes and
 native walls. Mesh/sprite transparency batching, billboard rendering, richer
 curves/shapes and GPU simulation remain separate scaling work for larger effects.
 
+## Camera subjects and vegetation
+
+A C# controller can call `camera.SetFocusSphere(worldCenter, radius)` when
+following a subject and `camera.ClearFocusSphere()` when leaving follow mode.
+The radius is in metres. This value belongs to the camera entity at runtime
+and does not move the camera, change physics or enter the scene file.
+
+Declare `uniform vec4 canisCameraFocus;` in a mesh shader to read the
+selected camera's sphere. The centre is in xyz and the radius in w. A
+zero radius disables the effect. Editor camera overrides, reflection
+probes and VR views also receive zero. Test w before displacing vertices.
+
+Desktop vertex shaders can opt into the first user clip distance with
+`// CANIS_CLIP_DISTANCE_0`. Write `gl_ClipDistance[0]` on every path.
+Positive values keep geometry, negative values cut it, and the rasterizer
+interpolates the boundary across each triangle. Guard the assignment with
+`#ifndef GL_ES` for WebGL. The clip applies to the bound program, so a
+separate shadow shader can keep the original canopy silhouette.
+
 ## Soft Intersections for Transparent Meshes
 
 A transparent material whose main shader declares an active `softSceneDepth`

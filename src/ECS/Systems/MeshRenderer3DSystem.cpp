@@ -1,3 +1,4 @@
+#include <Canis/CameraFocus.hpp>
 #include <Canis/EnvironmentPreview.hpp>
 #include <Canis/WaterSurface.hpp>
 #include <Canis/TerrainStream.hpp>
@@ -1856,6 +1857,7 @@ namespace Canis
         Matrix4 projection = Matrix4(1.0f);
         Matrix4 view = Matrix4(1.0f);
         Vector3 cameraPosition = Vector3(0.0f, 0.0f, 0.0f);
+        Vector4 cameraFocus(0.f);
         uint64_t selectedCameraKey=0;
         float cameraNearClip = 0.1f;
         float cameraFarClip = 100.0f;
@@ -1928,6 +1930,9 @@ namespace Canis
             projection = glm::perspective(DEG2RAD * camera->fovDegrees, aspect, camera->nearClip, camera->farClip);
             cameraNearClip = camera->nearClip;
             cameraFarClip = camera->farClip;
+
+            if (auto* focus = _registry.try_get<CameraFocus>(entt::entity(selectedCameraKey - 1)))
+                cameraFocus = focus->sphere;
 
             const Vector3 eye = cameraTransform->GetGlobalPosition();
             const Vector3 target = eye + cameraTransform->GetForward();
@@ -2156,6 +2161,7 @@ namespace Canis
                     }
                 }
                 currentShader->SetVec3("cameraPosition", cameraPosition);
+                currentShader->SetVec4("canisCameraFocus", cameraFocus);
                 currentShader->SetVec4("nearestWaterWake", nearestWake);
                 currentShader->SetFloat("softTime", m_effectTime);
                 currentShader->SetFloat("simulationTime", float(EnvironmentPreview::RenderTime(*scene)));

@@ -74,6 +74,7 @@ namespace Canis
         bool m_stereoAttempted = false;
         bool m_gpuSkinning = false;
         bool m_staticBatching = false;
+        bool m_clipDistance0 = false;
         unsigned int m_defaultSkinPalette = 0;
 #if defined(__APPLE__)
         unsigned int m_defaultScenarioBuffer = 0;

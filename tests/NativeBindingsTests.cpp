@@ -1,3 +1,5 @@
+#include <Canis/CameraFocus.hpp>
+#include <limits>
 #include <Canis/Scripting/NativeBindings.hpp>
 #include <Canis/Scripting/WebBindings.hpp>
 #include <Canis/External/tinygltf/json.hpp>
@@ -113,6 +115,24 @@ int main()
         entity->AddComponent<Transform>();
         auto name = Encode(std::string("BoundEntity"));
         auto handle = registry.Invoke("Scene.Find",{&name,1});
+        entity->AddComponent<Camera>();
+        auto setFocus = [&](Vector4 sphere) {
+            std::array args{handle, Encode(sphere)};
+            registry.Invoke("Camera.SetFocusSphere", args);
+        };
+        auto& world = app.scene.GetRegistry();
+        const auto camera = entity->GetHandle();
+        const Vector4 subject(3, 2, 4, .8f);
+        setFocus(subject);
+        Throws([&] { setFocus(Vector4(0, 0, 0, -1)); });
+        Throws([&] { setFocus(Vector4(std::numeric_limits<float>::infinity(), 0, 0, 1)); });
+        Check(world.get<CameraFocus>(camera).sphere == subject, "Invalid focus overwrote camera subject");
+        setFocus(Vector4(0));
+        Check(!world.try_get<CameraFocus>(camera), "Clear left the focus sphere attached");
+        setFocus(subject);
+        world.remove<Camera>(camera);
+        Check(!world.try_get<CameraFocus>(camera), "Replacement camera inherited focus");
+
         std::array move{handle, Encode(Vector3(1,2,3))};
         registry.Invoke("Transform.SetPosition",move);
         Check(entity->GetComponent<Transform>().position == Vector3(1,2,3),"Managed facade did not write native ECS");
