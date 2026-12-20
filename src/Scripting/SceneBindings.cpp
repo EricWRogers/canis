@@ -1,3 +1,4 @@
+#include <Canis/FootPlacement.hpp>
 #include <Canis/CameraFocus.hpp>
 #include <Canis/WaterSurface.hpp>
 #include <Canis/TileMap2D.hpp>
@@ -54,6 +55,9 @@ namespace
             throw std::invalid_argument("Unknown native component: " + name);
         }
         template<class T> void Removed(entt::registry& registry, entt::entity entity) {
+            if constexpr (std::is_same_v<T, Animator>)
+                if (registry.try_get<FootPlacement>(entity))
+                    registry.remove<FootPlacement>(entity);
             if constexpr (std::is_same_v<T, Camera>)
                 if (registry.try_get<CameraFocus>(entity))
                     registry.remove<CameraFocus>(entity);
@@ -447,6 +451,30 @@ void RegisterSceneBindings(App& app)
             throw std::invalid_argument("Volume must be finite");
         GetProjectConfig().volume = std::clamp(volume, 0.f, 1.f);
         AudioManager::RefreshMixLevels();
+    });
+    bindings.Method(owner, "Animator", "SetFootPlacement", [context](uint64_t id, uint64_t terrain,
+        std::string pelvis, std::string leftEnd, std::string leftFoot,
+        std::string rightEnd, std::string rightFoot, float soleHeight) {
+        context->Component<Animator>(id);
+        context->Component<Terrain>(terrain);
+        if (!std::isfinite(soleHeight) || soleHeight < 0 || pelvis.empty() || leftEnd.empty() ||
+            leftFoot.empty() || rightEnd.empty() || rightFoot.empty())
+            throw std::invalid_argument("Foot placement needs named bones and a finite nonnegative sole height");
+        FootPlacement rig;
+        rig.terrain = context->Resolve(terrain).GetHandle();
+        rig.pelvis = pelvis;
+        rig.legs[0] = {leftEnd, leftFoot};
+        rig.legs[1] = {rightEnd, rightFoot};
+        rig.soleHeight = soleHeight;
+        context->app.scene.GetRegistry().emplace_or_replace<FootPlacement>(
+            context->Resolve(id).GetHandle(), std::move(rig));
+    });
+    bindings.Method(owner, "Animator", "SetFootPlacementWeight", [context](uint64_t id, float weight) {
+        context->Component<Animator>(id);
+        auto* rig = context->app.scene.GetRegistry().try_get<FootPlacement>(context->Resolve(id).GetHandle());
+        if (!rig || !std::isfinite(weight))
+            throw std::invalid_argument("Configure foot placement before supplying a finite weight");
+        rig->weight = std::clamp(weight, 0.f, 1.f);
     });
     bindings.Method(owner, "Animator", "SetBool", [context](uint64_t id, std::string name, bool value) {
         context->Component<Animator>(id).SetBool(name, value);

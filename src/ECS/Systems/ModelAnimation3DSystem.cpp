@@ -1,3 +1,4 @@
+#include <Canis/FootPlacement.hpp>
 #include <Canis/ECS/Systems/ModelAnimation3DSystem.hpp>
 
 #include <cmath>
@@ -193,7 +194,8 @@ namespace Canis
             else
                 modelAnimation.poseUpdateAccumulator = 0.0;
 
-            if (!modelAnimation.poseInitialized || animationChanged ||
+            auto* feet = _registry.try_get<FootPlacement>(entityHandle);
+            if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
                 transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
             {
                 if (!model->UpdateAnimation(
@@ -269,6 +271,22 @@ namespace Canis
                         layer.maskBones,
                         layer.maskWeights,
                         layer.additive);
+                }
+
+                if (feet && feet->weight > 0 && _registry.valid(feet->terrain))
+                {
+                    auto* ground = _registry.try_get<Terrain>(feet->terrain);
+                    auto* transform = _registry.try_get<Transform>(entityHandle);
+                    auto* terrainTransform = _registry.try_get<Transform>(feet->terrain);
+                    const auto path = ground ? AssetManager::ResolvePath(ground->terrain) : std::string();
+                    const auto* surface = path.empty() ? nullptr : AssetManager::GetTerrain(path);
+                    if (surface && terrainTransform && transform)
+                    {
+                        if (modelAnimation.baseLocalNodeMatrices.empty())
+                            modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
+                        feet->Apply(*model, animationModelId, modelAnimation.pose,
+                            transform->GetModelMatrix(), *surface, terrainTransform->GetModelMatrix());
+                    }
                 }
 
                 modelAnimation.poseInitialized = true;

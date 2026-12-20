@@ -14,6 +14,24 @@ public sealed class BakeLight : NativeComponent { }
 
 public sealed partial class Animator
 {
+    /// <summary>Fit a two-legged rig with independent foot controls to upright terrain.
+    /// The pelvis must directly parent both thighs. Each ankle marker is a child
+    /// of the shin. Sole height is the ankle height above level ground in metres.</summary>
+    public void SetFootPlacement(Terrain _terrain, string _pelvis, string _leftAnkle,
+        string _leftFoot, string _rightAnkle, string _rightFoot, float _soleHeight)
+    {
+        Validate();
+        NativeBridge.Call("Animator.SetFootPlacement", entity.handle, _terrain.entity.handle,
+            _pelvis, _leftAnkle, _leftFoot, _rightAnkle, _rightFoot, _soleHeight);
+    }
+
+    /// <summary>Blend between authored motion (zero) and terrain contact (one).</summary>
+    public void SetFootPlacementWeight(float _weight)
+    {
+        Validate();
+        NativeBridge.Call("Animator.SetFootPlacementWeight", entity.handle, _weight);
+    }
+
     public void SetBool(string _name, bool _value)
     {
         Validate();

@@ -1,3 +1,4 @@
+#include <Canis/FootPlacement.hpp>
 #include <Canis/App.hpp>
 #include <Canis/AssetManager.hpp>
 #include <Canis/Components.hpp>
@@ -226,9 +227,57 @@ static void Layers()
     a.playing=true; f.Tick(.2f); poses.Update(f.app.scene.GetRegistry(),.2f);
     Near(modelAnimation.transitionElapsed,.4f,"base model blend resumes");
 }
+static void Feet()
+{
+    Fixture f;
+    const auto path = (f.root/"biped.gltf").string();
+    std::ofstream(path) << R"({"asset":{"version":"2.0"},"nodes":[
+        {"name":"Pelvis","translation":[0,1,0],"children":[1,4]},
+        {"translation":[-0.2,0,0],"children":[2]},
+        {"translation":[0,-0.5,0.05],"children":[3]},
+        {"name":"LeftEnd","translation":[0,-0.5,-0.05]},
+        {"translation":[0.2,0,0],"children":[5]},
+        {"translation":[0,-0.5,0.05],"children":[6]},
+        {"name":"RightEnd","translation":[0,-0.5,-0.05]},
+        {"name":"Left","translation":[-0.2,0,0]},
+        {"name":"Right","translation":[0.2,0,0]}],
+        "scenes":[{"nodes":[0,7,8]}],"scene":0})";
+    ModelAsset model;
+    Check(model.Load(path), "load biped");
+    ModelAsset::Pose3D pose;
+    model.ResetPose(pose);
+    TerrainAsset slope;
+    slope.size = Vector2(2);
+    slope.cellSize = 1;
+    slope.heights = {-.4f,0,.4f, -.4f,0,.4f, -.4f,0,.4f};
+    FootPlacement rig;
+    rig.pelvis = "Pelvis";
+    rig.legs[0] = {"LeftEnd","Left"};
+    rig.legs[1] = {"RightEnd","Right"};
+    auto solve = [&]() { return rig.Apply(model, 1, pose, Matrix4(1), slope, Matrix4(1)); };
+    rig.weight = 0;
+    const auto original = pose.localNodeMatrices;
+    Check(!solve() && pose.localNodeMatrices == original, "disabled placement preserves pose");
+    rig.weight = 1;
+    Check(solve(), "solve biped");
+    auto point = [&](int i) { return Vector3(pose.globalNodeMatrices[i][3]); };
+    Near(point(7).y, -.08f, "downhill foot");
+    Near(point(8).y, .08f, "uphill foot");
+    Near(glm::distance(point(7), point(3)), 0, "left ankle remains attached");
+    Near(glm::distance(point(8), point(6)), 0, "right ankle remains attached");
+    Near(glm::distance(point(4), point(5)), std::sqrt(.2525f), "thigh length");
+    Near(glm::distance(point(5), point(6)), std::sqrt(.2525f), "shin length");
+    Check(point(0).y < .94f, "pelvis dropped for downhill reach");
+    Near(pose.globalNodeMatrices[8][1].x, -.4f/std::sqrt(1.16f), "sole follows slope normal");
+    rig.model = -1;
+    rig.legs[0].ankle = "Missing";
+    const auto placed = pose.localNodeMatrices;
+    Check(!solve() && pose.localNodeMatrices == placed, "missing marker preserves pose");
+}
+
 int main()
 {
-    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); }
+    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); }
     catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Animator API, playback, conditions, transitions and layer runtime passed\n";
 }
