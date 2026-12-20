@@ -72,6 +72,20 @@ int main()
         P::SaveToFile();
         P::LoadFromFile();
         Check(!P::HasKey("bool"), "DeleteAll did not persist");
+        // App continues after a startup parse error. A later save or shutdown
+        // flush must not overwrite a store we never successfully opened.
+        std::ofstream(path) << "[broken";
+        rejected = false;
+        try { P::Init("Canis", "Test", path.string()); }
+        catch (const std::exception&) { rejected = true; }
+        Check(rejected, "Corrupt preferences accepted at startup");
+        P::SetInt("new", 1);
+        rejected = false;
+        try { P::SaveToFile(); }
+        catch (const std::runtime_error&) { rejected = true; }
+        std::string original;
+        std::getline(std::ifstream(path), original);
+        Check(rejected && original == "[broken", "Failed startup allowed a destructive flush");
         P::Init("Canis", "Other", (root / "other.yaml").string());
         Check(!P::HasKey("text|key"), "Preference stores leaked into each other");
         std::filesystem::remove_all(root);

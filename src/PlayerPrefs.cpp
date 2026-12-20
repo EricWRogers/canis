@@ -34,7 +34,17 @@ namespace Canis::PlayerPrefs
             path = std::filesystem::path(directory) / "player-prefs.yaml";
             SDL_free(directory);
         }
-        LoadFromFile();
+        try
+        {
+            LoadFromFile();
+        }
+        catch (...)
+        {
+            // The game can keep running with defaults. Never flush those
+            // defaults over a store that failed to open at startup.
+            path.clear();
+            throw;
+        }
     }
 
     bool HasKey(const std::string& key) { return values.contains(key); }

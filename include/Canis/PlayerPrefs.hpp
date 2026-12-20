@@ -4,6 +4,7 @@
 namespace Canis::PlayerPrefs
 {
     // Main-thread service. Init loads from SDL's per-user directory unless a file is supplied.
+    // If Init fails, saving is disabled until a successful Init.
     void Init(const std::string& organization, const std::string& app, const std::string& file = "");
     bool HasKey(const std::string& key);
     std::string GetString(const std::string& key, const std::string& fallback = "");
