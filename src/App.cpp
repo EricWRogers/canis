@@ -977,6 +977,12 @@ namespace Canis
 
             if (const YAML::Node gamepad = data["gamepad"]; gamepad && gamepad.IsMap())
             {
+                if (gamepad["family"])
+                {
+                    const auto family = ToLower(gamepad["family"].as<std::string>());
+                    _input.SetSyntheticGamepadFamily(family == "xbox" ? XBOX :
+                        family == "playstation" ? PLAYSTATION : family == "switch" ? NINTENDO : UNKNOWN);
+                }
                 if(gamepad["connected"])_input.SetSyntheticGamepadConnected(gamepad["connected"].as<bool>());
                 Vector2 value = {};
                 if (ReadVector2(gamepad["leftStick"], value))

@@ -909,6 +909,17 @@ void RegisterSceneBindings(App& app)
     bindings.Method(owner, "Transform", "SetScale", [context](uint64_t id, Vector3 scale)
     { Finite(scale); context->Component<Transform>(id).scale = scale; });
     bindings.Method(owner, "Presentation", "SetColor", [context](uint64_t id, Vector4 color) { context->Component<Model>(id).color = color; });
+    bindings.Method(owner, "Presentation", "SetSpriteTexture", [context](uint64_t id, uint64_t texture) {
+        auto &sprite = context->Component<Sprite2D>(id);
+        const auto &paths = AssetManager::GetAssetLibrary().uuidAssetPath;
+        const auto entry = paths.find(UUID(texture));
+        if (entry == paths.end())
+            throw std::invalid_argument("Unknown sprite texture");
+        const auto *meta = AssetManager::GetMetaFile(entry->second);
+        if (!meta || meta->type != MetaFileAsset::TEXTURE)
+            throw std::invalid_argument("Sprite2D requires a texture asset");
+        sprite.textureHandle = AssetManager::GetTextureHandle(entry->second);
+    });
     bindings.Method(owner, "Presentation", "SetText", [context](uint64_t id, std::string text) { context->Component<Text>(id).SetText(text); });
     bindings.Method(owner, "Presentation", "PlaySound", [](std::string path, float volume) { AudioManager::PlaySFX(path, std::clamp(volume, 0.f, 1.f)); });
     bindings.Method(owner, "Input", "Key", [&app](std::string name) -> bool

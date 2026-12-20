@@ -134,6 +134,16 @@ public static class SceneExtensions
         NativeBridge.Call("ParticleEmitter.Stop", _emitter.entity.handle);
 }
 
+public static class SpriteExtensions
+{
+    /// <summary>Replace a sprite's texture without changing its UV rectangle, tint or layout.</summary>
+    public static void SetTexture(this Sprite2D _sprite, TextureAsset _texture)
+    {
+        ArgumentNullException.ThrowIfNull(_texture);
+        NativeBridge.Call("Presentation.SetSpriteTexture", _sprite.entity.handle, _texture.uuid);
+    }
+}
+
 /// <summary>Crop a bottom-anchored sprite using its authored layout and UV rectangle.</summary>
 public sealed class VerticalFill
 {

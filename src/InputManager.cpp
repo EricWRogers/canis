@@ -16,6 +16,10 @@ namespace Canis
 {
     namespace
     {
+        // Physical SDL IDs occupy the low 32 bits. A pad disconnect must leave
+        // keyboard and mouse events from the same replay frame intact.
+        constexpr uint64_t ReplayGamepadSource = uint64_t(1) << 40;
+
         Uint32 GetEventWindowID(const SDL_Event& _event)
         {
             if (_event.type >= SDL_EVENT_WINDOW_FIRST && _event.type <= SDL_EVENT_WINDOW_LAST)
@@ -83,11 +87,13 @@ namespace Canis
     void InputManager::ClearSyntheticState(InputCancellation reason)
     {
         m_actions.RemoveSource(1, reason);
+        m_actions.RemoveSource(ReplayGamepadSource, reason);
         m_syntheticKeys.clear(); m_previousSyntheticKeys.clear();
         m_syntheticLeftClick = m_previousSyntheticLeftClick = false;
         m_syntheticRightClick = m_previousSyntheticRightClick = false;
         m_syntheticGamepad = {}; m_previousSyntheticGamepad = {};
         m_syntheticGamepadEnabled = false;
+        m_syntheticFamily = UNKNOWN;
         m_syntheticScrollVertical = 0;
     }
 
@@ -115,10 +121,20 @@ namespace Canis
         else if(m_windowWasBackgrounded)m_resumeFrameResetRequested=true;
         m_windowWasBackgrounded=!focused;
     }
+    void InputManager::SetSyntheticGamepadFamily(GameControllerType _family)
+    {
+        m_syntheticFamily = _family;
+    }
+
     void InputManager::SetSyntheticGamepadConnected(bool connected)
     {
-        if(!connected)ClearSyntheticState(InputCancellation::Disconnected);
-        else m_syntheticGamepadEnabled=true;
+        m_syntheticGamepadEnabled = connected;
+        if (!connected)
+        {
+            m_actions.RemoveSource(ReplayGamepadSource, InputCancellation::Disconnected);
+            m_syntheticGamepad = m_previousSyntheticGamepad = {};
+            m_syntheticFamily = UNKNOWN;
+        }
     }
 
     void InputManager::SetSyntheticKey(unsigned int _keyID, bool _down)
@@ -162,7 +178,7 @@ namespace Canis
     {
         m_syntheticGamepadEnabled = true;
         for (const auto& c : InputControls()) if (c.button && (_button & c.button))
-            m_actions.Record(c.path, Vector2(_down ? 1.0f : 0.0f, 0), 1);
+            m_actions.Record(c.path, Vector2(_down ? 1.0f : 0.0f, 0), ReplayGamepadSource);
         if (_down)
             m_syntheticGamepad.buttons |= _button;
         else
@@ -174,7 +190,7 @@ namespace Canis
     {
         m_syntheticGamepadEnabled = true;
         m_syntheticGamepad.leftStick = glm::clamp(_value, Vector2(-1.0f), Vector2(1.0f));
-        m_actions.Record("Gamepad/LeftStick", m_syntheticGamepad.leftStick, 1);
+        m_actions.Record("Gamepad/LeftStick", m_syntheticGamepad.leftStick, ReplayGamepadSource);
         m_lastInputDeviceType = InputDevice::GAMEPAD;
     }
 
@@ -182,7 +198,7 @@ namespace Canis
     {
         m_syntheticGamepadEnabled = true;
         m_syntheticGamepad.rightStick = glm::clamp(_value, Vector2(-1.0f), Vector2(1.0f));
-        m_actions.Record("Gamepad/RightStick", m_syntheticGamepad.rightStick, 1);
+        m_actions.Record("Gamepad/RightStick", m_syntheticGamepad.rightStick, ReplayGamepadSource);
         m_lastInputDeviceType = InputDevice::GAMEPAD;
     }
 
@@ -191,8 +207,8 @@ namespace Canis
         m_syntheticGamepadEnabled = true;
         m_syntheticGamepad.leftTrigger = glm::clamp(_left, 0.0f, 1.0f);
         m_syntheticGamepad.rightTrigger = glm::clamp(_right, 0.0f, 1.0f);
-        m_actions.Record("Gamepad/LeftTrigger", Vector2(m_syntheticGamepad.leftTrigger, 0), 1);
-        m_actions.Record("Gamepad/RightTrigger", Vector2(m_syntheticGamepad.rightTrigger, 0), 1);
+        m_actions.Record("Gamepad/LeftTrigger", Vector2(m_syntheticGamepad.leftTrigger, 0), ReplayGamepadSource);
+        m_actions.Record("Gamepad/RightTrigger", Vector2(m_syntheticGamepad.rightTrigger, 0), ReplayGamepadSource);
         m_lastInputDeviceType = InputDevice::GAMEPAD;
     }
 
@@ -912,6 +928,8 @@ namespace Canis
 
     GameControllerType InputManager::GetControllerType() const
     {
+        if (m_syntheticGamepadEnabled && m_syntheticFamily != UNKNOWN)
+            return m_syntheticFamily;
         return m_lastControllerID < m_gameControllers.size() ? m_gameControllers[m_lastControllerID].gameControllerType : UNKNOWN;
     }
 

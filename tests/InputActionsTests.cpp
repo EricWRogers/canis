@@ -253,6 +253,18 @@ int main()
     manager.BeginSyntheticInputFrame(); manager.SetSyntheticKey(Key::SPACE,true); manager.SetSyntheticKey(Key::SPACE,false);
     manager.EvaluateActions();
     Check(manager.Action(ActionId{1001}).pressed && manager.Action(ActionId{1001}).released,"Synthetic tap lost at frame boundary");
+    InputActionSystem shared; Setup(shared);
+    shared.Record("Keyboard/Space", {1,0}, 1);
+    shared.Record("Keyboard/W", {1,0}, 1);
+    shared.Record("Gamepad/South", {1,0}, 2);
+    shared.Evaluate(true);
+    shared.RemoveSource(2, InputCancellation::Disconnected);
+    shared.Evaluate(true);
+    Check(shared.Action({1001}).down && !shared.Action({1001}).canceled, "Disconnect interrupted held keyboard jump");
+    shared.RemoveSource(1, InputCancellation::Disconnected);
+    shared.Evaluate(true);
+    Check(shared.Action({1002}).canceled && !shared.Action({1002}).released, "Composite disconnect reported a release");
+
     InputActionSystem independent; Setup(independent);
     independent.Record("Keyboard/Space",{1,0},0); independent.Record("Keyboard/Space",{1,0},1); independent.Evaluate(true);
     independent.Record("Keyboard/Space",{0,0},1); independent.Evaluate(true);

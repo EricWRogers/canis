@@ -242,11 +242,21 @@ void InputActionSystem::RecordComponent(const std::string& path, float value, un
 }
 void InputActionSystem::RemoveSource(uint64_t source, InputCancellation reason)
 {
-    m_sources.erase(source); m_recorded.erase(source);
-    std::erase_if(m_events, [&](const auto& e){return e.source == source;});
-    for (auto& state : m_states) {
-        state.pending = reason; state.blocked = state.reactivating = true;
+    const bool removed = m_sources.erase(source) != 0;
+    for (size_t i = 0; i < m_states.size(); ++i)
+    {
+        auto &state = m_states[i];
+        // Keep a held action alive when another device still supplies it.
+        // Leave fresh presses queued for the normal evaluation below.
+        if (reason == InputCancellation::Disconnected &&
+            (!removed || !state.snapshot.down || ActionValue(m_document.actions[i]) != Vector2(0.0f)))
+            continue;
+
+        state.pending = reason;
+        state.blocked = state.reactivating = true;
     }
+    m_recorded.erase(source);
+    std::erase_if(m_events, [&](const auto &event) { return event.source == source; });
     for (auto& [id, controller] : m_controllers) if (id == source || (source == UINT64_MAX && controller.native))
         for (auto& state : controller.states) {
             state.pending = reason; state.blocked = state.reactivating = true;
@@ -308,29 +318,34 @@ Vector2 InputActionSystem::BindingValue(const InputBinding& b)
     else if (b.deadZone > 0) value *= (std::min(length,1.0f)-b.deadZone) / ((1.0f-b.deadZone)*length);
     return value * b.scale * (b.invert ? -1.0f : 1.0f);
 }
+Vector2 InputActionSystem::ActionValue(const InputActionDefinition& action)
+{
+    Vector2 value(0.0f); uint32_t winner = UINT32_MAX;
+    for (const auto& b : action.bindings) {
+        if (m_controllerSource && (b.scheme != InputScheme::Gamepad || m_nativeInput)) continue;
+        auto contribution = BindingValue(b);
+        if (action.type == ActionType::Button) {
+            const bool previous = m_thresholdDown[b.id];
+            const float magnitude = std::abs(contribution.x);
+            const bool down = previous ? magnitude > b.releaseThreshold : magnitude >= b.pressThreshold;
+            m_thresholdDown[b.id] = down; contribution = Vector2(down ? 1.0f : 0.0f, 0.0f);
+        }
+        const float magnitude = glm::dot(contribution, contribution);
+        if (magnitude > glm::dot(value,value) || (magnitude == glm::dot(value,value) && b.id < winner)) {value = contribution; winner = b.id;}
+    }
+    if (m_nativeInput) {
+        auto native = Control("Native/" + std::to_string(action.id));
+        if (glm::dot(native,native) > glm::dot(value,value)) value = native;
+    }
+    if (!m_controllerSource && m_actionOverrides.contains(action.id))
+        value = Control("Override/" + std::to_string(action.id));
+    return value;
+}
 void InputActionSystem::Step(bool active)
 {
     for (size_t i=0; i<m_states.size(); ++i) {
         auto& state = m_states[i]; auto& snapshot = state.snapshot; const auto& action = m_document.actions[i];
-        Vector2 value(0.0f); uint32_t winner = UINT32_MAX;
-        for (const auto& b : action.bindings) {
-            if (m_controllerSource && (b.scheme != InputScheme::Gamepad || m_nativeInput)) continue;
-            auto contribution = BindingValue(b);
-            if (action.type == ActionType::Button) {
-                const bool previous = m_thresholdDown[b.id];
-                const float magnitude = std::abs(contribution.x);
-                const bool down = previous ? magnitude > b.releaseThreshold : magnitude >= b.pressThreshold;
-                m_thresholdDown[b.id] = down; contribution = Vector2(down ? 1.0f : 0.0f, 0.0f);
-            }
-            const float magnitude = glm::dot(contribution, contribution);
-            if (magnitude > glm::dot(value,value) || (magnitude == glm::dot(value,value) && b.id < winner)) {value = contribution; winner = b.id;}
-        }
-        if (m_nativeInput) {
-            auto native = Control("Native/" + std::to_string(action.id));
-            if (glm::dot(native,native) > glm::dot(value,value)) value = native;
-        }
-        if (!m_controllerSource && m_actionOverrides.contains(action.id))
-            value = Control("Override/" + std::to_string(action.id));
+        Vector2 value = ActionValue(action);
         if (state.reactivating) continue;
         if (!active || !IsMapEnabled({action.map})) state.blocked = true;
         else if (glm::dot(value,value) == 0.0f) state.blocked = false;

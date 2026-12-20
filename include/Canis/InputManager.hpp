@@ -115,6 +115,7 @@ namespace Canis
         void AddSyntheticText(const std::string& _text) { m_textInput += _text; }
         void SetSyntheticFocus(bool focused);
         void SetSyntheticGamepadConnected(bool connected);
+        void SetSyntheticGamepadFamily(GameControllerType _family);
         void SetSyntheticMouseButton(unsigned int _button, bool _down);
         void AddSyntheticMouseDelta(Vector2 _delta);
         void SetSyntheticMousePosition(Vector2 _position);
@@ -246,5 +247,6 @@ namespace Canis
         GameControllerData m_syntheticGamepad = {};
         GameControllerData m_previousSyntheticGamepad = {};
         bool m_syntheticGamepadEnabled = false;
+        GameControllerType m_syntheticFamily = UNKNOWN;
     };
 } // end of Canis namespace

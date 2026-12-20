@@ -185,6 +185,7 @@ private:
     void CaptureEvent(const Event& event);
     Vector2 Control(const std::string& path) const;
     Vector2 BindingValue(const InputBinding& binding);
+    Vector2 ActionValue(const InputActionDefinition& action);
     void Step(bool active);
     void EvaluateCurrent(bool active);
 };

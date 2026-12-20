@@ -17,6 +17,11 @@ int main() {
         SetEditorRuntimeEnabled(false);
         Window window("Input focus regression",320,240,true);
         InputManager input;
+        input.SetSyntheticGamepadFamily(PLAYSTATION);
+        input.SetSyntheticGamepadConnected(true);
+        Check(input.GetControllerType() == PLAYSTATION, "Replay controller family was ignored");
+        input.SetSyntheticGamepadConnected(false);
+        Check(input.GetControllerType() == UNKNOWN, "Disconnected replay retained its controller family");
         InputDocument document;std::string error;
         Check(ParseInputDocument(R"(version: 1
 maps:
@@ -31,6 +36,13 @@ maps:
 )",document,error),error.c_str());
         Check(input.Actions().RegisterSchema(document,error),error.c_str());
         Check(input.Actions().QueueDocument(document,error),error.c_str());input.EnableMap({1});input.EvaluateActions();
+        input.SetSyntheticGamepadConnected(true);
+        input.SetSyntheticKey(SDL_SCANCODE_RETURN, true);
+        input.SetSyntheticGamepadConnected(false);
+        input.EvaluateActions();
+        Check(input.Action({2}).pressed, "Controller disconnect swallowed a simultaneous keyboard press");
+        input.SetSyntheticKey(SDL_SCANCODE_RETURN, false);
+        input.EvaluateActions();
         SDL_FlushEvents(SDL_EVENT_FIRST,SDL_EVENT_LAST);
         const Uint32 id=SDL_GetWindowID(static_cast<SDL_Window*>(window.GetSDLWindow()));
         auto event=[&](Uint32 type){SDL_Event e{};e.type=type;e.window.windowID=id;SDL_PushEvent(&e);};
