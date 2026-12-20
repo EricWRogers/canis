@@ -757,6 +757,43 @@ uniform is false and the shader must omit the depth fade. The built-in Cairo
 light shafts demonstrate source UV fade, camera fade, inverted Fresnel, and
 optional animated cloud modulation on top of this depth support.
 
+## Sampling terrain under water
+
+A shader on a `WaterSurface` can declare these uniforms to sample the closest
+active terrain to the camera. Unit 13 is reserved for this opt-in sampler.
+The renderer binds a single height field per draw. A shader spanning several
+tiles should fall back outside the selected terrain.
+
+```glsl
+uniform bool waterTerrainAvailable;
+uniform sampler2D waterTerrainHeights;
+uniform mat4 waterTerrainFromWorld;
+uniform vec2 waterTerrainTexelScale;
+```
+
+Transform the water point into terrain space. The texture holds signed local
+heights in row order, with one half-float per sample and bilinear filtering.
+For upright terrain, including yaw and scale, this gives vertical depth in
+world units. A negative return value indicates no sample.
+
+```glsl
+float depthAt(vec3 world) {
+    if (!waterTerrainAvailable || waterTerrainFromWorld[1].y <= .001)
+        return -1.;
+    vec3 local = (waterTerrainFromWorld * vec4(world, 1.)).xyz;
+    vec2 uv = .5 + local.xz * waterTerrainTexelScale;
+    vec2 edge = .5 / vec2(textureSize(waterTerrainHeights, 0));
+    if (any(lessThan(uv, edge)) || any(greaterThan(uv, 1. - edge)))
+        return -1.;
+    float bed = textureLod(waterTerrainHeights, uv, 0.).r;
+    return max(0., (local.y - bed) / waterTerrainFromWorld[1].y);
+}
+```
+
+`TerrainAsset::SetHeight` marks the cached texture dirty. After directly
+replacing or editing the public `heights` vector, call `MarkHeightmapDirty()`
+once. The next draw uploads the new values.
+
 ## Static lighting and baked visibility (first performance pass)
 
 This pass preserves imported vertex/lightmap irradiance, caches static directional

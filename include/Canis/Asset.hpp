@@ -826,6 +826,9 @@ namespace Canis
         bool EnsureDefaults();
         void MarkSplatmapDirty() const;
         GLTexture GetSplatmapTexture() const;
+        // Call after bulk edits to heights. SetHeight invalidates automatically.
+        void MarkHeightmapDirty() const { m_heightmapDirty = true; }
+        GLTexture GetHeightmapTexture() const;
 
         const std::string& GetPath() const { return m_path; }
         int GetSampleWidth() const;
@@ -858,6 +861,8 @@ namespace Canis
         std::string m_path = "";
         int m_splatmapWidth = DefaultSplatmapResolution;
         int m_splatmapHeight = DefaultSplatmapResolution;
+        mutable GLTexture m_heightmapTexture = {};
+        mutable bool m_heightmapDirty = true;
         mutable GLTexture m_splatmapTexture = {};
         mutable bool m_splatmapTextureDirty = true;
     };

@@ -37,6 +37,36 @@ static void Check(bool ok,const char* message) { if(!ok)throw std::runtime_error
 
 // Model-relative and material-file references must share one GPU texture. External
 // images stay lazy, while embedded images retain their decoded pixels/orientation.
+static void TerrainHeightTexture() {
+    TerrainAsset terrain;
+    terrain.cellSize = 1.f;
+    terrain.size = Vector2(2.f, 1.f);
+    Check(!terrain.GetHeightmapTexture().id, "Empty terrain published a texture");
+    terrain.heights = {-2.f, -.5f, 0.f, .25f, .5f, 3.f};
+    const auto first = terrain.GetHeightmapTexture();
+    Check(first.id && first.width == 3 && first.height == 2, "Height grid dimensions");
+    auto checkSamples = [&]() {
+        const auto texture = terrain.GetHeightmapTexture();
+        Check(texture.id == first.id, "Height edit allocated a new texture");
+        glBindTexture(GL_TEXTURE_2D, texture.id);
+        std::vector<float> values(terrain.heights.size());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, values.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+        Check(values == terrain.heights, "Height field changed sign, ordering or edit results");
+    };
+    checkSamples();
+    terrain.SetHeight(2, 0, -1.25f);
+    checkSamples();
+    terrain.heights[1] = 4.f;
+    terrain.MarkHeightmapDirty();
+    checkSamples();
+    terrain.size = Vector2(3.f, 1.f);
+    terrain.EnsureDefaults();
+    checkSamples();
+    terrain.Free();
+    Check(!glIsTexture(first.id), "Terrain retained its GPU height field");
+}
+
 static void ImportedTextureLoading() {
     using Canis::Scripting::ManagedJson;
     const auto root=std::filesystem::temp_directory_path()/("canis-texture-loading-"+std::to_string(SDL_GetTicksNS()));
@@ -2527,6 +2557,7 @@ int main(int argc,char** argv) {
         spatial.Query(projection,3,emptyVisibility);
         Check(emptyVisibility==std::vector<unsigned char>(3,0),"Cleared spatial tree retained stale rejection");
         Window window("Renderer tests",320,240,true);
+        TerrainHeightTexture();
         ImportedTextureLoading();
         ImportedHierarchyGeometry();
         AnimationUpdateCadence(window);

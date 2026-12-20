@@ -2662,6 +2662,60 @@ namespace Canis
 
             if (auto* water = _registry.try_get<WaterSurface>(entityHandle))
             {
+                // Water shaders can request the closest terrain's height field.
+                // Reserve unit 13 between the near shadow and soft scene buffers.
+                if (currentShader->GetUniformType("waterTerrainHeights") == GL_SAMPLER_2D)
+                {
+                    currentShader->SetBool("waterTerrainAvailable", false);
+                    currentShader->SetInt("waterTerrainHeights", 13);
+                    TerrainAsset* closest = nullptr;
+                    Matrix4 localFromWorld(1);
+                    float nearest = std::numeric_limits<float>::max();
+                    auto terrains = _registry.view<Terrain, Transform>();
+                    for (auto handle : terrains)
+                    {
+                        const auto& pose = terrains.get<Transform>(handle);
+                        if (!pose.IsActiveInHierarchy() || nextCustomTextureUnit > 13)
+                            continue;
+
+                        const auto& terrain = terrains.get<Terrain>(handle);
+                        auto* data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain.terrain));
+                        if (!data || data->cellSize <= 0.f)
+                            continue;
+
+                        const Matrix4 matrix = RenderMatrix(handle, pose);
+                        if (std::abs(glm::determinant(matrix)) < 1e-8f)
+                            continue;
+
+                        const Matrix4 inverse = glm::inverse(matrix);
+                        const Vector3 eye(inverse * Vector4(cameraPosition, 1.f));
+                        const Vector2 halfSize = data->size * .5f;
+                        const Vector2 edge = glm::clamp(Vector2(eye.x, eye.z), -halfSize, halfSize);
+                        const Vector3 offset(matrix * Vector4(eye.x - edge.x, 0.f, eye.z - edge.y, 0.f));
+                        const float distance = glm::dot(offset, offset);
+                        if (distance >= nearest)
+                            continue;
+
+                        closest = data;
+                        nearest = distance;
+                        localFromWorld = inverse;
+                    }
+
+                    if (closest)
+                    {
+                        glActiveTexture(GL_TEXTURE13);
+                        const GLTexture heights = closest->GetHeightmapTexture();
+                        if (heights.id)
+                        {
+                            glBindTexture(GL_TEXTURE_2D, heights.id);
+                            currentShader->SetMat4("waterTerrainFromWorld", localFromWorld);
+                            currentShader->SetVec2("waterTerrainTexelScale", Vector2(
+                                1.f / (closest->cellSize * heights.width),
+                                1.f / (closest->cellSize * heights.height)));
+                            currentShader->SetBool("waterTerrainAvailable", true);
+                        }
+                    }
+                }
                 const auto bands = water->Bands();
                 for (int i = 0; i < int(bands.size()); ++i)
                     currentShader->SetVec4("waterBands[" + std::to_string(i) + "]", bands[i]);

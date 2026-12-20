@@ -4904,6 +4904,7 @@ namespace Canis
         if (index < 0 || index >= static_cast<int>(heights.size()))
             return;
         heights[index] = _height;
+        MarkHeightmapDirty();
     }
 
     Vector3 TerrainAsset::GetLocalPosition(int _x, int _z) const
@@ -4955,7 +4956,10 @@ namespace Canis
         const int depth = GetSampleDepth();
         const int sampleCount = width * depth;
         if (static_cast<int>(heights.size()) != sampleCount)
+        {
             heights.assign(sampleCount, 0.0f);
+            MarkHeightmapDirty();
+        }
 
         m_splatmapWidth = std::max(2, m_splatmapWidth);
         m_splatmapHeight = std::max(2, m_splatmapHeight);
@@ -4975,8 +4979,46 @@ namespace Canis
         return true;
     }
 
+    GLTexture TerrainAsset::GetHeightmapTexture() const
+    {
+        const int width = GetSampleWidth();
+        const int depth = GetSampleDepth();
+        if (width < 2 || depth < 2 || heights.size() != size_t(width) * depth)
+            return {};
+
+        if (!m_heightmapDirty && m_heightmapTexture.width == width && m_heightmapTexture.height == depth)
+            return m_heightmapTexture;
+
+        GLint previous = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+        if (!m_heightmapTexture.id)
+            glGenTextures(1, &m_heightmapTexture.id);
+
+        glBindTexture(GL_TEXTURE_2D, m_heightmapTexture.id);
+        if (m_heightmapTexture.width != width || m_heightmapTexture.height != depth)
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, depth, 0, GL_RED, GL_FLOAT, heights.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            m_heightmapTexture.width = width;
+            m_heightmapTexture.height = depth;
+        }
+        else
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, depth, GL_RED, GL_FLOAT, heights.data());
+
+        glBindTexture(GL_TEXTURE_2D, previous);
+        m_heightmapDirty = false;
+        return m_heightmapTexture;
+    }
+
     bool TerrainAsset::Free()
     {
+        if (m_heightmapTexture.id)
+            glDeleteTextures(1, &m_heightmapTexture.id);
+        m_heightmapTexture = {};
+        MarkHeightmapDirty();
         if (m_splatmapTexture.id != 0)
             glDeleteTextures(1, &m_splatmapTexture.id);
         m_splatmapTexture = {};
@@ -5099,6 +5141,7 @@ namespace Canis
         cellSize = 0.5f;
         SetSplatmapSize(DefaultSplatmapResolution, DefaultSplatmapResolution);
         heights.clear();
+        MarkHeightmapDirty();
         splatmap.clear();
         materialPath.clear();
         materialUUID = UUID(0);

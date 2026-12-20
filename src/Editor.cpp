@@ -7348,6 +7348,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             asset->size = snapshot.size;
             asset->cellSize = snapshot.cellSize;
             asset->heights = snapshot.heights;
+            asset->MarkHeightmapDirty();
             asset->SetSplatmapSize(snapshot.splatmapWidth, snapshot.splatmapHeight);
             asset->splatmap = snapshot.splatmap;
             for (int i = 0; i < TerrainAsset::MaxLayers; ++i)
