@@ -84,6 +84,7 @@ namespace Canis
                 modelAnimation.poseModelId = animationModelId;
                 modelAnimation.poseGeometryRevision = model->GetGeometryRevision();
                 modelAnimation.poseInitialized = false;
+                modelAnimation.baseLocalNodeMatrices.clear();
                 modelAnimation.poseUpdateAccumulator = 0.0;
                 modelAnimation.lastEvaluatedAnimationIndex = -1;
                 modelAnimation.lastEvaluatedAnimationTime = 0.0f;
@@ -96,12 +97,14 @@ namespace Canis
                 if (model->BlendPoseFromLocalMatrices(modelAnimation.pose, modelAnimation.externalLocalNodeMatrices, 0.0f))
                 {
                     modelAnimation.poseInitialized = true;
+                    modelAnimation.baseLocalNodeMatrices.clear();
                     // Force resampling the clip when external tracking ends,
                     // even when its animation time has not changed.
                     modelAnimation.lastEvaluatedAnimationIndex = -1;
                     continue;
                 }
                 modelAnimation.poseInitialized = false;
+                modelAnimation.baseLocalNodeMatrices.clear();
             }
 
             const i32 animationCount = model->GetAnimationCount();
@@ -191,7 +194,7 @@ namespace Canis
                 modelAnimation.poseUpdateAccumulator = 0.0;
 
             if (!modelAnimation.poseInitialized || animationChanged ||
-                transitionActive || !modelAnimation.layers.empty())
+                transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
             {
                 if (!model->UpdateAnimation(
                         modelAnimation.pose,
@@ -218,6 +221,8 @@ namespace Canis
                         modelAnimation.transitionElapsed = 0.0f;
                     }
                 }
+
+                modelAnimation.baseLocalNodeMatrices.clear();
 
                 for (const ModelAnimation::LayerSample& layer : modelAnimation.layers)
                 {
@@ -254,6 +259,8 @@ namespace Canis
                                 layer.transitionTargetWeight);
                         }
                     }
+                    if (modelAnimation.baseLocalNodeMatrices.empty())
+                        modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
                     model->BlendPoseLayer(
                         modelAnimation.pose,
                         layerPose.localNodeMatrices,

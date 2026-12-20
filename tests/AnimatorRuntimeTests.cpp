@@ -199,16 +199,27 @@ static void Layers()
     // Imported base animation gets the same requested phase as property clips.
     f.owner.AddComponent<Model>()->modelId=AssetManager::LoadModel(f.modelPath);
     f.controller->states[0].modelPath=f.modelPath;
+    f.controller->layers[0].blendMode = AnimatorLayerBlendMode::ADDITIVE;
+    a.SetLayerWeight("Upper", 1);
+    a.Play("Run","Upper",.5f,true);
     a.Play("Idle","",.75f,true); f.Tick(0); Near(a.time,1.5f,"model base seek");
     auto& modelAnimation=f.owner.GetComponent<ModelAnimation>();
     Near(modelAnimation.animationTime,1.5f,"model sample seek");
     ModelAnimation3DSystem poses; poses.scene=&f.app.scene; poses.Ready();
     poses.Update(f.app.scene.GetRegistry(),0);
     Check(modelAnimation.poseInitialized && !modelAnimation.pose.localNodeMatrices.empty(),"imported pose sampled");
+    // The root moves in both clips. A new base crossfade
+    // must start from the clean pose even if the controller drops its layers.
+    Check(!modelAnimation.baseLocalNodeMatrices.empty(), "retained base pose");
+    const float baseX = modelAnimation.baseLocalNodeMatrices[0][3].x;
+    Near(baseX, 1.5f, "unlayered root");
+    Check(modelAnimation.pose.localNodeMatrices[0][3].x > baseX, "visible additive root");
     // Test the base transition clock through the actual pose update system.
     f.controller->layers.clear(); f.controller->states[1].modelPath=f.modelPath;
     auto blend=Transition("Run",AnimatorConditionMode::TRIGGERED,{}); blend.duration=1;
     f.controller->states[0].transitions={blend}; a.SetTrigger("p"); f.Tick(0);
+    Check(!modelAnimation.transitionLocalNodeMatrices.empty(), "base transition source");
+    Near(modelAnimation.transitionLocalNodeMatrices[0][3].x, baseX, "exclude previous overlays");
     poses.Update(f.app.scene.GetRegistry(),.2f); Near(modelAnimation.transitionElapsed,.2f,"base model blend progresses");
     a.playing=false; f.Tick(.4f); poses.Update(f.app.scene.GetRegistry(),.4f);
     Near(modelAnimation.transitionElapsed,.2f,"base model blend paused");

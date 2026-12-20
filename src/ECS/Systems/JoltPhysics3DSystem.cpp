@@ -1026,6 +1026,7 @@ namespace Canis
                         // The pose already contains the latest physics transforms.
                         // Stop evaluation without discarding that final pose or its skin matrices.
                         animation->playAnimation=false;
+                        animation->baseLocalNodeMatrices.clear();
                         animation->transitionLocalNodeMatrices.clear();
                         animation->transitionDuration=animation->transitionElapsed=0;
                         animation->layers.clear();

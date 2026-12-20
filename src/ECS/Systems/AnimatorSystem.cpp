@@ -156,7 +156,9 @@ namespace Canis
                 !animation.pose.localNodeMatrices.empty())
             {
                 animation.transitionLocalNodeMatrices =
-                    animation.pose.localNodeMatrices;
+                    animation.baseLocalNodeMatrices.empty()
+                        ? animation.pose.localNodeMatrices
+                        : animation.baseLocalNodeMatrices;
                 animation.transitionDuration = transitionDuration;
                 animation.transitionElapsed = 0.0f;
             }

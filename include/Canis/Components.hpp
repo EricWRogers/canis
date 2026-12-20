@@ -1130,6 +1130,8 @@ namespace Canis
         Vector3 rootMotionMask = Vector3(0.0f);
         // Optional short crossfade from a previously sampled compatible
         // skeleton pose into the current animation.
+        // Capture the base before overlays so transitions never apply a layer twice.
+        std::vector<Matrix4> baseLocalNodeMatrices = {};
         std::vector<Matrix4> transitionLocalNodeMatrices = {};
         float transitionDuration = 0.0f;
         float transitionElapsed = 0.0f;
