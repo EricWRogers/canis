@@ -1272,7 +1272,7 @@ namespace Canis
                     ++pathIt;
             }
 
-            if (Asset *asset = static_cast<Asset *>(assetIt->second))
+            if (ModelAsset *asset = static_cast<ModelAsset *>(assetIt->second))
             {
                 asset->Free();
                 delete asset;
