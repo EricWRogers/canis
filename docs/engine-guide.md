@@ -502,7 +502,48 @@ In Assets, click to select one asset, Shift-click to select a range in the
 displayed order, or Ctrl-click (Cmd-click on macOS) to add/remove individual
 assets. Shift keeps the original anchor when extending a range in either
 direction; Ctrl+Shift adds a range to the current selection. Search results and
-expanded folders determine which assets are included.
+filters determine which assets are included.
+
+### Asset browser
+
+Select a folder in the tree, use the breadcrumb buttons to go up, or use
+Alt+Left and Alt+Right for navigation history. **View → New browser tab**
+(Ctrl+T) opens a second location. Right-click a folder to pin it, give it a
+color, open it in a tab or create an asset. Drag a Hierarchy entity onto a
+folder to create a prefab.
+
+- **Search** (Ctrl+F) checks paths and tags below the current folder. **Filter**
+  restricts results by asset type. **View** controls sorting, grid/list mode
+  and saved searches. Saved searches run from the project root. Use Ctrl+wheel
+  or the size slider to resize the grid.
+- **Import** copies selected files into the active folder. Desktop file drops
+  prompt for confirmation. Folders and metadata are skipped. Include companion
+  files for formats such as glTF, preserving relative paths. Name collisions
+  receive a copy suffix. The browser does not rebuild external dependency trees.
+- Use Ctrl+A, Ctrl+C and Ctrl+V for bulk work, Ctrl+D for copies beside the
+  originals, F2 to rename, and Ctrl+Shift+N for a new folder. Drag selected
+  files onto a folder to move them. Copies get independent UUIDs. Moving
+  preserves UUIDs. Renaming and moving are blocked for open scenes and
+  detected direct path references.
+- **Tag selection** adds or removes selected items from a named collection.
+  The sidebar shows collections, recent assets and issues. View preferences,
+  favorites, colors, tags, recent items and searches live in
+  `user_settings/assets.conf`.
+- **Space** opens a quick preview. Models rotate and play their first embedded
+  clip when available. Animation clips display moving keyframe timelines.
+  Audio clips have a waveform and playback controls.
+- **References and dependencies** lists indexed uses in both directions.
+  The scan recognizes serialized UUIDs, project paths and glTF file URIs in
+  supported text files. Code, binary references, unsaved scenes and dynamically
+  built paths can be absent. Check these before confirming permanent deletion.
+
+The browser refreshes its index periodically on a worker. Model and material
+thumbnails prioritize visible results and reuse the previous image during
+regeneration. Rendering runs on the editor GL thread in Edit mode, with
+background texture preparation and PNG encoding. Right-click a model or
+material and choose **Regenerate thumbnail** to force a refresh. Scene
+thumbnails still come from the scene camera capture. Texture cards show the
+imported image directly.
 
 Selecting multiple textures opens their shared import settings in the Inspector.
 Differing values show as Mixed. Editing a field changes that field on every
@@ -510,11 +551,23 @@ selected texture; choosing a preset changes all import settings. Apply saves and
 reloads changed textures, and Revert discards unapplied edits. Selection alone
 does not change files, and texture UUIDs and sprite regions are preserved.
 
-Editor typography uses 20 px entity/asset titles, 18 px section headings,
-16 px controls and panel tabs, 14 px hierarchy/asset/script trees, and 13 px
-paths, scene captions and toolbar statistics at the default scale. Project
-Settings' editor font and font scale apply to all of these roles; DPI scaling
-is retained. The smaller roles use ImGui's native font sizing for sharp text.
+The desktop editor uses Fira Sans at 16 px for controls and tabs, 15 px for
+properties and trees, 14 px for secondary text and 20 px for titles. Adjust
+the font and scale under **Project Settings → Editor**. Code keeps a separate
+monospaced face and zoom setting. When relocating an editor build, copy
+`editor_resources/` alongside the engine library to retain the bundled
+typeface and its license.
+
+**Windows** toggles individual panels. The editor remembers visibility and
+docking separately. New layouts put Scene next to Game, Shader Graph, Animator
+and Animation. Click the FPS indicator to toggle Profiler or hover it for
+frame timings and entity count. In Console, **Filters** controls severity,
+auto-scroll and duplicate grouping. A highlighted Filters button means at
+least one severity is hidden.
+
+The Scene toolbar shortens labels when the viewport is narrow. Hover a tool
+to read its action. Highlighted controls show enabled snapping and grid modes.
+Right-click Grid Snap to edit translation, rotation and scale increments.
 
 Scene-view right-mouse flight (WASD/QE) slows continuously within eight metres
 of the selected model's world bounds. Group selections use the closest child

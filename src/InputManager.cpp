@@ -9,6 +9,7 @@
 #if CANIS_EDITOR
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#include "AssetBrowserDrop.hpp"
 #endif
 #include <Canis/Window.hpp>
 
@@ -318,6 +319,8 @@ namespace Canis
                     event.type == SDL_EVENT_MOUSE_BUTTON_UP;
                 if (!gameplayOwnsMouse || !IsMouseInputEvent(event) || releaseEvent)
                     ImGui_ImplSDL3_ProcessEvent(&event);
+                if (!gameplayOwnsMouse && event.type == SDL_EVENT_DROP_FILE && event.drop.data)
+                    Browser::dropped.emplace_back(event.drop.data);
                 ImGuiIO& io = ImGui::GetIO();
                 // Preserve the platform gesture before ImGui spreads queued
                 // button transitions over potentially slow rendered frames.

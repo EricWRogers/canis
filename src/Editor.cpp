@@ -7,6 +7,7 @@
 #include <Canis/AnimationTimeline.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include "EditorGizmo.hpp"
+#include "EditorToolbar.hpp"
 #include <Canis/Editor.hpp>
 #include <Canis/ScriptSync.hpp>
 #include <Canis/ComponentPicker.hpp>
@@ -88,6 +89,8 @@
 
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include "AssetBrowser.hpp"
+#include "PreviewResources.hpp"
 
 namespace Canis
 {
@@ -138,7 +141,7 @@ namespace Canis
         }
         if (!_path.empty())
         {
-            ScopedEditorFont detailFont(13.0f);
+            ScopedEditorFont detailFont(EditorUI::DetailSize);
             ImGui::TextWrapped("Path: %s", _path.c_str());
         }
     }
@@ -260,7 +263,7 @@ namespace Canis
         const unsigned int _framebuffer,
         const int _width,
         const int _height,
-        const std::filesystem::path &_outputPath)
+        const std::filesystem::path &_outputPath, std::future<bool>* encoding = nullptr)
     {
         if (_framebuffer == 0 || _width <= 0 || _height <= 0)
             return false;
@@ -294,21 +297,16 @@ namespace Canis
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
         glReadBuffer(previousReadBuffer);
 
-        std::vector<unsigned char> topDownPixels(pixels.size());
-        for (int row = 0; row < _height; ++row)
-        {
-            const size_t sourceOffset = static_cast<size_t>(_height - row - 1) * rowBytes;
-            const size_t destinationOffset = static_cast<size_t>(row) * rowBytes;
-            std::copy_n(pixels.data() + sourceOffset, rowBytes, topDownPixels.data() + destinationOffset);
-        }
-
-        return stbi_write_png(
-            _outputPath.string().c_str(),
-            _width,
-            _height,
-            4,
-            topDownPixels.data(),
-            static_cast<int>(rowBytes)) != 0;
+        auto encode = [pixels=std::move(pixels),_width,_height,rowBytes,_outputPath]() mutable {
+            for (int y = 0; y < _height / 2; ++y)
+                std::swap_ranges(pixels.begin()+y*rowBytes, pixels.begin()+(y+1)*rowBytes,
+                    pixels.begin()+(_height-y-1)*rowBytes);
+            return stbi_write_png(_outputPath.string().c_str(), _width, _height, 4,
+                                  pixels.data(), static_cast<int>(rowBytes)) != 0;
+        };
+        if (!encoding) return encode();
+        *encoding = std::async(std::launch::async, std::move(encode));
+        return true;
     }
 
     static bool LoadPngIntoRenderTarget(
@@ -1064,41 +1062,23 @@ namespace Canis
             if (normalizedTheme == kEditorThemeLight)
             {
                 ImGui::StyleColorsLight(&style);
+                auto *colors = style.Colors;
+                colors[ImGuiCol_Text] = ImVec4(.09f, .14f, .20f, 1);
+                colors[ImGuiCol_TextDisabled] = ImVec4(.33f, .38f, .45f, 1);
+                colors[ImGuiCol_WindowBg] = ImVec4(.94f, .95f, .965f, 1);
+                colors[ImGuiCol_Button] = ImVec4(.84f, .87f, .91f, 1);
+                colors[ImGuiCol_ButtonHovered] = ImVec4(.72f, .83f, .95f, 1);
+                colors[ImGuiCol_HeaderActive] = ImVec4(.55f, .76f, .97f, 1);
+                colors[ImGuiCol_Header] = ImVec4(.81f, .86f, .92f, 1);
+                colors[ImGuiCol_CheckMark] = ImVec4(.08f, .35f, .7f, 1);
             }
             else
             {
                 ImGui::StyleColorsDark(&style);
 
-                // Canis' editor palette mirrors the compact blue-gray visual
-                // language used by the Odin rewrite. Keep every value here so
-                // all native panels, popups, tables, and docking previews
-                // share one coherent theme.
-                style.WindowPadding = ImVec2(9.0f, 9.0f);
-                style.FramePadding = ImVec2(8.0f, 5.0f);
-                style.CellPadding = ImVec2(6.0f, 4.0f);
-                style.ItemSpacing = ImVec2(7.0f, 6.0f);
-                style.ItemInnerSpacing = ImVec2(6.0f, 5.0f);
-                style.TouchExtraPadding = ImVec2(0.0f, 0.0f);
-                style.IndentSpacing = 19.0f;
-                style.ScrollbarSize = 13.0f;
-                style.GrabMinSize = 10.0f;
-                style.WindowRounding = 4.0f;
-                style.ChildRounding = 4.0f;
-                style.FrameRounding = 4.0f;
-                style.PopupRounding = 4.0f;
-                style.ScrollbarRounding = 6.0f;
-                style.GrabRounding = 4.0f;
-                style.TabRounding = 4.0f;
-                style.WindowBorderSize = 1.0f;
-                style.ChildBorderSize = 1.0f;
-                style.PopupBorderSize = 1.0f;
-                style.FrameBorderSize = 0.0f;
-                style.TabBorderSize = 0.0f;
-                style.TabBarBorderSize = 1.0f;
-
                 ImVec4 *colors = style.Colors;
                 colors[ImGuiCol_Text]                 = ImVec4(0.86f, 0.89f, 0.93f, 1.00f);
-                colors[ImGuiCol_TextDisabled]         = ImVec4(0.48f, 0.52f, 0.58f, 1.00f);
+                colors[ImGuiCol_TextDisabled]         = ImVec4(0.61f, 0.66f, 0.73f, 1.00f);
                 colors[ImGuiCol_WindowBg]             = ImVec4(0.105f, 0.118f, 0.145f, 1.00f);
                 colors[ImGuiCol_ChildBg]              = ImVec4(0.118f, 0.132f, 0.160f, 1.00f);
                 colors[ImGuiCol_PopupBg]              = ImVec4(0.095f, 0.106f, 0.130f, 0.98f);
@@ -1121,7 +1101,7 @@ namespace Canis
                 colors[ImGuiCol_Button]               = ImVec4(0.16f, 0.18f, 0.22f, 1.00f);
                 colors[ImGuiCol_ButtonHovered]        = ImVec4(0.24f, 0.34f, 0.43f, 1.00f);
                 colors[ImGuiCol_ButtonActive]         = ImVec4(0.29f, 0.55f, 0.78f, 1.00f);
-                colors[ImGuiCol_Header]               = ImVec4(0.18f, 0.25f, 0.32f, 1.00f);
+                colors[ImGuiCol_Header]               = ImVec4(0.17f, 0.215f, 0.27f, 1.00f);
                 colors[ImGuiCol_HeaderHovered]        = ImVec4(0.24f, 0.36f, 0.46f, 1.00f);
                 colors[ImGuiCol_HeaderActive]         = ImVec4(0.29f, 0.55f, 0.78f, 1.00f);
                 colors[ImGuiCol_Separator]            = ImVec4(0.20f, 0.22f, 0.27f, 1.00f);
@@ -1132,7 +1112,7 @@ namespace Canis
                 colors[ImGuiCol_ResizeGripActive]     = ImVec4(0.29f, 0.55f, 0.78f, 0.95f);
                 colors[ImGuiCol_Tab]                  = ImVec4(0.105f, 0.118f, 0.145f, 1.00f);
                 colors[ImGuiCol_TabHovered]           = ImVec4(0.23f, 0.38f, 0.50f, 1.00f);
-                colors[ImGuiCol_TabSelected]          = ImVec4(0.18f, 0.29f, 0.38f, 1.00f);
+                colors[ImGuiCol_TabSelected]          = ImVec4(0.16f, 0.24f, 0.33f, 1.00f);
                 colors[ImGuiCol_TabSelectedOverline]  = ImVec4(0.29f, 0.55f, 0.78f, 1.00f);
                 colors[ImGuiCol_TabDimmed]            = ImVec4(0.085f, 0.095f, 0.118f, 1.00f);
                 colors[ImGuiCol_TabDimmedSelected]    = ImVec4(0.14f, 0.20f, 0.26f, 1.00f);
@@ -1148,6 +1128,20 @@ namespace Canis
                 colors[ImGuiCol_NavCursor]            = ImVec4(0.38f, 0.66f, 0.90f, 1.00f);
                 colors[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.03f, 0.04f, 0.06f, 0.70f);
             }
+            // Shared metrics keep both themes aligned at every display scale.
+            style.WindowPadding = ImVec2(8, 7);
+            style.FramePadding = ImVec2(7, 4);
+            style.CellPadding = ImVec2(6, 3);
+            style.ItemSpacing = ImVec2(6, 4);
+            style.ItemInnerSpacing = ImVec2(5, 4);
+            style.IndentSpacing = 16;
+            style.ScrollbarSize = 11;
+            style.GrabMinSize = 10;
+            style.WindowRounding = style.ChildRounding = style.PopupRounding = 4;
+            style.FrameRounding = style.TabRounding = style.GrabRounding = 3;
+            style.ScrollbarRounding = 5;
+            style.TabBarBorderSize = 1;
+            style.TabBarOverlineSize = 2;
             style.ScaleAllSizes(normalizedUiScale);
 
             ImGuiIO &io = ImGui::GetIO();
@@ -1347,7 +1341,7 @@ namespace Canis
         float GetEditorToolbarHeight()
         {
             const ImGuiStyle &style = ImGui::GetStyle();
-            return ImGui::GetFrameHeightWithSpacing() + (style.WindowPadding.y * 2.0f);
+            return ImGui::GetFrameHeight() + (style.WindowPadding.y * 2.0f);
         }
 
         std::filesystem::path GetEditorRuntimeBasePath()
@@ -3200,7 +3194,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             namespace fs = std::filesystem;
 
             bool changed = false;
-            std::string label = "[ drop a .glb/.gltf model ]";
+            std::string label = "Drop model";
             if (!_modelPath.empty())
             {
                 label = fs::path(_modelPath).stem().string();
@@ -3529,6 +3523,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             GraphEditor::Options options = {};
             GraphEditor::ViewState viewState = {};
             ImVec2 contextMousePos = ImVec2(0.0f, 0.0f);
+            bool fitted = false;
             int contextStateIndex = -1;
         };
 
@@ -3946,14 +3941,20 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 const bool isEntryState = m_controller.entryState == state.name;
                 const bool isActiveState = !m_activeStateName.empty() && m_activeStateName == state.name;
 
-                ImVec2 cursor(_rectangle.Min.x + 10.0f, _rectangle.Min.y + 8.0f);
+                // Preserve complete rows as the graph zooms out. The title
+                // tooltip and sidebar still expose the full state details.
+                const float rows = 3.f + isEntryState + isActiveState;
+                const float lineHeight = std::min(ImGui::GetFontSize() + 3.f, (_rectangle.GetHeight() - 4.f) / rows);
+                const float textSize = std::max(10.f, lineHeight - 2.f);
+                ImVec2 cursor(_rectangle.Min.x + 4.f, _rectangle.Min.y + 2.f);
                 const ImVec4 clipRect(_rectangle.Min.x, _rectangle.Min.y, _rectangle.Max.x, _rectangle.Max.y);
                 auto drawLine = [&](const std::string &_text, ImU32 _color) -> void
                 {
+                    if (cursor.y + textSize > _rectangle.Max.y) return;
                     const ImVec2 shadowPos(cursor.x + 1.0f, cursor.y + 1.0f);
-                    _drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), shadowPos, IM_COL32(0, 0, 0, 180), _text.c_str(), nullptr, 0.0f, &clipRect);
-                    _drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), cursor, _color, _text.c_str(), nullptr, 0.0f, &clipRect);
-                    cursor.y += ImGui::GetFontSize() + 4.0f;
+                    _drawList->AddText(ImGui::GetFont(), textSize, shadowPos, IM_COL32(0, 0, 0, 180), _text.c_str(), nullptr, 0.0f, &clipRect);
+                    _drawList->AddText(ImGui::GetFont(), textSize, cursor, _color, _text.c_str(), nullptr, 0.0f, &clipRect);
+                    cursor.y += std::max(lineHeight, textSize + 1.f);
                 };
 
                 drawLine(
@@ -4688,21 +4689,6 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         return ToLowerCopy(_query);
     }
 
-    static bool ShouldHideAssetBrowserPath(const std::filesystem::path &_path)
-    {
-        return _path.filename() == ".DS_Store" || _path.extension() == ".meta";
-    }
-
-    static bool AssetPathMatchesSearch(const std::filesystem::path &_path, const std::string &_lowerQuery)
-    {
-        if (_lowerQuery.empty())
-            return true;
-
-        const std::string path = ToLowerCopy(_path.generic_string());
-        const std::string name = ToLowerCopy(_path.filename().string());
-        return path.find(_lowerQuery) != std::string::npos || name.find(_lowerQuery) != std::string::npos;
-    }
-
     static bool ConsoleLogLevelEnabled(
         Canis::Debug::LogLevel _level,
         bool _showLogs,
@@ -4735,6 +4721,16 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     static ImVec4 ConsoleLogLevelColor(Canis::Debug::LogLevel _level)
     {
+        if (ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).x > .5f)
+        {
+            switch (_level)
+            {
+                case Canis::Debug::LogLevel::Warning: return ImVec4(.48f, .30f, .02f, 1);
+                case Canis::Debug::LogLevel::Error: return ImVec4(.72f, .13f, .08f, 1);
+                case Canis::Debug::LogLevel::Fatal: return ImVec4(.62f, .03f, .18f, 1);
+                default: return ImVec4(.04f, .38f, .23f, 1);
+            }
+        }
         switch (_level)
         {
             case Canis::Debug::LogLevel::Warning: return ImVec4(1.0f, 0.78f, 0.24f, 1.0f);
@@ -4809,30 +4805,6 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (_entry.line > 0)
             target += ":" + std::to_string(_entry.line);
         return target;
-    }
-
-    static bool AssetDirectoryContainsSearchMatch(const std::filesystem::path &_path, const std::string &_lowerQuery)
-    {
-        if (_lowerQuery.empty() || AssetPathMatchesSearch(_path, _lowerQuery))
-            return true;
-
-        std::error_code ec;
-        std::filesystem::recursive_directory_iterator it(
-            _path,
-            std::filesystem::directory_options::skip_permission_denied,
-            ec);
-        const std::filesystem::recursive_directory_iterator end = {};
-
-        while (!ec && it != end)
-        {
-            const std::filesystem::path currentPath = it->path();
-            if (!ShouldHideAssetBrowserPath(currentPath) && AssetPathMatchesSearch(currentPath, _lowerQuery))
-                return true;
-
-            it.increment(ec);
-        }
-
-        return false;
     }
 
     static bool IsReservedMaterialKey(const std::string &_key)
@@ -6426,14 +6398,19 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             RestoreAnimationPreviewState();
         if (m_showAnimatorPanel)
             DrawAnimatorWindow();
+        if (m_showAssetsPanel || m_browser) UpdateAssetBrowser();
         if (m_showInspectorPanel)
             DrawInspectorPanel(refresh);
         if (m_showEnvironmentPanel)
             DrawEnvironment();
         if (m_showSystemsPanel)
             DrawSystemPanel();
+        if (!Browser::dropped.empty()) m_showAssetsPanel = m_focusAssetsPanel = true;
         if (m_showAssetsPanel)
+        {
+            if (!m_browser) UpdateAssetBrowser();
             DrawAssetsPanel();
+        }
         DrawSpriteEditor();
         if (m_showShaderGraphPanel)
             DrawShaderGraphWindow();
@@ -8167,8 +8144,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     int Editor::DrawSceneToolbar()
     {
-        const float toolbarHeight =
-            ImGui::GetFrameHeightWithSpacing() * (m_meshEditEntity == UUID(0) ? 1 : 2) + ImGui::GetStyle().ScrollbarSize;
+        using namespace EditorUI;
+        const bool compact = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 45;
+        const bool mesh = m_meshEditEntity != UUID(0);
+        const bool scroll = mesh || ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 36;
+        const float toolbarHeight = ImGui::GetFrameHeight() * (mesh ? 2 : 1) +
+            (mesh ? ImGui::GetStyle().ItemSpacing.y : 0) + (scroll ? ImGui::GetStyle().ScrollbarSize : 0);
         ImGui::BeginChild(
             "##SceneViewportToolbar",
             ImVec2(0.0f, toolbarHeight),
@@ -8194,13 +8175,13 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         ImGui::SameLine();
-        if (ImGui::Button(m_vertexSnappingEnabled ? "Vertex Snap: On##ScenePanel" : "Vertex Snap: Off##ScenePanel"))
+        if (Tool(Icon::Vertex, "Vertex", "Vertex snap (hold V while moving)", compact, m_vertexSnappingEnabled))
             m_vertexSnappingEnabled = !m_vertexSnappingEnabled;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Hold V while translating for temporary vertex snapping.");
 
         ImGui::SameLine();
-        if (ImGui::Button(m_gridSnappingEnabled ? "Grid Snap: On##ScenePanel" : "Grid Snap: Off##ScenePanel"))
+        if (Tool(Icon::Snap, "Grid Snap", "Snap transforms to increments. Right-click for settings.", compact, m_gridSnappingEnabled))
         {
             m_gridSnappingEnabled = !m_gridSnappingEnabled;
             Canis::GetEditorConfig().gridSnappingEnabled = m_gridSnappingEnabled;
@@ -8227,7 +8208,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::SetTooltip("Right-click to edit move, rotation, and scale increments.");
 
         ImGui::SameLine();
-        if (ImGui::Button(m_showBlockoutGrid ? "Grid: On##ScenePanel" : "Grid: Off##ScenePanel"))
+        if (Tool(Icon::Grid, "Grid", "Show the ground grid", compact, m_showBlockoutGrid))
         {
             m_showBlockoutGrid = !m_showBlockoutGrid;
             Canis::GetEditorConfig().showBlockoutGrid = m_showBlockoutGrid;
@@ -8235,7 +8216,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         ImGui::SameLine();
-        if (ImGui::Button("+ Blockout##ScenePanel"))
+        if (Tool(Icon::Box, "+ Blockout", "Draw or create blockout geometry"))
             ImGui::OpenPopup("CreateBlockoutPopup");
         if (ImGui::BeginPopup("CreateBlockoutPopup"))
         {
@@ -8322,7 +8303,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             ImGui::SameLine();
             auto& preview = m_scene->GetRegistry().ctx().emplace<EnvironmentPreview>();
-            ImGui::Checkbox("Animate environment", &preview.animate);
+            ImGui::Checkbox(compact ? "Animate##environment" : "Animate environment", &preview.animate);
             ImGui::SetItemTooltip("Preview environmental shaders without running game scripts or physics.");
         }
 
@@ -11889,7 +11870,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (!_entity)
             return;
 
-        ScopedEditorFont treeFont(14.0f);
+        ScopedEditorFont treeFont(EditorUI::BodySize);
         std::vector<Canis::Entity>*children = GetHierarchyChildren(_entity);
 
         bool isSelected = IsEntitySelected(_entity) ||
@@ -12121,7 +12102,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         if (m_scene != nullptr && !m_scene->m_path.empty())
         {
-            ScopedEditorFont detailFont(13.0f);
+            ScopedEditorFont detailFont(EditorUI::DetailSize);
             const std::string sceneName = Canis::GetFileName(m_scene->m_path);
             ImGui::TextDisabled("Scene: %s", sceneName.c_str());
             ImGui::Separator();
@@ -14306,8 +14287,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         MetaFileAsset *meta = nullptr;
         if (!IsAnimatorControllerAssetPath(m_animatorStatePath, &meta))
         {
-            ImGui::TextUnformatted("Select a .animator asset in Assets or select an entity with Canis::Animator.");
-            ImGui::TextDisabled("The graph here is for state machines and transitions, while clips stay in the Animation window.");
+            ImGui::TextWrapped("Select an animator controller in Assets or an entity with an Animator component.");
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("Edit states and transitions here. Use Animation to edit clips.");
+            ImGui::PopTextWrapPos();
             ImGui::End();
             return;
         }
@@ -14366,7 +14349,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::TextDisabled("| Bound to %s", selectedEntity->GetName().c_str());
         }
 
-        ImGui::TextDisabled("%s", controllerPath.c_str());
+        ImGui::SetItemTooltip("%s", controllerPath.c_str());
         if (boundAnimator != nullptr)
         {
             ImGui::Text(
@@ -14396,10 +14379,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::Separator();
 
         const ImGuiStyle &style = ImGui::GetStyle();
-        const float sidebarWidth = std::max(360.0f, ImGui::GetFontSize() * 18.0f);
-        ImVec2 availableSize = ImGui::GetContentRegionAvail();
+        const ImVec2 availableSize = ImGui::GetContentRegionAvail();
+        const float sidebarWidth = std::clamp(availableSize.x * .42f, 240.0f, 360.0f);
         ImVec2 graphAreaSize(
-            std::max(340.0f, availableSize.x - sidebarWidth - style.ItemSpacing.x),
+            std::max(120.0f, availableSize.x - sidebarWidth - style.ItemSpacing.x),
             availableSize.y);
 
         AnimatorGraphViewState &viewState = g_animatorGraphViewStates[controllerPath];
@@ -14410,7 +14393,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         viewState.options.mDrawLinkArrows = true;
         viewState.options.mLinkArrowSize = 7.5f;
         viewState.options.mLinksSelectable = true;
-        GraphEditor::FitOnScreen fitRequest = fitGraphRequested ? GraphEditor::Fit_AllNodes : GraphEditor::Fit_None;
+        GraphEditor::FitOnScreen fitRequest = fitGraphRequested || !viewState.fitted ? GraphEditor::Fit_AllNodes : GraphEditor::Fit_None;
+        viewState.fitted = true;
 
         ImGui::BeginChild("##animator_graph", graphAreaSize, true);
 
@@ -14710,8 +14694,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 }
             }
 
-            ImGui::TextDisabled(
-                "Drop a model animation here or use a property clip. A state uses the 3D motion when both are assigned.");
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("3D motion takes priority over a property clip.");
+            ImGui::PopTextWrapPos();
             if (DrawAnimatorModelMotionField(*this,
                     "3D Motion",
                     "animator_window_state_model",
@@ -15244,14 +15229,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             if (ImGui::Button("<")) seek(m_animationTime - 1.0f / kAnimationEditorFramesPerSecond);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous frame");
             ImGui::SameLine();
-            if (ImGui::Button(m_animationPlaying ? "Pause" : "Play"))
+            if (EditorUI::Tool(m_animationPlaying ? EditorUI::Icon::Pause : EditorUI::Icon::Play, m_animationPlaying ? "Pause" : "Play", nullptr, true))
             {
                 m_animationPlaying = !m_animationPlaying;
                 m_animationPreviewEnabled = true;
                 if (m_animationPlaying && m_animationTime >= clip->length) m_animationTime = 0;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Stop")) seek(0);
+            if (EditorUI::Tool(EditorUI::Icon::Stop, "Stop", nullptr, true)) seek(0);
             ImGui::SameLine();
             if (ImGui::Button(">")) seek(m_animationTime + 1.0f / kAnimationEditorFramesPerSecond);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next frame");
@@ -15263,11 +15248,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::SetNextItemWidth(85);
             if(ImGui::InputFloat("##PlayheadSeconds",&seconds,0,0,"%.3f s")) seek(seconds);
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Playhead in seconds; edit to seek");
-            ImGui::SameLine();
+            if (ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - ImGui::GetItemRectMax().x > ImGui::GetFontSize() * 14)
+                ImGui::SameLine();
         }
         ImGui::TextUnformatted("Clip");
         ImGui::SameLine();
-        ImGui::Button(clipLabel.c_str(), ImVec2(180, 0));
+        ImGui::Button(clipLabel.c_str(), ImVec2(std::clamp(ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 7, 64.f, 180.f), 0));
         NavigateAssetReference(m_animationClipStatePath);
         if (ImGui::BeginDragDropTarget())
         {
@@ -15531,7 +15517,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::EndDisabled();
             ImGui::SameLine(); ImGui::SetNextItemWidth(80);
             ImGui::SliderFloat("Speed",&m_animationPlaybackSpeed,.1f,2,"%.1fx");
-            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 39) ImGui::SameLine();
             if(ImGui::Button("Previous Key")) seek(AnimationTimeline::AdjacentKey(*clip,m_animationTime,false,m_animationSelectedTrack));
             ImGui::SameLine();
             if(ImGui::Button("Next Key")) seek(AnimationTimeline::AdjacentKey(*clip,m_animationTime,true,m_animationSelectedTrack));
@@ -16129,10 +16115,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::End();
             return;
         }
-        EditorUI::ScopedFont propertyFont(14.f);
+        EditorUI::ScopedFont propertyFont(EditorUI::BodySize);
         SceneHistoryEditScope sceneProperties(m_sceneHistoryEditWasActive);
         auto help = [](const char* text) {
-            EditorUI::ScopedFont detailFont(13.f);
+            EditorUI::ScopedFont detailFont(EditorUI::DetailSize);
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("%s", text);
             ImGui::PopStyleColor();
@@ -16360,7 +16346,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const std::string extension = renamingDirectory ? "" : oldPath.extension().string();
 
         // nothing entered, cancel
-        if (newName.empty())
+        if (!Browser::validName(newName) || !Browser::projectPath(oldPath))
         {
             m_isRenamingAsset = false;
             m_focusAssetRenameInput = false;
@@ -16394,6 +16380,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 }
                 else
                 {
+                    if (m_browser) m_browser->remap(oldPath.generic_string(), newPath.generic_string());
                     const std::string oldPrefix = oldPath.generic_string();
                     const std::string newPrefix = newPath.generic_string();
 
@@ -16445,6 +16432,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
         else if (AssetManager::MoveAsset(oldPath.string(), newPath.string()))
         {
+            if (m_browser) m_browser->remap(oldPath.generic_string(), newPath.generic_string());
             for (auto &selectedPath : m_selectedAssetPaths)
                 if (selectedPath == oldPath.string()) selectedPath = newPath.string();
             if (m_assetSelectionAnchor == oldPath.string()) m_assetSelectionAnchor = newPath.string();
@@ -16512,7 +16500,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
     {
         namespace fs = std::filesystem;
 
-        if (!ImGui::BeginMenu("Create"))
+        const bool nested = !m_browser || !m_browser->createPopup;
+        if (nested && !ImGui::BeginMenu("Create"))
             return;
 
 #if CANIS_CSHARP
@@ -16942,7 +16931,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             m_selectedAssetPath = targetPath.string();
         }
 
-        ImGui::EndMenu();
+        if (nested) ImGui::EndMenu();
     }
 
     namespace
@@ -17231,7 +17220,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 cache.renderTarget.framebuffer,
                 cache.renderTarget.width,
                 cache.renderTarget.height,
-                cachePath))
+                cachePath, m_browser ? &m_browser->encoding : nullptr))
         {
             Debug::Warning(
                 "Failed to cache material preview '%s'.",
@@ -17248,6 +17237,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
     {
         _textureId = 0;
         MaterialPreviewCacheEntry &cache = m_modelPreviewCache[_modelPath];
+        const bool turntable = m_browser && m_browser->spin && m_browser->preview == _modelPath;
+        if (turntable) cache.lastSourceCheckSeconds = -1;
         const double nowSeconds = static_cast<double>(Time::TimeSinceLaunch()) / 1000.0;
         if(cache.renderTarget.colorTexture && cache.diskCacheChecked && cache.lastRenderSeconds>=0 &&
            cache.lastSourceCheckSeconds>=0 && nowSeconds-cache.lastSourceCheckSeconds<1.0) {
@@ -17307,7 +17298,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         const bool sourceChanged = cache.writeTime != sourceWriteTime;
         shouldPersistRenderedPreview |= sourceChanged;
-        if (cache.lastRenderSeconds >= 0.0 && !sourceChanged)
+        if (cache.lastRenderSeconds >= 0.0 && !sourceChanged && !turntable)
         {
             _textureId = cache.renderTarget.colorTexture;
             return true;
@@ -17328,7 +17319,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         Matrix4 modelMatrix(1.0f);
         modelMatrix = glm::rotate(modelMatrix, DEG2RAD * -18.0f, Vector3(1.0f, 0.0f, 0.0f));
-        modelMatrix = glm::rotate(modelMatrix, DEG2RAD * 32.0f, Vector3(0.0f, 1.0f, 0.0f));
+        modelMatrix = glm::rotate(modelMatrix, DEG2RAD * 32.0f + (turntable ? float(ImGui::GetTime()) : 0.0f), Vector3(0.0f, 1.0f, 0.0f));
         modelMatrix = glm::scale(modelMatrix, Vector3(fitScale));
         modelMatrix = glm::translate(modelMatrix, -center);
 
@@ -17367,15 +17358,18 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         shader->SetInt("metallicMap", 3);
 
         const Color previewColor(0.88f, 0.9f, 0.94f, 1.0f);
-        model->Draw(*shader, modelMatrix, nullptr, material->albedoId, previewColor, nullptr, -1, true, material);
+        ModelAsset::Pose3D pose;
+        const bool animated = turntable && model->GetAnimationCount() > 0 &&
+            model->UpdateAnimation(pose, 0, static_cast<float>(ImGui::GetTime()));
+        model->Draw(*shader, modelMatrix, animated ? &pose : nullptr, material->albedoId, previewColor, nullptr, -1, true, material);
         shader->UnUse();
 
-        if (shouldPersistRenderedPreview &&
+        if (!turntable && shouldPersistRenderedPreview &&
             !WriteFramebufferToPng(
                 cache.renderTarget.framebuffer,
                 cache.renderTarget.width,
                 cache.renderTarget.height,
-                cachePath))
+                cachePath, m_browser ? &m_browser->encoding : nullptr))
         {
             Debug::Warning("Failed to cache model preview '%s'.", cachePath.string().c_str());
         }
@@ -17485,11 +17479,27 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
         else if (visible && _meta != nullptr && _meta->type == MetaFileAsset::FileType::MATERIAL)
         {
-            flipVertically = GetMaterialPreviewTexture(_assetPath, textureId);
+            auto &cache = m_materialPreviewCache[_assetPath];
+            if (visible && m_browser)
+            {
+                m_browser->visible.push_back(_assetPath);
+                if (cache.lastRenderSeconds < 0 && m_browser->decodingPath != _assetPath && !m_browser->failed.contains(_assetPath))
+                    m_browser->queue.push(_assetPath);
+            }
+            if (cache.lastRenderSeconds >= 0) textureId = cache.renderTarget.colorTexture;
+            flipVertically = true;
         }
         else if (visible && _meta != nullptr && _meta->type == MetaFileAsset::FileType::MODEL)
         {
-            flipVertically = GetModelPreviewTexture(_assetPath, textureId);
+            auto &cache = m_modelPreviewCache[_assetPath];
+            if (visible && m_browser)
+            {
+                m_browser->visible.push_back(_assetPath);
+                if (cache.lastRenderSeconds < 0 && m_browser->decodingPath != _assetPath && !m_browser->failed.contains(_assetPath))
+                    m_browser->queue.push(_assetPath);
+            }
+            if (cache.lastRenderSeconds >= 0) textureId = cache.renderTarget.colorTexture;
+            flipVertically = true;
         }
         else if (visible && _meta != nullptr && _meta->type == MetaFileAsset::FileType::SCENE)
         {
@@ -17618,465 +17628,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ? path : m_selectedAssetPaths.empty() ? std::string{} : m_selectedAssetPaths.back();
     }
 
-    void Editor::DrawDirectoryRecursive(const std::string &_dirPath)
-    {
-        namespace fs = std::filesystem;
-        fs::path path = _dirPath;
-        const std::string searchQuery = NormalizeAssetSearchQuery(m_assetSearch);
-        const bool searchActive = !searchQuery.empty();
-
-        std::vector<fs::directory_entry> entries = {};
-        for (const auto &entry : fs::directory_iterator(path))
-            entries.push_back(entry);
-
-        std::sort(entries.begin(), entries.end(), CompareDirectoryEntries);
-
-        int assetCardIndex = 0;
-        int assetCardColumns = 0;
-        float assetCardWidth = 112.0f;
-        float assetCardHeight = 116.0f;
-
-        for (const auto &entry : entries)
-        {
-            const std::string name = entry.path().filename().string();
-            if (ShouldHideAssetBrowserPath(entry.path()))
-                continue;
-
-            if (entry.is_directory())
-            {
-                const std::string fullPath = entry.path().string();
-                if (searchActive && !AssetPathMatchesSearch(entry.path(), searchQuery) &&
-                    !AssetDirectoryContainsSearchMatch(entry.path(), searchQuery))
-                    continue;
-
-                const bool isRenamingThis = m_isRenamingAsset && (m_renamingPath == fullPath);
-                if (isRenamingThis)
-                {
-                    ImGui::PushID(fullPath.c_str());
-                    ImGui::SetNextItemWidth(-1.0f);
-
-                    ImGuiInputTextFlags flags =
-                        ImGuiInputTextFlags_EnterReturnsTrue |
-                        ImGuiInputTextFlags_CharsNoBlank |
-                        ImGuiInputTextFlags_CallbackAlways;
-
-                    if (m_focusAssetRenameInput)
-                        ImGui::SetKeyboardFocusHere();
-
-                    if (ImGui::InputText("##rename_asset_folder", m_renameBuffer, sizeof(m_renameBuffer), flags, PlaceRenameCursorAtEnd, &m_focusAssetRenameInput))
-                        CommitAssetRename();
-
-                    if (!ImGui::IsItemActive() &&
-                        (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)))
-                    {
-                        m_isRenamingAsset = false;
-                        m_focusAssetRenameInput = false;
-                    }
-
-                    ImGui::PopID();
-                    continue;
-                }
-
-                ImGuiTreeNodeFlags nodeFlags =
-                    ImGuiTreeNodeFlags_OpenOnArrow |
-                    ImGuiTreeNodeFlags_SpanAvailWidth;
-                if (searchActive)
-                    nodeFlags |= ImGuiTreeNodeFlags_DefaultOpen;
-
-                if (std::find(m_assetRevealFolders.begin(), m_assetRevealFolders.end(), fullPath) != m_assetRevealFolders.end())
-                    ImGui::SetNextItemOpen(true);
-
-                bool open = ImGui::TreeNodeEx(entry.path().string().c_str(), nodeFlags, "%s", name.c_str());
-
-                if (ImGui::BeginDragDropTarget())
-                {
-                    AcceptHierarchyPrefabDrop(entry.path());
-
-                    if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("ASSET_DRAG"))
-                    {
-                        const AssetDragData *data = static_cast<const AssetDragData *>(payload->Data);
-
-                        fs::path src = data->path;
-
-                        const std::string targetPath = (entry.path() / src.filename()).string();
-                        if (AssetManager::MoveAsset(src.string(), targetPath))
-                        {
-                            for (auto &selectedPath : m_selectedAssetPaths)
-                                if (selectedPath == src.string()) selectedPath = targetPath;
-                            if (m_assetSelectionAnchor == src.string()) m_assetSelectionAnchor = targetPath;
-                            if (m_selectedAssetPath == src.string())
-                                m_selectedAssetPath = targetPath;
-                            if (m_animationClipStatePath == src.string())
-                                m_animationClipStatePath = targetPath;
-                            if (m_shaderGraphStatePath == src.string())
-                                m_shaderGraphStatePath = targetPath;
-                        }
-                    }
-                    ImGui::EndDragDropTarget();
-                }
-
-                // right click
-                if (ImGui::BeginPopupContextItem())
-                {
-                    DrawAssetCreateMenu(entry.path());
-                    ImGui::Separator();
-
-                    if (ImGui::MenuItem("Rename"))
-                    {
-                        m_isRenamingAsset = true;
-                        m_renamingPath = fullPath;
-                        m_focusAssetRenameInput = true;
-
-                        std::strncpy(m_renameBuffer, name.c_str(), sizeof(m_renameBuffer));
-                        m_renameBuffer[sizeof(m_renameBuffer) - 1] = '\0';
-                    }
-
-                    ImGui::EndPopup();
-                }
-
-                if (open)
-                {
-                    DrawDirectoryRecursive(entry.path().string());
-                    ImGui::TreePop();
-                }
-            }
-            else if (entry.is_regular_file())
-            {
-                const std::string fullPath = entry.path().string();
-                if (searchActive && !AssetPathMatchesSearch(entry.path(), searchQuery))
-                    continue;
-
-                m_visibleAssetPaths.push_back(fullPath);
-                if (assetCardColumns == 0)
-                {
-                    const float availableWidth = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
-                    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-                    const float desiredWidth = std::max(108.0f, ImGui::GetFontSize() * 7.0f);
-                    assetCardColumns = std::max(1, static_cast<int>((availableWidth + spacing) / (desiredWidth + spacing)));
-                    assetCardWidth =
-                        (availableWidth - spacing * static_cast<float>(assetCardColumns - 1)) /
-                        static_cast<float>(assetCardColumns);
-                    assetCardHeight = std::max(112.0f, assetCardWidth * 0.96f);
-                }
-
-                const int cardSlot = assetCardIndex++;
-                if ((cardSlot % assetCardColumns) != 0)
-                    ImGui::SameLine();
-
-                const bool isRenamingThis = m_isRenamingAsset && (m_renamingPath == fullPath);
-
-                if (isRenamingThis)
-                {
-                    const std::string extension = entry.path().extension().string();
-                    const ImVec2 cardStart = ImGui::GetCursorScreenPos();
-                    MetaFileAsset *meta = AssetManager::GetMetaFile(fullPath);
-                    (void)DrawAssetPreviewCard(fullPath, name, meta, true, assetCardWidth, assetCardHeight);
-                    ImGui::SetCursorScreenPos(ImVec2(
-                        cardStart.x + 6.0f,
-                        cardStart.y + assetCardHeight - ImGui::GetFrameHeight() - 5.0f));
-
-                    // rename input
-                    ImGui::PushID(fullPath.c_str());
-                    if (!extension.empty())
-                    {
-                        const float extensionWidth = ImGui::CalcTextSize(extension.c_str()).x + ImGui::GetStyle().ItemSpacing.x;
-                        ImGui::SetNextItemWidth(std::max(30.0f, assetCardWidth - extensionWidth - 12.0f));
-                    }
-                    else
-                    {
-                        ImGui::SetNextItemWidth(std::max(30.0f, assetCardWidth - 12.0f));
-                    }
-
-                    ImGuiInputTextFlags flags =
-                        ImGuiInputTextFlags_EnterReturnsTrue |
-                        ImGuiInputTextFlags_CharsNoBlank |
-                        ImGuiInputTextFlags_CallbackAlways;
-
-                    if (m_focusAssetRenameInput)
-                        ImGui::SetKeyboardFocusHere();
-
-                    if (ImGui::InputText("##rename", m_renameBuffer, sizeof(m_renameBuffer), flags, PlaceRenameCursorAtEnd, &m_focusAssetRenameInput))
-                    {
-                        CommitAssetRename();
-                    }
-
-                    if (!extension.empty())
-                    {
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::TextUnformatted(extension.c_str());
-                    }
-
-                    // click elsewhere or escape will cancel
-                    if (!ImGui::IsItemActive() &&
-                        (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)))
-                    {
-                        m_isRenamingAsset = false;
-                        m_focusAssetRenameInput = false;
-                    }
-
-                    ImGui::PopID();
-                }
-                else
-                {
-                    bool deleteThisAsset = false;
-                    bool duplicateThisAsset = false;
-                    const bool selected = std::find(m_selectedAssetPaths.begin(), m_selectedAssetPaths.end(), fullPath) != m_selectedAssetPaths.end();
-                    MetaFileAsset *meta = AssetManager::GetMetaFile(fullPath);
-                    const bool clicked = DrawAssetPreviewCard(
-                        fullPath,
-                        name,
-                        meta,
-                        selected,
-                        assetCardWidth,
-                        assetCardHeight);
-                    if (m_assetRevealTargetPath == fullPath)
-                    {
-                        ImGui::SetScrollHereY(0.5f);
-                        m_assetRevealTargetPath.clear();
-                        m_assetRevealFolders.clear();
-                    }
-                    if (clicked)
-                    {
-                        m_pendingAssetSelection = fullPath;
-                        m_pendingAssetToggle = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
-                        m_pendingAssetRange = ImGui::GetIO().KeyShift;
-                        if (meta != nullptr)
-                        {
-                            if (meta->type == MetaFileAsset::FileType::TEXTURE ||
-                                meta->type == MetaFileAsset::FileType::MODEL ||
-                                meta->type == MetaFileAsset::FileType::MATERIAL ||
-                                meta->type == MetaFileAsset::FileType::SKYBOX ||
-                                meta->type == MetaFileAsset::FileType::POSTPROCESS ||
-                                meta->type == MetaFileAsset::FileType::TERRAIN ||
-                                meta->type == MetaFileAsset::FileType::SHADERGRAPH ||
-                                meta->type == MetaFileAsset::FileType::ANIMATORCONTROLLER ||
-                                meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                            {
-                                if (meta->type == MetaFileAsset::FileType::SHADERGRAPH)
-                                    RememberLastShaderGraphAssetPath(fullPath);
-                                if (meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                                {
-                                    m_animationClipStatePath = fullPath;
-                                    RememberLastAnimationClipAssetPath(fullPath);
-                                }
-                            }
-                        }
-                    }
-
-                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-                        !ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeySuper)
-                    {
-                        if (entry.path().extension() == ".cs") OpenScriptDocument(entry.path());
-                        if (MetaFileAsset *meta = AssetManager::GetMetaFile(fullPath))
-                        {
-                            if (meta->type == MetaFileAsset::FileType::TEXTURE ||
-                                meta->type == MetaFileAsset::FileType::MODEL ||
-                                meta->type == MetaFileAsset::FileType::MATERIAL ||
-                                meta->type == MetaFileAsset::FileType::SKYBOX ||
-                                meta->type == MetaFileAsset::FileType::POSTPROCESS ||
-                                meta->type == MetaFileAsset::FileType::TERRAIN ||
-                                meta->type == MetaFileAsset::FileType::SHADERGRAPH ||
-                                meta->type == MetaFileAsset::FileType::ANIMATORCONTROLLER ||
-                                meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                            {
-                                SelectAsset(fullPath, false, false);
-                                if (meta->type == MetaFileAsset::FileType::SHADERGRAPH)
-                                    RememberLastShaderGraphAssetPath(fullPath);
-                                if (meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                                {
-                                    m_animationClipStatePath = fullPath;
-                                    RememberLastAnimationClipAssetPath(fullPath);
-                                }
-                            }
-                        }
-                    }
-
-                    // right click
-                    if (ImGui::BeginPopupContextItem())
-                    {
-                        if (MetaFileAsset *meta = AssetManager::GetMetaFile(fullPath))
-                        {
-                            if (meta->type == MetaFileAsset::FileType::SCENE)
-                            {
-                                if (ImGui::MenuItem("Open Scene", nullptr, false, m_mode == EditorMode::EDIT))
-                                    OpenSceneTab(fullPath);
-                                ImGui::Separator();
-                            }
-                            if (meta->type == MetaFileAsset::FileType::MODEL)
-                            {
-                                const bool canExportMaterials = IsGltfModelAssetPath(fullPath);
-                                if (!canExportMaterials)
-                                    ImGui::BeginDisabled();
-
-                                if (ImGui::MenuItem("Export Materials/Textures..."))
-                                    RequestModelMaterialExport(fullPath);
-
-                                if (!canExportMaterials)
-                                    ImGui::EndDisabled();
-
-                                ImGui::Separator();
-                            }
-                        }
-
-                        if (ImGui::MenuItem("Duplicate"))
-                            duplicateThisAsset = true;
-
-                        if (ImGui::MenuItem("Rename"))
-                        {
-                            m_isRenamingAsset = true;
-                            m_renamingPath = fullPath;
-                            m_focusAssetRenameInput = true;
-
-                            const std::string stemName = entry.path().stem().string();
-                            std::strncpy(m_renameBuffer, stemName.c_str(), sizeof(m_renameBuffer));
-                            m_renameBuffer[sizeof(m_renameBuffer) - 1] = '\0';
-                        }
-
-                        if (ImGui::MenuItem("Delete"))
-                            deleteThisAsset = true;
-
-                        ImGui::EndPopup();
-                    }
-
-                    if (duplicateThisAsset)
-                    {
-                        const fs::path duplicatePath = BuildDuplicateAssetPath(entry.path());
-                        std::error_code copyError;
-                        fs::copy_file(entry.path(), duplicatePath, copyError);
-
-                        if (copyError)
-                        {
-                            Debug::Warning("Failed to duplicate asset '%s' to '%s': %s", fullPath.c_str(), duplicatePath.string().c_str(), copyError.message().c_str());
-                        }
-                        else
-                        {
-                            const std::string sourceMetaPath = fullPath + ".meta";
-                            const std::string duplicateMetaPath = duplicatePath.string() + ".meta";
-                            if (fs::exists(sourceMetaPath))
-                            {
-                                std::error_code metaCopyError;
-                                fs::copy_file(sourceMetaPath, duplicateMetaPath, metaCopyError);
-                                if (metaCopyError)
-                                    Debug::Warning("Failed to duplicate meta file '%s' to '%s': %s", sourceMetaPath.c_str(), duplicateMetaPath.c_str(), metaCopyError.message().c_str());
-                                else
-                                    RefreshDuplicatedMetaFile(duplicatePath.string());
-                            }
-
-                            if (MetaFileAsset *duplicatedMeta = AssetManager::GetMetaFile(duplicatePath.string()))
-                            {
-                                if (duplicatedMeta->type == MetaFileAsset::FileType::MODEL ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::MATERIAL ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::SKYBOX ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::POSTPROCESS ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::TERRAIN ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::SHADERGRAPH ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::ANIMATORCONTROLLER ||
-                                    duplicatedMeta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                                {
-                                    m_selectedAssetPath = duplicatePath.string();
-                                    if (duplicatedMeta->type == MetaFileAsset::FileType::SHADERGRAPH)
-                                        RememberLastShaderGraphAssetPath(m_selectedAssetPath);
-                                    if (duplicatedMeta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                                    {
-                                        m_animationClipStatePath = duplicatePath.string();
-                                        RememberLastAnimationClipAssetPath(duplicatePath.string());
-                                    }
-                                }
-                            }
-                        }
-
-                        continue;
-                    }
-
-                    if (deleteThisAsset)
-                    {
-                        if (AssetManager::DeleteAsset(fullPath))
-                        {
-                            ClearRememberedAnimationClipAssetPathIfMatches(fullPath);
-                            ClearRememberedShaderGraphAssetPathIfMatches(fullPath);
-                            std::erase(m_selectedAssetPaths, fullPath);
-                            if (m_assetSelectionAnchor == fullPath) m_assetSelectionAnchor.clear();
-                            if (m_selectedAssetPath == fullPath)
-                                m_selectedAssetPath = m_selectedAssetPaths.empty() ? std::string{} : m_selectedAssetPaths.back();
-                            if (m_animationClipStatePath == fullPath)
-                                m_animationClipStatePath.clear();
-                            if (m_shaderGraphStatePath == fullPath)
-                            {
-                                m_shaderGraphStatePath.clear();
-                                m_shaderGraphSelectedNodeId = -1;
-                            }
-
-                            if (m_renamingPath == fullPath)
-                            {
-                                m_isRenamingAsset = false;
-                                m_focusAssetRenameInput = false;
-                                m_renamingPath.clear();
-                            }
-                        }
-
-                        continue;
-                    }
-
-                    // drag source (for moving + using UUID elsewhere)
-                    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
-                    {
-                        MetaFileAsset *meta = AssetManager::GetMetaFile(entry.path().string());
-                        if (meta)
-                        {
-                            AssetDragData data{};
-                            data.uuid = meta->uuid;
-
-                            std::string full = entry.path().string();
-                            std::snprintf(data.path, sizeof(data.path), "%s", full.c_str());
-
-                            ImGui::SetDragDropPayload("ASSET_DRAG", &data, sizeof(data));
-                            ImGui::Text("Asset: %s", meta->name.c_str());
-                        }
-                        ImGui::EndDragDropSource();
-                    }
-
-                    // double-click handling (open scene / shader)
-                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-                        !ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeySuper)
-                    {
-                        MetaFileAsset *meta = AssetManager::GetMetaFile(entry.path().string());
-                        if (!meta)
-                            continue;
-
-                        if (meta->type == MetaFileAsset::FileType::SCENE && m_mode == EditorMode::EDIT)
-                        {
-                            OpenSceneTab(meta->path);
-                        }
-                        else if (meta->type == MetaFileAsset::FileType::TEXTURE ||
-                                 meta->type == MetaFileAsset::FileType::MODEL ||
-                                 meta->type == MetaFileAsset::FileType::MATERIAL ||
-                                 meta->type == MetaFileAsset::FileType::SKYBOX ||
-                                 meta->type == MetaFileAsset::FileType::POSTPROCESS ||
-                                 meta->type == MetaFileAsset::FileType::TERRAIN ||
-                                 meta->type == MetaFileAsset::FileType::SHADERGRAPH ||
-                                 meta->type == MetaFileAsset::FileType::ANIMATORCONTROLLER ||
-                                 meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                        {
-                            SelectAsset(fullPath, false, false);
-                            if (meta->type == MetaFileAsset::FileType::SHADERGRAPH)
-                                RememberLastShaderGraphAssetPath(fullPath);
-                            if (meta->type == MetaFileAsset::FileType::ANIMATIONCLIP)
-                            {
-                                m_animationClipStatePath = fullPath;
-                                RememberLastAnimationClipAssetPath(fullPath);
-                            }
-                        }
-                        else if ((meta->type == MetaFileAsset::FileType::FRAGMENT ||
-                                  meta->type == MetaFileAsset::FileType::VERTEX) &&
-                                 m_mode == EditorMode::EDIT)
-                        {
-                            OpenInVSCode(std::string(SDL_GetBasePath()) + meta->path);
-                        }
-                    }
-                }
-            }
-        }
-    }
+#include "AssetBrowserUpdate.inl"
 
     void Editor::DrawScriptDirectoryRecursive(const std::filesystem::path &_includeRoot, const std::filesystem::path &_currentDir, const std::filesystem::path &_sourceRoot)
     {
@@ -18259,7 +17811,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const fs::path sourceRoot = gameCodeRoot / "game" / "src";
 
         {
-            ScopedEditorFont treeFont(14.0f);
+            ScopedEditorFont treeFont(EditorUI::BodySize);
             DrawScriptDirectoryRecursive(includeRoot, includeRoot, sourceRoot);
         }
 
@@ -18432,55 +17984,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
     }
 
-    void Editor::DrawAssetsPanel()
-    {
-        Profiler::Scope timing("Editor assets", Profiler::Category::Editor);
-        if (m_focusAssetsPanel) ImGui::SetNextWindowFocus();
-        if (!m_panelMaximizer.Begin("Assets", &m_showAssetsPanel))
-        {
-            ImGui::End();
-            return;
-        }
-        m_focusAssetsPanel = false;
-        SyncAssetSelection();
-        m_visibleAssetPaths.clear();
-        m_pendingAssetSelection.clear();
-
-        ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - 72.0f));
-        ImGui::InputTextWithHint("##AssetSearch", "Search assets...", &m_assetSearch);
-        ImGui::SameLine();
-        const bool hasSearch = !NormalizeAssetSearchQuery(m_assetSearch).empty();
-        if (!hasSearch)
-            ImGui::BeginDisabled();
-        if (ImGui::Button("Clear"))
-            m_assetSearch.clear();
-        if (!hasSearch)
-            ImGui::EndDisabled();
-
-        ImGui::Separator();
-
-        {
-            ScopedEditorFont detailFont(13.0f);
-            ImGui::TextDisabled("Drag a Hierarchy entity onto a folder to create a prefab.");
-        }
-        if (!m_prefabDropStatus.empty())
-            ImGui::TextWrapped("%s", m_prefabDropStatus.c_str());
-
-        {
-            ScopedEditorFont treeFont(14.0f);
-            DrawDirectoryRecursive("assets");
-        }
-        if (!m_pendingAssetSelection.empty())
-            SelectAsset(m_pendingAssetSelection, m_pendingAssetToggle, m_pendingAssetRange);
-
-        if (ImGui::BeginPopupContextWindow("assets_root_ctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
-        {
-            DrawAssetCreateMenu("assets");
-            ImGui::EndPopup();
-        }
-
-        ImGui::End();
-    }
+#include "AssetBrowserPanel.inl"
 
     void Editor::DrawSystemPanel()
     {
@@ -18574,45 +18078,48 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const int logCount=cache.logCount, warningCount=cache.warningCount, errorCount=cache.errorCount,
                   fatalCount=cache.fatalCount, matchedEntryCount=cache.matchedEntryCount;
 
-        ImGui::SetNextItemWidth(std::max(180.0f, ImGui::GetContentRegionAvail().x - 280.0f));
+        // Keep the log body visible even in a shallow bottom dock.
+        const bool narrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 40;
+        const float reserved = EditorUI::TrailingButtonWidth("Clear Logs") +
+            EditorUI::TrailingButtonWidth("Filters") + ImGui::GetFrameHeight() +
+            2 * ImGui::GetStyle().ItemSpacing.x;
+        EditorUI::PropertyWidth(reserved + (narrow ? 0 : ImGui::GetFontSize() * 15));
         ImGui::InputTextWithHint("##ConsoleSearch", "Search logs...", &m_consoleSearch);
         ImGui::SameLine();
-        const bool hasSearch = !lowerSearch.empty();
-        if (!hasSearch)
-            ImGui::BeginDisabled();
-        if (ImGui::Button("Clear Search"))
+        ImGui::BeginDisabled(lowerSearch.empty());
+        if (EditorUI::Tool(EditorUI::Icon::Clear, "Clear Search", nullptr, true))
             m_consoleSearch.clear();
-        if (!hasSearch)
-            ImGui::EndDisabled();
+        ImGui::EndDisabled();
 
+        ImGui::SameLine();
+        const bool filtered = !m_consoleShowLogs || !m_consoleShowWarnings || !m_consoleShowErrors || !m_consoleShowFatal;
+        if (filtered) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+        if (ImGui::Button("Filters")) ImGui::OpenPopup("ConsoleFilters");
+        if (filtered) ImGui::PopStyleColor();
+        if (ImGui::BeginPopup("ConsoleFilters"))
+        {
+            ImGui::Checkbox(("Log (" + std::to_string(logCount) + ")###ConsoleLog").c_str(), &m_consoleShowLogs);
+            ImGui::Checkbox(("Warning (" + std::to_string(warningCount) + ")###ConsoleWarning").c_str(), &m_consoleShowWarnings);
+            ImGui::Checkbox(("Error (" + std::to_string(errorCount) + ")###ConsoleError").c_str(), &m_consoleShowErrors);
+            ImGui::Checkbox(("Fatal (" + std::to_string(fatalCount) + ")###ConsoleFatal").c_str(), &m_consoleShowFatal);
+            ImGui::Separator();
+            ImGui::Checkbox("Auto-scroll", &m_consoleAutoScroll);
+            ImGui::Checkbox("Collapse duplicates", &m_consoleCollapseDuplicates);
+            ImGui::TextDisabled("%d rows / %d matching / %zu total", visibleCount, matchedEntryCount, entries.size());
+            ImGui::EndPopup();
+        }
         ImGui::SameLine();
         if (ImGui::Button("Clear Logs"))
         {
             Canis::Debug::ClearEntries();
             m_consoleLastEntryId = 0u;
         }
-
-        // These widgets edit the console view, never serialized scene data.
-        // Register their IDs even on idle frames so both active edits and release
-        // events are excluded from the end-of-frame scene history capture.
-        ImGui::Checkbox(("Log (" + std::to_string(logCount) + ")###ConsoleLog").c_str(), &m_consoleShowLogs);
-        ImGui::SameLine();
-        ImGui::Checkbox(("Warning (" + std::to_string(warningCount) + ")###ConsoleWarning").c_str(), &m_consoleShowWarnings);
-        ImGui::SameLine();
-        ImGui::Checkbox(("Error (" + std::to_string(errorCount) + ")###ConsoleError").c_str(), &m_consoleShowErrors);
-        ImGui::SameLine();
-        ImGui::Checkbox(("Fatal (" + std::to_string(fatalCount) + ")###ConsoleFatal").c_str(), &m_consoleShowFatal);
-        ImGui::SameLine();
-        ImGui::Checkbox("Auto-scroll", &m_consoleAutoScroll);
-        ImGui::SameLine();
-        ImGui::Checkbox("Collapse Duplicates", &m_consoleCollapseDuplicates);
-        ImGui::SameLine();
-        if (m_consoleCollapseDuplicates)
-            ImGui::TextDisabled("%d rows / %d matching / %zu total", visibleCount, matchedEntryCount, entries.size());
-        else
-            ImGui::TextDisabled("%d / %zu", visibleCount, entries.size());
-
-        ImGui::Separator();
+        if (!narrow)
+        {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Logs %d   Warnings %d   Errors %d", logCount, warningCount, errorCount + fatalCount);
+        }
 
         const uint64_t newestEntryId = entries.empty() ? 0u : entries.back().id;
         const bool hasNewEntries = newestEntryId != 0u && newestEntryId != m_consoleLastEntryId;
@@ -18840,6 +18347,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         ImGuiStyle &style = ImGui::GetStyle();
         style.FontScaleDpi = m_editorUiScale;
+        style.FontSizeBase = ImGui::GetIO().FontDefault->LegacySize;
 
         Canis::GetEditorConfig().theme = m_editorThemeSelection;
     }
@@ -18851,7 +18359,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_editorFontPaths.clear();
         m_editorFontLabels.clear();
         m_editorFontPaths.push_back("");
-        m_editorFontLabels.push_back("Default");
+        m_editorFontLabels.push_back("Fira Sans (default)");
 
         const fs::path runtimeBasePath = GetEditorRuntimeBasePath();
         const std::vector<fs::path> fontRoots =
@@ -18940,7 +18448,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         io.Fonts->Clear();
         io.FontDefault = nullptr;
 
-        const std::filesystem::path resolvedFontPath = ResolveEditorFontPath(_fontPath);
+        const std::filesystem::path resolvedFontPath = ResolveEditorFontPath(
+            _fontPath.empty() ? "editor_resources/FiraSans-Regular.ttf" : _fontPath);
         m_editorFontScale = NormalizeEditorFontScale(m_editorFontScale);
         Canis::GetEditorConfig().fontScale = m_editorFontScale;
 
@@ -18964,6 +18473,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         io.FontDefault = font;
+        // Syntax highlighting and line numbers need fixed character widths.
+        const auto mono = ResolveEditorFontPath("assets/fonts/CascadiaMono/CaskaydiaMonoNerdFont-Regular.ttf");
+        if (!mono.empty())
+            io.Fonts->AddFontFromFileTTF(mono.string().c_str(), editorFontSize);
+        else
+            io.Fonts->AddFontDefault(&defaultFontConfig);
 
         // Keep runtime text size in sync with the newly selected/rebuilt font.
         ImGuiStyle &style = ImGui::GetStyle();
@@ -18985,10 +18500,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             return;
         }
 
-        EditorUI::ScopedFont bodyFont(14.0f);
+        EditorUI::ScopedFont bodyFont(EditorUI::BodySize);
         const auto detail = [](const char* text)
         {
-            EditorUI::ScopedFont detailFont(13.0f);
+            EditorUI::ScopedFont detailFont(EditorUI::DetailSize);
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextDisabled("%s", text);
             ImGui::PopTextWrapPos();
@@ -19045,7 +18560,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 detail("CMake output name; reconfigure after changing it.");
             else
             {
-                EditorUI::ScopedFont detailFont(13.0f);
+                EditorUI::ScopedFont detailFont(EditorUI::DetailSize);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
                 ImGui::TextWrapped("Use only letters, numbers, _, ., +, or -.");
                 ImGui::PopStyleColor();
@@ -19514,7 +19029,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     void Editor::DrawEditorWindowMenu()
     {
-        if (ImGui::Button("Windows##EditorToolbar"))
+        if (EditorUI::Tool(EditorUI::Icon::Windows, "Windows", "Show or hide editor panels", ImGui::GetWindowWidth() < ImGui::GetFontSize() * 43))
             ImGui::OpenPopup("EditorWindowsPopup");
 
         if (!ImGui::BeginPopup("EditorWindowsPopup"))
@@ -19573,6 +19088,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const float HOTKEYRESET = 0.1f;
 
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        using namespace EditorUI;
+        const bool compact = viewport->WorkSize.x < ImGui::GetFontSize() * 53;
         const float toolbarHeight = GetEditorToolbarHeight();
         ImGuiWindowFlags toolbarFlags = ImGuiWindowFlags_NoTitleBar
             | ImGuiWindowFlags_NoCollapse
@@ -19600,13 +19117,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             const bool canUndo = CanUndoSceneEdit();
             if (!canUndo)
                 ImGui::BeginDisabled();
-            if (ImGui::Button("Undo##ScenePanel"))
+            if (Tool(Icon::Undo, "Undo", "Undo (Ctrl+Z)", true))
             {
                 hotKeyCoolDown = HOTKEYRESET;
                 UndoSceneEdit();
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Ctrl+Z");
             if (!canUndo)
                 ImGui::EndDisabled();
 
@@ -19614,35 +19129,33 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             const bool canRedo = CanRedoSceneEdit();
             if (!canRedo)
                 ImGui::BeginDisabled();
-            if (ImGui::Button("Redo##ScenePanel"))
+            if (Tool(Icon::Redo, "Redo", "Redo (Ctrl+Y or Ctrl+Shift+Z)", true))
             {
                 hotKeyCoolDown = HOTKEYRESET;
                 RedoSceneEdit();
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Ctrl+Y or Ctrl+Shift+Z");
             if (!canRedo)
                 ImGui::EndDisabled();
 
-            ImGui::SameLine();
-            if (ImGui::Button("Save##ScenePanel") || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyDown(ImGuiKey_S) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
+            ToolDivider();
+            if (Tool(Icon::Save, "Save", "Save scene (Ctrl+S)", compact) || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyDown(ImGuiKey_S) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
             {
                 hotKeyCoolDown = HOTKEYRESET;
                 SaveActiveSceneTab();
             }            
-            ImGui::SameLine();
+            ToolDivider();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.36f, 0.25f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.17f, 0.46f, 0.32f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.20f, 0.56f, 0.38f, 1.0f));
             ImGui::BeginDisabled(m_playPending);
-            const bool playPressed = ImGui::Button("Play##ScenePanel");
-            ImGui::PopStyleColor(3);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            const bool playPressed = Tool(Icon::Play, "Play", "Play scene (Ctrl+P)", compact);
+            ImGui::PopStyleColor(4);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(135.0f);
+            ImGui::SetNextItemWidth(ImGui::CalcTextSize("VR Simulation").x + ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().FramePadding.x);
             ImGui::Combo("##PlayTarget", &m_playTarget, "Desktop\0Headset\0VR Simulation\0");
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Play the current scene with the live hierarchy and inspector. Stop restores pre-play edits.");
+            ImGui::SetItemTooltip("Choose a desktop, headset or simulated VR session.");
             static bool autoPlayRequested=false;
             const char* autoPlay=std::getenv("CANIS_EDITOR_AUTOPLAY");
             const bool startAutomatically=!autoPlayRequested && autoPlay && std::string(autoPlay)=="1";
@@ -19658,8 +19171,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 hotKeyCoolDown = HOTKEYRESET;
                 StartPlayModeAt(nullptr);
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Launch##ScenePanel"))
+            ToolDivider();
+            if (Tool(Icon::Launch, "Launch", "Launch a separate game window", compact))
             {
                 std::string launchMessage = "";
                 if (LaunchStandaloneGameFromProjectConfig(launchMessage))
@@ -19667,19 +19180,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 else
                     Debug::Error("%s", launchMessage.c_str());
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Launch a separate no-editor runtime using Project Settings.");
             ImGui::SameLine();
-            if (ImGui::Button("Release##ScenePanel"))
+            if (Tool(Icon::Package, "Release", "Build and package a release", compact))
             {
                 std::string startup = AssetManager::ResolvePath(GetProjectConfig().launchScene);
                 if (startup.empty()) startup = m_scene->m_path;
                 m_release.Open(FindGameCodeRoot(), startup);
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Build and package the project for Desktop, Web, or VR.");
             ImGui::SameLine();
-            if ((ImGui::Button("Reload##ScenePanel") || m_scriptBuildRequested || (std::filesystem::path(m_activeScriptDocument).extension() != ".cs" && m_meshEditEntity == UUID(0) && ImGui::IsKeyDown(ImGuiKey_R) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f)) && SaveScriptDocuments())
+            if ((Tool(Icon::Reload, "Reload", "Reload game code (Ctrl+R)", compact) || m_scriptBuildRequested || (std::filesystem::path(m_activeScriptDocument).extension() != ".cs" && m_meshEditEntity == UUID(0) && ImGui::IsKeyDown(ImGuiKey_R) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f)) && SaveScriptDocuments())
             {
                 m_scriptBuildRequested = false;
                 ExitMeshEdit();
@@ -19797,8 +19306,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.50f, 0.34f, 0.12f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.62f, 0.43f, 0.15f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.72f, 0.50f, 0.18f, 1.0f));
-                const bool pausePressed = ImGui::Button("Pause##ScenePanel");
-                ImGui::PopStyleColor(3);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+                const bool pausePressed = Tool(Icon::Pause, "Pause", "Pause (Ctrl+P)", compact);
+                ImGui::PopStyleColor(4);
                 if (pausePressed || (ImGui::IsKeyDown(ImGuiKey_P) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
                 {
                     hotKeyCoolDown = HOTKEYRESET;
@@ -19812,8 +19322,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.50f, 0.34f, 0.12f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.62f, 0.43f, 0.15f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.72f, 0.50f, 0.18f, 1.0f));
-                const bool resumePressed = ImGui::Button("Resume##ScenePanel");
-                ImGui::PopStyleColor(3);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+                const bool resumePressed = Tool(Icon::Play, "Resume", "Resume (Ctrl+P)", compact);
+                ImGui::PopStyleColor(4);
                 if (resumePressed || (ImGui::IsKeyDown(ImGuiKey_P) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
                 {
                     hotKeyCoolDown = HOTKEYRESET;
@@ -19828,8 +19339,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.50f, 0.18f, 0.19f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.64f, 0.23f, 0.24f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.76f, 0.28f, 0.29f, 1.0f));
-            const bool stopPressed = ImGui::Button("Stop##ScenePanel");
-            ImGui::PopStyleColor(3);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            const bool stopPressed = Tool(Icon::Stop, "Stop", "Stop and restore edits (Ctrl+Q)", compact);
+            ImGui::PopStyleColor(4);
             if (stopPressed || (ImGui::IsKeyDown(ImGuiKey_Q) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
             {
                 hotKeyCoolDown = HOTKEYRESET;
@@ -19842,7 +19354,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (m_mode == EditorMode::EDIT && !m_playStatus.empty())
         {
             ImGui::SameLine();
-            ImGui::TextUnformatted(m_playStatus.c_str());
+            const float maxWidth = std::max(40.f, ImGui::GetContentRegionAvail().x - 16 * ImGui::GetFontSize());
+            const auto pos = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(std::min(maxWidth, ImGui::CalcTextSize(m_playStatus.c_str()).x), ImGui::GetFrameHeight()));
+            const auto end = ImGui::GetItemRectMax();
+            const ImVec4 clip(pos.x, pos.y, end.x, end.y);
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(pos.x, pos.y + ImGui::GetStyle().FramePadding.y), ImGui::GetColorU32(ImGuiCol_Text),
+                m_playStatus.c_str(), nullptr, 0, &clip);
+            ImGui::SetItemTooltip("%s", m_playStatus.c_str());
             if (m_playPending)
             {
                 ImGui::SameLine();
@@ -19861,30 +19381,26 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 #endif
         }
 
-        ImGui::SameLine();
+        ToolDivider();
         DrawEditorWindowMenu();
 
+        const float statsWidth = ImGui::GetFontSize() * 6.8f;
+        if (ImGui::GetWindowWidth() - ImGui::GetItemRectMax().x + viewport->WorkPos.x > statsWidth + 20)
         {
-            ScopedEditorFont detailFont(13.0f);
-            ImGui::SameLine();
-            ImGui::Text("FPS: %.1f", m_app->FPS());
-
-            size_t entityCount = 0;
-
-            for (Entity *e : m_scene->GetEntities())
-                if (e != nullptr)
-                    entityCount++;
-
-            ImGui::SameLine();
-            ImGui::Text("Entity Count: %zu", entityCount);
-            ImGui::SameLine();
-            ImGui::Text("Update Time: %.3f ms", m_app->UpdateTimeMs());
-            ImGui::SameLine();
-            ImGui::Text("Draw Time: %.3f ms", m_app->RenderTimeMs());
+            ImGui::SameLine(ImGui::GetWindowWidth() - statsWidth - ImGui::GetStyle().WindowPadding.x);
+            char fps[32];
+            std::snprintf(fps, sizeof(fps), "%.0f FPS", m_app->FPS());
+            ImGui::PushID("ToolbarProfiler");
+            if (Tool(Icon::Stats, fps, nullptr, false, m_showSystemsPanel))
+                m_showSystemsPanel = !m_showSystemsPanel;
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("CPU render submission, including editor work. Presentation wait is measured separately; GPU timings are in the Profiler.");
-            ImGui::SameLine();
-            ImGui::Text("Present: %.3f ms", RenderMetrics::Latest().presentMs);
+            {
+                const auto &entities = m_scene->GetEntities();
+                ImGui::SetTooltip("Toggle Profiler\n%zu entities\nUpdate %.2f ms   Draw %.2f ms   Present %.2f ms",
+                    static_cast<size_t>(std::count_if(entities.begin(), entities.end(), [](auto *e) { return e != nullptr; })),
+                    m_app->UpdateTimeMs(), m_app->RenderTimeMs(), RenderMetrics::Latest().presentMs);
+            }
+            ImGui::PopID();
         }
 
         ImGui::End();

@@ -5,9 +5,9 @@
 
 namespace Canis::EditorUI
 {
-    inline constexpr float BodySize = 14.0f;
-    inline constexpr float DetailSize = 13.0f;
-    inline constexpr float SectionSize = 18.0f;
+    inline constexpr float BodySize = 15.0f;
+    inline constexpr float DetailSize = 14.0f;
+    inline constexpr float SectionSize = 16.0f;
     inline constexpr float TitleSize = 20.0f;
 
     // Nominal sizes follow the editor's selected font and accessibility scale.

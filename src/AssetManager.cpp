@@ -16,6 +16,9 @@
 #include <chrono>
 
 #include <Canis/Yaml.hpp>
+#if CANIS_EDITOR
+#include "PreviewResources.hpp"
+#endif
 
 namespace Canis
 {
@@ -658,8 +661,15 @@ namespace Canis
             if(const int cached=FindAssetIdForPath(_path);cached>=0)return cached;
 
             // create texture
-            Asset *texture = new TextureAsset();
-            texture->Load(_path);
+            auto *texture = new TextureAsset();
+#if CANIS_EDITOR
+            auto *preview = Browser::PreviewResources::active;
+            if (preview) preview->textures.push_back(_path);
+            if (preview && preview->decoded.contains(_path))
+                texture->LoadDecoded(_path, preview->decoded.at(_path));
+            else
+#endif
+                texture->Load(_path);
             int id = assetLibrary.nextId;
 
             // cache texture
@@ -1300,12 +1310,12 @@ namespace Canis
                 return -1;
             }
 
-            MaterialAsset *material = new MaterialAsset();
+            auto material = std::make_unique<MaterialAsset>();
             YAML::Node root = YAML::LoadFile(_path);
             PopulateMaterialAssetFromRoot(*material, root);
 
             const int id = assetLibrary.nextId;
-            assetLibrary.assets[id] = material;
+            assetLibrary.assets[id] = material.release();
             assetLibrary.assetPath[_path] = id;
             assetLibrary.nextId++;
 

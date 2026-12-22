@@ -13,7 +13,7 @@
 namespace Canis {
 namespace {
 void DisabledWrapped(const char *text) {
-    EditorUI::ScopedFont detailFont(13.f);
+    EditorUI::ScopedFont detailFont(EditorUI::DetailSize);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();

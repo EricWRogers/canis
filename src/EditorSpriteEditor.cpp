@@ -280,7 +280,8 @@ namespace Canis
     {
         if (!m_spriteEditor || !m_spriteEditor->open) return;
         auto &state = *m_spriteEditor;
-        ImGui::SetNextWindowSize(ImVec2(1100, 720), ImGuiCond_FirstUseEver);
+        const auto workSize = ImGui::GetMainViewport()->WorkSize;
+        ImGui::SetNextWindowSize(ImVec2(std::min(1100.f, workSize.x * .95f), std::min(720.f, workSize.y * .9f)), ImGuiCond_FirstUseEver);
         bool open = true;
         const auto flags = state.dirty ? ImGuiWindowFlags_UnsavedDocument : ImGuiWindowFlags_None;
         const bool visible = ImGui::Begin("Sprite Editor###SpriteEditor", &open, flags);

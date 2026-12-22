@@ -1,5 +1,6 @@
 #if CANIS_EDITOR
 #include <Canis/InputActionsEditor.hpp>
+#include "EditorToolbar.hpp"
 #include <Canis/EditorPanelMaximizer.hpp>
 #include <Canis/InputManager.hpp>
 #include <Canis/SteamInput.hpp>
@@ -82,7 +83,7 @@ void DrawInputActionsEditor(InputManager& input,bool& open, EditorPanelMaximizer
     const auto before=state.document;
     const auto beforeText=SerializeInputDocument(before);
     bool historyOperation=false;
-    if(ImGui::Button("Save")) {
+    if(EditorUI::Tool(EditorUI::Icon::Save, "Save")) {
         if(SaveInputDocument(state.path,state.document,state.error)) {
             state.saved=SerializeInputDocument(state.document);
             if(state.path!=configured) SaveInputDocument(configured,state.document,state.error);
@@ -95,13 +96,16 @@ void DrawInputActionsEditor(InputManager& input,bool& open, EditorPanelMaximizer
         if(LoadInputDocument(state.path,next,state.error)) {state.undo.push_back(state.document);state.redo.clear();state.document=next;state.saved=SerializeInputDocument(next);historyOperation=true;}
     }
     ImGui::SameLine(); ImGui::BeginDisabled(state.undo.empty());
-    if(ImGui::Button("Undo")) {state.redo.push_back(state.document);state.document=state.undo.back();state.undo.pop_back();historyOperation=true;}
+    if(EditorUI::Tool(EditorUI::Icon::Undo, "Undo")) {state.redo.push_back(state.document);state.document=state.undo.back();state.undo.pop_back();historyOperation=true;}
     ImGui::EndDisabled(); ImGui::SameLine(); ImGui::BeginDisabled(state.redo.empty());
-    if(ImGui::Button("Redo")) {state.undo.push_back(state.document);state.document=state.redo.back();state.redo.pop_back();historyOperation=true;}
-    ImGui::EndDisabled(); ImGui::SameLine();
-    if(beforeText!=state.saved) ImGui::TextUnformatted("Unsaved changes");
+    if(EditorUI::Tool(EditorUI::Icon::Redo, "Redo")) {state.undo.push_back(state.document);state.document=state.redo.back();state.redo.pop_back();historyOperation=true;}
+    ImGui::EndDisabled();
+    if(beforeText!=state.saved) { ImGui::SameLine(); ImGui::TextUnformatted("Unsaved changes"); }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
     ImGui::Combo("Scheme",&state.scheme,"All\0KeyboardMouse\0Gamepad\0");
-    ImGui::InputText("Find binding",&state.filter);
+    if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 28) ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##FindBinding", "Find binding...", &state.filter);
     if(runtime.IsCapturing()) {
         ImGui::TextUnformatted("Release held controls, then press an input. Escape cancels; timeout 10 seconds.");
         if(ImGui::Button("Cancel capture")) runtime.CancelCapture();
@@ -118,7 +122,9 @@ void DrawInputActionsEditor(InputManager& input,bool& open, EditorPanelMaximizer
         if(ImGui::Button("+ Map")) {auto id=AllocateInputId(state.document);state.document.maps.push_back({id,UniqueName(state.document,"NewMap",true)});state.map=id;}
         auto map=std::find_if(state.document.maps.begin(),state.document.maps.end(),[&](const auto& m){return m.id==state.map;});
         if(map!=state.document.maps.end()) {
-            ImGui::InputText("Map name",&map->name);
+            ImGui::TextUnformatted("Map name");
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputText("##MapName",&map->name);
             if(ImGui::Button("Duplicate map")) {
                 const uint32_t original=map->id;
                 auto id=AllocateInputId(state.document); const auto name=UniqueName(state.document,map->name+"Copy",true);

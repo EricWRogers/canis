@@ -55,6 +55,16 @@ if(NOT CANIS_ENABLE_CSHARP OR NOT CANIS_PLATFORM_WEB)
 endif()
 
 add_library(${CANIS_ENGINE_LIB} ${CANIS_ENGINE_LIBRARY_TYPE} ${CANIS_HEADERS} ${CANIS_SOURCES})
+if(CANIS_ENABLE_EDITOR)
+    # Keep the typeface and its license outside the game's asset index.
+    add_custom_command(TARGET ${CANIS_ENGINE_LIB} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${CANIS_ENGINE_LIB}>/editor_resources"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fira-sans/FiraSans-Regular.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fira-sans/OFL.txt"
+            "$<TARGET_FILE_DIR:${CANIS_ENGINE_LIB}>/editor_resources"
+        VERBATIM)
+endif()
 if(CANIS_ENABLE_MCP)
     target_sources(${CANIS_ENGINE_LIB} PRIVATE tools/mcp/Bridge.cpp)
     if(BUILD_TESTING)
@@ -409,6 +419,9 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND (CANIS_XVFB_RUN OR CANIS_ENABLE_
     if(CANIS_XVFB_RUN)
         set(_canis_editor_test_runner "${CANIS_XVFB_RUN}" -a)
     endif()
+    add_executable(CanisAssetBrowserTests tests/AssetBrowserTests.cpp)
+    target_compile_features(CanisAssetBrowserTests PRIVATE cxx_std_20)
+    add_test(NAME CanisAssetBrowserTests COMMAND CanisAssetBrowserTests)
     add_executable(CanisSceneTabsTests tests/SceneTabsTests.cpp)
     if(CANIS_ENABLE_MCP)
         target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)

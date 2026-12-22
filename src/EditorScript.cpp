@@ -18,6 +18,20 @@ namespace Canis
         ImU32 SyntaxColor(ScriptEditing::CppColor color)
         {
             using C = ScriptEditing::CppColor;
+            if (ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).x > .5f)
+            {
+                switch (color)
+                {
+                case C::Keyword: return IM_COL32(23, 67, 165, 255);
+                case C::Type: return IM_COL32(0, 97, 102, 255);
+                case C::Function: return IM_COL32(112, 72, 0, 255);
+                case C::Number: return IM_COL32(0, 106, 75, 255);
+                case C::String: return IM_COL32(152, 59, 22, 255);
+                case C::Comment: return IM_COL32(62, 106, 56, 255);
+                case C::Preprocessor: return IM_COL32(116, 52, 150, 255);
+                default: return ImGui::GetColorU32(ImGuiCol_Text);
+                }
+            }
             switch (color)
             {
             case C::Keyword: return ImGui::GetColorU32(ImVec4(0.43f, 0.68f, 1.0f, 1.0f));
@@ -507,7 +521,8 @@ namespace Canis
 
     void Editor::DrawScriptEditor()
     {
-        ImGui::SetNextWindowSize(ImVec2(1000, 650), ImGuiCond_FirstUseEver);
+        const auto workSize = ImGui::GetMainViewport()->WorkSize;
+        ImGui::SetNextWindowSize(ImVec2(std::min(1000.f, workSize.x * .95f), std::min(650.f, workSize.y * .9f)), ImGuiCond_FirstUseEver);
         if (m_focusScriptDocument) ImGui::SetNextWindowFocus();
         if (!m_panelMaximizer.Begin("Script Editor", &m_showScriptEditor)) { ImGui::End(); return; }
         const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
@@ -797,7 +812,7 @@ namespace Canis
             }
             auto* codeParent = ImGui::GetCurrentWindow();
             const auto codeId = ImGui::GetID("##code");
-            ImGui::SetWindowFontScale(m_scriptWorkspace.zoom);
+            ImGui::PushFont(io.Fonts->Fonts.back(), ImGui::GetStyle().FontSizeBase * m_scriptWorkspace.zoom);
             if (!doc.foldedLines.empty() && (doc.pendingEdit || doc.jump >= 0)) doc.foldedLines.clear();
             if (!doc.foldedLines.empty())
                 DrawFoldedCode(doc, ImVec2(0, std::max(40.0f, ImGui::GetContentRegionAvail().y - statusHeight)));
@@ -825,7 +840,7 @@ namespace Canis
             DrawScriptIntellisense(doc, codeId);
             }
             for (const auto& [key, data] : consumedKeys) *ImGui::GetKeyData(key) = data;
-            ImGui::SetWindowFontScale(1.0f);
+            ImGui::PopFont();
             ImGui::PopID();
             ImGui::PopID();
         }

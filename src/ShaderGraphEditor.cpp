@@ -3029,7 +3029,9 @@ shader_graph_preview_footer:
         GraphEditor::FitOnScreen fitRequest = viewState.fitted?GraphEditor::Fit_None:GraphEditor::Fit_AllNodes;
         viewState.fitted=true;
 
-        ImGui::Text("Asset: %s", meta->name.c_str());
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(meta->name.c_str());
+        ImGui::SetItemTooltip("%s", meta->path.c_str());
         ImGui::SameLine();
         if (ImGui::Button("Rebuild"))
             manualGenerate = true;
@@ -3037,8 +3039,9 @@ shader_graph_preview_footer:
         if (ImGui::Button("Fit Graph"))
             fitRequest = GraphEditor::Fit_AllNodes;
 
-        ImGui::TextDisabled("%s", meta->path.c_str());
-        ImGui::TextDisabled("Right click to add nodes. Drop a dragged link on empty space to create the next node.");
+        ImGui::SameLine();
+        ImGui::TextDisabled("(?)");
+        ImGui::SetItemTooltip("Right-click to add nodes. Drop a link on empty space to create the next node.");
         ImGui::Separator();
 
         const ImGuiStyle &style = ImGui::GetStyle();
@@ -3285,7 +3288,9 @@ shader_graph_preview_footer:
         bool semanticChanged = false;
         bool manualGenerate = false;
 
-        ImGui::Text("Asset: %s", meta->name.c_str());
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(meta->name.c_str());
+        ImGui::SetItemTooltip("%s", meta->path.c_str());
         ImGui::Text("Path: %s", meta->path.c_str());
 
         if (ImGui::Button("Rebuild"))

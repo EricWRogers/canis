@@ -126,7 +126,8 @@ namespace Canis
         namespace fs = std::filesystem;
         Poll();
         if (m_open) { ImGui::OpenPopup("Release Build"); m_open = false; }
-        ImGui::SetNextWindowSize(ImVec2(760, 650), ImGuiCond_Appearing);
+        const auto workSize = ImGui::GetMainViewport()->WorkSize;
+        ImGui::SetNextWindowSize(ImVec2(std::min(760.f, workSize.x * .95f), std::min(650.f, workSize.y * .9f)), ImGuiCond_Appearing);
         if (!ImGui::BeginPopupModal("Release Build", nullptr)) return;
         bool pickerActive;
         {

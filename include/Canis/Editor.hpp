@@ -5,6 +5,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -286,7 +287,9 @@ namespace Canis
         bool DrawHierarchyElement(int _index);
         void DrawEnvironment();
         void DrawAssetsPanel();
-        void DrawDirectoryRecursive(const std::string &_dirPath);
+        struct AssetBrowser;
+        std::shared_ptr<AssetBrowser> m_browser;
+        void UpdateAssetBrowser();
         void AcceptHierarchyPrefabDrop(const std::filesystem::path &_folderPath);
         void DrawAssetCreateMenu(const std::filesystem::path &_folderPath);
         bool DrawAssetPreviewCard(
