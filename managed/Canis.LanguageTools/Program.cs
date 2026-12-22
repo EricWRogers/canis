@@ -36,7 +36,28 @@ async Task<object> Handle(JsonNode request) {
     var symbol=Symbol(model,token.Parent);
     object result;
     switch(request["method"]!.GetValue<string>()) {
-        case "diagnostics":result=new {diagnostics=model.GetDiagnostics().Where(d=>d.Location.IsInSource && d.Location.SourceTree==tree).Select(d=>new {range=Range(tree,d.Location.SourceSpan),message=d.GetMessage(),severity=d.Severity==DiagnosticSeverity.Error?1:2}).ToArray()};break;
+        case "textDocument/formatting":
+            using (var formattingWorkspace = new AdhocWorkspace())
+            {
+                var formatted = Microsoft.CodeAnalysis.Formatting.Formatter.Format(root, formattingWorkspace);
+                result = formatted.GetText().GetTextChanges(tree.GetText())
+                    .Select(change => new { range = Range(tree, change.Span), newText = change.NewText ?? "" }).ToArray();
+            }
+            break;
+        case "diagnostics":
+            result = new { diagnostics = model.GetDiagnostics()
+                .Where(d => d.Location.IsInSource && d.Location.SourceTree == tree && (d.Severity != DiagnosticSeverity.Hidden || d.Id == "CS8019"))
+                .Select(d => {
+                    var span = d.Location.SourceSpan;
+                    var insert = new TextSpan(span.Start, 0);
+                    var fixes = new List<object>();
+                    if (d.Id == "CS1002")
+                        fixes.Add(new { title = "Insert missing semicolon", edits = new[] { new { range = Range(tree, insert), newText = ";" } } });
+                    if (d.Id == "CS8019" && root.FindNode(span).FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } unused)
+                        fixes.Add(new { title = "Remove unused using", edits = new[] { new { range = Range(tree, unused.Span), newText = "" } } });
+                    return new { range = Range(tree, span), message = d.GetMessage(), severity = d.Severity == DiagnosticSeverity.Error ? 1 : 2, fixes };
+                }).ToArray() };
+            break;
         case "textDocument/completion":
             var trivia=root.FindTrivia(Math.Max(0,position-1),findInsideTrivia:true);
             if(trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia) ||

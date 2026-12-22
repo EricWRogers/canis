@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory() as tmp:
  text='using Canis; public class Probe { Other field = new Other(); }'
  result=request('textDocument/definition',text,text.index('Other')+3)
  assert result and result[0]['uri']==bar.as_uri(),result
+ edits=request('textDocument/formatting','class Probe{int speed=42;}',0)
+ assert edits and any('speed = 42' in e['newText'] for e in edits),edits
+ issues=request('diagnostics','class Probe { int speed = 42 }',0)['diagnostics']
+ assert any(f['edits'][0]['newText']==';' for d in issues for f in d['fixes']),issues
  result=request('diagnostics','public class Probe { unknown field; }',0)
  assert result['diagnostics'],result
  text='public class Probe { public int Value; }'

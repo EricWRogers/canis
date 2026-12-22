@@ -140,6 +140,7 @@ ScriptLanguageClient::ScriptLanguageClient(const std::string& root, const std::s
     impl->reader = std::thread([this] { impl->Read(); });
     impl->writer = std::thread([this] { impl->Write(); });
     Json capabilities;
+    capabilities["textDocument"]["publishDiagnostics"]["codeActionsInline"] = true;
     capabilities["general"]["positionEncodings"] = Json::array({"utf-8"});
     capabilities["textDocument"]["completion"]["completionItem"]["snippetSupport"] = false;
     Json params = {{"processId", nullptr}, {"rootUri", FileUri(root)}, {"capabilities", capabilities}};
@@ -161,6 +162,16 @@ std::vector<LanguageReply> ScriptLanguageClient::Poll()
 {
     std::vector<LanguageReply> replies;
     { std::scoped_lock lock(impl->mutex); replies.swap(impl->replies); }
+    // Only show fixes for the exact buffer version clangd analyzed.
+    std::erase_if(replies, [&](auto& reply) {
+        if (reply.method != "diagnostics") return false;
+        auto doc = impl->documents.find(reply.path);
+        if (doc == impl->documents.end()) return true;
+        auto version = Json::parse(reply.json).value("version", -1);
+        if (version != -1 && version != doc->second.second) return true;
+        reply.snapshot = doc->second.first;
+        return false;
+    });
     for (auto& reply : replies) if (reply.method == "initialize")
     {
         auto json = Json::parse(reply.json);
@@ -209,7 +220,8 @@ void ScriptLanguageClient::Request(const std::string& method, const std::string&
     cursor = std::clamp(cursor, 0, (int)text.size());
     const auto previous = cursor ? text.rfind('\n', cursor - 1) : std::string::npos;
     Json params = {{"textDocument", {{"uri", FileUri(path)}}}};
-    if (method != "textDocument/documentSymbol") params["position"] = {
+    if (method == "textDocument/formatting") params["options"] = {{"tabSize", 4}, {"insertSpaces", true}};
+    else if (method != "textDocument/documentSymbol") params["position"] = {
         {"line", std::count(text.begin(), text.begin() + cursor, '\n')},
         {"character", cursor - (previous == std::string::npos ? 0 : (int)previous + 1)}};
     if (method == "textDocument/references") params["context"] = {{"includeDeclaration", true}};

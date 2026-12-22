@@ -1,4 +1,6 @@
 #include <Canis/Editor.hpp>
+#include "ScriptDebugger.hpp"
+#include "ScriptEdits.hpp"
 #include <Canis/ScriptSync.hpp>
 #include <Canis/External/tinygltf/json.hpp>
 #include <imgui.h>
@@ -80,6 +82,20 @@ void Editor::RestoreScriptSession()
 void Editor::TickScriptWorkspace()
 {
     auto& work = m_scriptWorkspace;
+    if (!work.debugger) work.debugger = std::make_shared<ScriptEditing::Debugger>();
+    auto& debug = *work.debugger;
+    debug.Poll();
+    if (debug.navigate)
+    {
+        debug.navigate = false;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(debug.location, error))
+        {
+            work.navigatePath = debug.location;
+            work.navigateLine = debug.line;
+            work.navigateColumn = 1;
+        }
+    }
     if (work.renameApply)
     {
         work.renameApply = false;
@@ -127,17 +143,57 @@ void Editor::TickScriptWorkspace()
     {
         try
         {
-            if(std::filesystem::path(reply.path).extension()==".cs") {
-                auto doc=std::find_if(m_scriptDocuments.begin(),m_scriptDocuments.end(),[&](const auto& d){return d.path.string()==reply.path;});
-                if(doc==m_scriptDocuments.end() || doc->text!=reply.snapshot)continue;
+            auto document = std::find_if(m_scriptDocuments.begin(), m_scriptDocuments.end(),
+                [&](const auto& doc) { return doc.path.string() == reply.path; });
+            const bool formatting = reply.method == "textDocument/formatting";
+            if ((formatting || reply.method == "diagnostics" || std::filesystem::path(reply.path).extension() == ".cs") &&
+                (document == m_scriptDocuments.end() || document->text != reply.snapshot))
+            {
+                if (formatting) m_scriptEditorMessage = "Document changed. Format again.";
+                continue;
             }
             auto json = Json::parse(reply.json);
-            if (reply.method == "diagnostics")
+            if (formatting)
             {
-                auto& diagnostics = work.diagnostics[reply.path]; diagnostics.clear();
+                if (json.contains("error")) { m_scriptEditorMessage = json["error"].dump(); continue; }
+                if (m_activeScriptDocument != reply.path) continue;
+                auto edits = ScriptEditing::DecodeEdits(reply.snapshot, json.at("result"));
+                if (ScriptEditing::StageEdits(*document, reply.snapshot, std::move(edits)))
+                {
+                    m_focusScriptDocument = true;
+                    m_scriptEditorMessage = "Formatted";
+                }
+                else m_scriptEditorMessage = "No formatting changes";
+            }
+            else if (reply.method == "diagnostics")
+            {
+                work.analyzed[reply.path] = reply.snapshot;
+                auto& diagnostics = work.diagnostics[reply.path];
+                diagnostics.clear();
                 for (const auto& item : json.at("diagnostics"))
-                    diagnostics.push_back({reply.path, item["range"]["start"].value("line", 0) + 1,
-                        item["range"]["start"].value("character", 0) + 1, item.value("message", ""), item.value("severity", 1)});
+                {
+                    auto& range = item.at("range");
+                    auto& start = range.at("start");
+                    auto& end = range.at("end");
+                    ScriptEditing::Diagnostic issue{reply.path, start.value("line", 0) + 1,
+                        start.value("character", 0) + 1, item.value("message", ""), item.value("severity", 1)};
+                    if (end.value("line", 0) == issue.line - 1) issue.endColumn = end.value("character", 0) + 1;
+                    auto addFix = [&](const Json& action, const Json& changes) {
+                        if (!changes.empty()) issue.fixes.push_back({action.value("title", "Apply fix"),
+                            ScriptEditing::DecodeEdits(reply.snapshot, changes)});
+                    };
+                    if (item.contains("fixes"))
+                        for (const auto& fix : item.at("fixes")) addFix(fix, fix.at("edits"));
+                    if (item.contains("codeActions"))
+                        for (const auto& action : item.at("codeActions"))
+                        {
+                            if (!action.contains("edit") || !action.at("edit").contains("changes")) continue;
+                            const auto& files = action.at("edit").at("changes");
+                            if (files.size() == 1 && ScriptEditing::UriPath(files.begin().key()) == reply.path)
+                                addFix(action, files.begin().value());
+                        }
+                    diagnostics.push_back(std::move(issue));
+                }
             }
             else if (reply.method == "textDocument/completion")
             {
@@ -412,7 +468,72 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
     else if (title == "textDocument/signatureHelp") title = "Parameter hints";
     else if (title == "textDocument/documentSymbol") title = "Methods and symbols";
     ImGui::SameLine(); ImGui::TextUnformatted(title.c_str());
-    if (work.panel == "Problems")
+    if (work.panel == "Debug")
+    {
+        auto& debug = *work.debugger;
+        ImGui::SameLine();
+        if (!debug.Active())
+        {
+            ImGui::Checkbox("C# / NetCoreDbg", &debug.managed);
+            ImGui::SameLine();
+            if (ImGui::Button("Launch")) debug.Start();
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##target", debug.managed ? "Path to .NET application DLL or executable" :
+                "Path to native executable with debug symbols (GDB)", &debug.program);
+        }
+        else
+        {
+            ImGui::BeginDisabled(!debug.paused);
+            if (ImGui::Button("Continue")) debug.Resume(false);
+            ImGui::SameLine();
+            if (ImGui::Button("Step over")) debug.Resume(true);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) debug.Stop();
+        }
+        ImGui::TextWrapped("%s", debug.status.c_str());
+        if (ImGui::BeginTable("DebugData", 3, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable))
+        {
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("Breakpoints / F9");
+            std::string removePath;
+            int removeLine = 0;
+            for (const auto& [file, lines] : debug.breakpoints)
+                for (int row : lines)
+                {
+                    ImGui::PushID(file.c_str()); ImGui::PushID(row);
+                    if (ImGui::SmallButton("x")) { removePath = file; removeLine = row; }
+                    ImGui::SameLine();
+                    auto label = std::filesystem::path(file).filename().string() + ":" + std::to_string(row);
+                    if (ImGui::Selectable(label.c_str()))
+                    { work.navigatePath = file; work.navigateLine = row; work.navigateColumn = 1; }
+                    ImGui::SetItemTooltip("%s", file.c_str());
+                    ImGui::PopID(); ImGui::PopID();
+                }
+            if (removeLine) debug.Toggle(removePath, removeLine);
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("Locals");
+            for (const auto& [name, value] : debug.locals)
+                ImGui::TextWrapped("%s = %s", name.c_str(), value.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("Watches");
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputTextWithHint("##watch", "Expression + Enter", &debug.expression, ImGuiInputTextFlags_EnterReturnsTrue))
+            { debug.Evaluate(debug.expression); debug.expression.clear(); }
+            std::string removeWatch;
+            for (const auto& [name, value] : debug.watches)
+            {
+                ImGui::PushID(name.c_str());
+                if (ImGui::SmallButton("x")) removeWatch = name;
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s = %s", name.c_str(), value.c_str());
+                ImGui::PopID();
+            }
+            if (!removeWatch.empty()) debug.watches.erase(removeWatch);
+            ImGui::EndTable();
+        }
+    }
+    else if (work.panel == "Problems")
     {
         ImGui::SameLine();
         ImGui::Checkbox("Errors only", &work.errorsOnly);

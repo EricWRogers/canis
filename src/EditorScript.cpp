@@ -3,6 +3,8 @@
 #include <Canis/ScriptSync.hpp>
 #include <set>
 #include "EditorToolbar.hpp"
+#include "ScriptDebugger.hpp"
+#include "ScriptEdits.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <cmath>
@@ -68,7 +70,7 @@ namespace Canis
             return position.x;
         }
 
-        void DrawHighlightedCode(ImGuiWindow* parent, ImGuiID id, ScriptEditing::Document& doc, const std::vector<ScriptEditing::Diagnostic>& diagnostics)
+        void DrawHighlightedCode(ImGuiWindow* parent, ImGuiID id, ScriptEditing::Document& doc, const std::vector<ScriptEditing::Diagnostic>& diagnostics, ScriptEditing::Debugger& debug, bool quickFix)
         {
             // This adapter targets the vendored ImGui InputTextMultiline child layout.
             // Only glyph rendering is replaced; ImGui owns editing, selection and caret.
@@ -117,16 +119,60 @@ namespace Canis
             draw->PopClipRect();
             auto* gutter = parent->DrawList;
             const float gutterX = child->Pos.x - 62.0f;
+            const auto path = doc.path.string();
+            const auto& breakpoints = debug.breakpoints[path];
+            auto& fixRow = *ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##fixRow"), 0);
+            draw->PushClipRect(clip.Min, clip.Max, true);
             gutter->PushClipRect(ImVec2(gutterX, clip.Min.y), ImVec2(child->Pos.x, clip.Max.y), true);
             for (size_t line = first; line < last; ++line)
             {
                 const float y = origin.y + line * height;
                 const std::string number = std::to_string(line + 1);
                 gutter->AddText(ImVec2(gutterX + 12, y), IM_COL32(140, 150, 165, 255), number.c_str());
-                for (const auto& diagnostic : diagnostics) if (diagnostic.line == (int)line + 1)
+                const int row = int(line) + 1;
+                const bool inMargin = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                    ImGui::IsMouseHoveringRect(ImVec2(gutterX + 13, y), ImVec2(child->Pos.x - 16, y + height));
+                if (inMargin)
                 {
-                    gutter->AddCircleFilled(ImVec2(gutterX + 5, y + height / 2), 4, diagnostic.severity == 1 ? IM_COL32(255, 110, 100, 255) : IM_COL32(240, 190, 80, 255));
-                    if (ImGui::IsMouseHoveringRect(ImVec2(gutterX, y), ImVec2(child->Pos.x, y + height))) ImGui::SetTooltip("%s", diagnostic.message.c_str());
+                    ImGui::SetTooltip("Toggle breakpoint (F9)");
+                    if (ImGui::IsMouseClicked(0)) debug.Toggle(path, row);
+                }
+                if (breakpoints.contains(row) || inMargin)
+                    gutter->AddCircleFilled(ImVec2(child->Pos.x - 23, y + height / 2), 4,
+                        breakpoints.contains(row) ? IM_COL32(244, 74, 84, 255) : IM_COL32(200, 100, 100, 140));
+                if (debug.paused && debug.location == path && debug.line == row)
+                    draw->AddRectFilled(ImVec2(clip.Min.x, y), ImVec2(clip.Max.x, y + height), IM_COL32(240, 189, 40, 52));
+                for (const auto& diagnostic : diagnostics) if (diagnostic.line == row)
+                {
+                    const auto color = diagnostic.severity == 1 ? IM_COL32(255, 110, 100, 255) : IM_COL32(240, 190, 80, 255);
+                    const auto start = cache.lines[line];
+                    const auto limit = line + 1 < cache.lines.size() ? cache.lines[line + 1] - 1 : doc.text.size();
+                    auto xAt = [&](int column) {
+                        const auto offset = std::min(limit, start + size_t(std::max(0, column - 1)));
+                        return origin.x + font->CalcTextSizeA(height, FLT_MAX, 0, doc.text.data() + start,
+                                                              doc.text.data() + offset).x;
+                    };
+                    float x = xAt(diagnostic.column);
+                    const float right = std::max(x + 8, xAt(diagnostic.endColumn));
+                    const float bottom = y + height - 2;
+                    for (float a = std::max(clip.Min.x, x); a < std::min(clip.Max.x, right); a += 6)
+                    {
+                        draw->AddLine({a, bottom}, {a + 3, bottom + 2}, color);
+                        draw->AddLine({a + 3, bottom + 2}, {a + 6, bottom}, color);
+                    }
+                    gutter->AddCircleFilled(ImVec2(gutterX + 5, y + height / 2), 4, color);
+                    const bool marker = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                        ImGui::IsMouseHoveringRect({gutterX, y}, {gutterX + 13, y + height});
+                    if (marker || (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                        ImGui::IsMouseHoveringRect({x, y}, {right, y + height})))
+                        ImGui::SetTooltip("%s%s", diagnostic.message.c_str(),
+                            diagnostic.fixes.empty() ? "" : "\nQuick fixes available (Ctrl+.)");
+                    if (!diagnostic.fixes.empty() && ((marker && ImGui::IsMouseClicked(0)) ||
+                        (quickFix && int(cursorLine) == int(line))))
+                    {
+                        fixRow = row;
+                        ImGui::OpenPopup("Quick fixes");
+                    }
                 }
                 const auto end = line + 1 < cache.lines.size() ? cache.lines[line + 1] : doc.text.size();
                 const auto brace = doc.text.find('{', cache.lines[line]);
@@ -138,7 +184,25 @@ namespace Canis
                 }
             }
             gutter->PopClipRect();
-
+            draw->PopClipRect();
+            if (ImGui::BeginPopup("Quick fixes"))
+            {
+                const int row = fixRow;
+                int index = 0;
+                for (const auto& issue : diagnostics) if (issue.line == row && !issue.fixes.empty())
+                {
+                    ImGui::TextDisabled("%s", issue.message.c_str());
+                    for (const auto& fix : issue.fixes)
+                    {
+                        ImGui::PushID(index++);
+                        if (ImGui::MenuItem(fix.title.c_str()))
+                            ScriptEditing::StageEdits(doc, doc.text, fix.edits);
+                        ImGui::PopID();
+                    }
+                }
+                if (!index) ImGui::TextDisabled("No fixes available.");
+                ImGui::EndPopup();
+            }
         }
 
         void DrawFoldedCode(ScriptEditing::Document& doc, ImVec2 size)
@@ -515,7 +579,7 @@ namespace Canis
         using namespace EditorUI;
         auto& workspace = m_scriptWorkspace;
         const float available = ImGui::GetContentRegionAvail().x;
-        const bool compact = available < 690;
+        const bool compact = available < 790;
         bool symbols = false;
         const bool managedAvailable =
 #if CANIS_CSHARP
@@ -524,8 +588,15 @@ namespace Canis
             false;
 #endif
         const bool semantic = !csharp || managedAvailable;
+        auto& debug = *workspace.debugger;
+        bool format = focused && io.KeyAlt && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F, false);
+        if (active && focused && ImGui::IsKeyPressed(ImGuiKey_F9, false))
+        {
+            int at = std::clamp(active->cursor, 0, int(active->text.size()));
+            debug.Toggle(active->path.string(), 1 + std::count(active->text.begin(), active->text.begin() + at, '\n'));
+        }
         if (csharp && managedAvailable && focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)) build = true;
-        if (ImGui::Button("File") || (focused && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_F, false))) ImGui::OpenPopup("ScriptFileMenu");
+        if (ImGui::Button("File") || (focused && io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F, false))) ImGui::OpenPopup("ScriptFileMenu");
         const ImVec2 fileMenuAnchor(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y);
         tooltip("Alt+F — save, build, and script settings");
         if (ImGui::IsPopupOpen("ScriptFileMenu")) ImGui::SetNextWindowPos(fileMenuAnchor);
@@ -533,6 +604,7 @@ namespace Canis
         {
             if (ImGui::MenuItem("Save", "Ctrl+S", false, active != nullptr)) savePath = active->path.string();
             if (ImGui::MenuItem("Save All", "Ctrl+Shift+S", false, !m_scriptDocuments.empty())) saveAll = true;
+            if (ImGui::MenuItem("Format document", "Alt+Shift+F", false, active && semantic)) format = true;
             if (ImGui::MenuItem("Reopen disk version...", nullptr, false, active != nullptr)) reopen = true;
             ImGui::Separator();
             if (ImGui::MenuItem(csharp ? "Save + Compile / Reload C#" : "Save + Build / Reload", "Ctrl+R", false, semantic && (csharp || m_mode == EditorMode::EDIT))) build = true;
@@ -593,10 +665,34 @@ namespace Canis
         {
             ImGui::SameLine();
             ImGui::BeginDisabled(!active || !semantic);
+            if (ImGui::Button("Format")) format = true;
+            tooltip("Format document (Alt+Shift+F)");
+            ImGui::SameLine();
             symbols = ImGui::Button("Symbols");
             ImGui::EndDisabled();
             tooltip("Methods and symbols (Ctrl+Shift+O)");
         }
+        if (active && format && semantic)
+        {
+            if (csharp)
+            {
+#if CANIS_CSHARP
+                m_csharp->RequestLanguage("textDocument/formatting", active->path.string(), active->text,
+                                          active->cursor, {});
+#endif
+            }
+            else if (workspace.language && workspace.language->Error().empty())
+                workspace.language->Request("textDocument/formatting", active->path.string(), active->text, active->cursor);
+            else m_scriptEditorMessage = "Install clangd to format C++";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(debug.paused ? "Paused" : debug.Active() ? "Debugging" : "Debug"))
+        {
+            if (debug.program.empty()) debug.managed = csharp;
+            workspace.tools = !workspace.tools || workspace.panel != "Debug";
+            workspace.panel = "Debug";
+        }
+        tooltip("Launch a separate debug target. Click a line number or press F9 for a breakpoint.");
         int problems = (int)workspace.buildDiagnostics.size();
         for (const auto& [path, issues] : workspace.diagnostics) problems += (int)issues.size();
         ImGui::SameLine();
@@ -622,7 +718,7 @@ namespace Canis
             ImGui::EndDisabled();
             tooltip(paired.empty() ? "No paired header/source file exists." : "Alt+O — switch between header and source");
         }
-        if (available > 510) ImGui::SameLine();
+        if (available > 570) ImGui::SameLine();
         const float nextWidth = ImGui::CalcTextSize("Find Next").x + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - nextWidth - ImGui::GetStyle().ItemSpacing.x));
         if (focusFind) { ImGui::SetKeyboardFocusHere(); m_focusScriptDocument = false; }
@@ -833,10 +929,12 @@ namespace Canis
                 ImVec2(-1, editorHeight),
                 ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackEdit, EditCallback, &action);
             ImGui::PopStyleColor();
-            auto diagnostics = m_scriptWorkspace.diagnostics[doc.path.string()];
+            std::vector<ScriptEditing::Diagnostic> diagnostics;
+            if (workspace.analyzed[doc.path.string()] == doc.text)
+                diagnostics = workspace.diagnostics[doc.path.string()];
             for (const auto& diagnostic : m_scriptWorkspace.buildDiagnostics)
                 if (diagnostic.path == doc.path.string()) diagnostics.push_back(diagnostic);
-            DrawHighlightedCode(codeParent, codeId, doc, diagnostics);
+            DrawHighlightedCode(codeParent, codeId, doc, diagnostics, debug, editing && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Period, false));
             for (const auto& [key, data] : consumedKeys) *ImGui::GetKeyData(key) = data;
             consumedKeys.clear();
             DrawScriptIntellisense(doc, codeId);
@@ -908,6 +1006,7 @@ namespace Canis
                 {
                     m_scriptWorkspace.language->Close(doc.path.string());
                     m_scriptWorkspace.diagnostics.erase(doc.path.string());
+                    workspace.analyzed.erase(doc.path.string());
                 }
             std::erase_if(m_scriptDocuments, [&](const auto& doc) { return ScriptTabPath(doc.path).string() == closePath; });
             m_scriptTabFiles.erase(closePath);

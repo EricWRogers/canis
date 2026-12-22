@@ -1,4 +1,5 @@
 #include <Canis/ScriptDocument.hpp>
+#include "../src/ScriptEdits.hpp"
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -15,6 +16,19 @@ int main()
     std::filesystem::create_directories(root);
     try
     {
+        Document buffer;
+        buffer.text = "// ☃\nint x=1;";
+        buffer.cursor = (int)buffer.text.size();
+        const auto edits = DecodeEdits(buffer.text, nlohmann::json::parse(R"([
+          {"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":6}},"newText":" "},
+          {"range":{"start":{"line":1,"character":5},"end":{"line":1,"character":5}},"newText":" "}])"));
+        Check(!StageEdits(buffer, "old snapshot", edits), "reject stale formatter");
+        Check(!StageEdits(buffer, buffer.text, {{0, 4, ""}, {2, 5, ""}}), "reject overlapping edits");
+        Check(StageEdits(buffer, buffer.text, edits), "stage formatting in source order");
+        auto fix = buffer.pendingEdit.value();
+        Check(!StageEdits(buffer, buffer.text, edits), "preserve pending edit");
+        buffer.text.replace(fix.begin, fix.end - fix.begin, fix.text);
+        Check(buffer.text == "// ☃\nint x = 1;" && fix.cursor == int(buffer.text.size()), "formatting keeps UTF-8 and cursor");
         const auto path = root / "Test.cpp";
         { std::ofstream file(path); file << "first\nsecond\n"; }
         Document doc;

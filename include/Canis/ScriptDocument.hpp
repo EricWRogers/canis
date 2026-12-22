@@ -101,7 +101,15 @@ namespace Canis::ScriptEditing
             end == std::string::npos ? text.size() : end));
     }
 
-    struct Diagnostic { std::string path; int line = 1; int column = 1; std::string message; int severity = 1; };
+    struct Diagnostic
+    {
+        std::string path;
+        int line = 1, column = 1;
+        std::string message;
+        int severity = 1, endColumn = 0;
+        struct Fix { std::string title; std::vector<TextEdit> edits; };
+        std::vector<Fix> fixes;
+    };
     inline bool ParseDiagnostic(const std::string& text, Diagnostic& out)
     {
         static const std::regex gcc(R"(^(.+):([0-9]+):([0-9]+):\s*(.*(?:error|warning|note):.*)$)");

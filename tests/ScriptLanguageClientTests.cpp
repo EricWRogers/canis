@@ -52,6 +52,19 @@ int main()
         Check(result.size() >= 2, "references include call and declaration");
         result = request("textDocument/documentSymbol", text, 0);
         Check(result.dump().find("Drive") != std::string::npos, "document symbol list");
+        result = request("textDocument/formatting", "int main(){int speed=42;return speed;}", 0);
+        Check(result.is_array() && !result.empty(), "clang-format returns edits");
+        client.Sync(path, "int speed = 42\n");
+        bool fix = false;
+        start = SDL_GetTicks();
+        while (!fix && SDL_GetTicks() - start < 5000)
+        {
+            for (const auto& reply : client.Poll())
+                if (reply.method == "diagnostics" && reply.snapshot == "int speed = 42\n")
+                    fix = reply.json.find("codeActions") != std::string::npos && reply.json.find("newText") != std::string::npos;
+            SDL_Delay(20);
+        }
+        Check(fix, "clangd returns a semicolon fix against the current buffer");
         client.Sync(path, "void broken() { missing_name; }");
         bool diagnostic = false; start = SDL_GetTicks();
         while (!diagnostic && SDL_GetTicks() - start < 15000)

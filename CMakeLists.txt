@@ -204,6 +204,28 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
         add_executable(CanisScriptEditingToolsTests tests/ScriptEditingToolsTests.cpp src/CppSyntax.cpp)
         target_include_directories(CanisScriptEditingToolsTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
         add_test(NAME CanisScriptEditingToolsTests COMMAND CanisScriptEditingToolsTests)
+        find_program(CANIS_GDB gdb)
+        find_program(CANIS_NETCOREDBG netcoredbg)
+        find_program(CANIS_DEBUG_DOTNET dotnet)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND AND (CANIS_GDB OR CANIS_NETCOREDBG))
+            add_executable(CanisScriptDebuggerTests tests/ScriptDebuggerTests.cpp)
+            target_link_libraries(CanisScriptDebuggerTests PRIVATE ${CANIS_ENGINE_LIB})
+            if(CANIS_GDB AND UNIX)
+                execute_process(COMMAND "${CANIS_GDB}" -nx -batch -ex "python import gdb.dap"
+                    RESULT_VARIABLE CANIS_HAS_GDB_DAP OUTPUT_QUIET ERROR_QUIET)
+                if(CANIS_HAS_GDB_DAP EQUAL 0)
+                    add_test(NAME CanisScriptNativeDebuggerTests COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ScriptDebuggerTests.py"
+                        $<TARGET_FILE:CanisScriptDebuggerTests> native "${CMAKE_CXX_COMPILER}" "${CANIS_GDB}")
+                endif()
+            endif()
+            if(CANIS_NETCOREDBG AND CANIS_DEBUG_DOTNET)
+                add_test(NAME CanisScriptManagedDebuggerTests COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ScriptDebuggerTests.py"
+                    $<TARGET_FILE:CanisScriptDebuggerTests> managed "${CANIS_DEBUG_DOTNET}" "${CANIS_NETCOREDBG}")
+            endif()
+        endif()
         find_program(CANIS_CLANGD_EXECUTABLE clangd)
         if(CANIS_CLANGD_EXECUTABLE)
             add_executable(CanisScriptLanguageClientTests tests/ScriptLanguageClientTests.cpp)

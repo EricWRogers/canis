@@ -6,8 +6,11 @@
 #include <unordered_map>
 namespace Canis::ScriptEditing
 {
+    class Debugger;
     struct Workspace
     {
+        std::shared_ptr<Debugger> debugger;
+        std::map<std::string, std::string> analyzed;
         struct Suggestion { std::string label, detail; TextEdit edit; };
         std::vector<Suggestion> suggestions;
         std::string completionPath, completionSnapshot, observedPath, observedText;

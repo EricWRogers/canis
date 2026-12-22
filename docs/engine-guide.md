@@ -523,6 +523,36 @@ Semantic navigation needs the corresponding language service.
 - **Ctrl+S** saves the current file. **Ctrl+Shift+S** saves all open files.
   **Build** saves all files and requests a build and reload for the active language.
 
+#### Formatting and suggested fixes
+
+Use **Format** or **Alt+Shift+F** to format the open buffer. C++ uses clangd
+and its clang-format configuration. C# uses Roslyn in managed builds. Review
+the edits before saving. Switching documents or editing while a request is
+running discards the pending result.
+
+Hover an underline for the diagnostic. Click its gutter marker or press
+**Ctrl+.** on the line to see available fixes. C++ supports single-file
+edits supplied by clangd. C# offers missing semicolons and removal of unused
+using directives. Build output alone provides locations without fixes.
+
+#### Debugging a separate program
+
+1. Build a debug target with matching source and symbols. Install GDB with
+   Python and DAP support for C++, or put `netcoredbg` on PATH for C#.
+2. Click a line number or press **F9** to toggle a breakpoint. Open **Debug**.
+   Select **C# / NetCoreDbg** for managed code. Enter the path to the native
+   executable or runnable .NET application DLL and choose **Launch**.
+3. At a stop, the editor opens the top frame's source and highlights its line.
+   Inspect **Locals** or enter an expression in **Watches** and press Enter.
+   Watch expressions run in the target and may have side effects.
+4. **Step over** advances a statement. **Continue** resumes execution.
+   **Stop** ends the launched process.
+
+The debugger runs a separate target in the program's directory without
+arguments. For game scripts use a built player that loads the scripts.
+A game code library needs a host. The debugger does not attach to the
+editor's Play session. Breakpoints and watches last for this editor session.
+
 ### Asset browser
 
 Select a folder in the tree, use the breadcrumb buttons to go up, or use
