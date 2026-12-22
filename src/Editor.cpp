@@ -1,3 +1,4 @@
+#include "SceneGrid.hpp"
 #include "AnimatorMotion.hpp"
 #include "AnimatorConnections.hpp"
 #include <map>
@@ -6230,6 +6231,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         PollAssetHotReload(_deltaTime);
         ProcessModelMaterialExportDialog();
 
+        auto& grid = m_scene->GetRegistry().ctx().emplace<SceneGrid>();
+        grid.spacing = m_mode == EditorMode::EDIT && !m_terrainToolEnabled &&
+                       m_showBlockoutGrid && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D
+            ? std::max(0.01f, m_translationSnap) : 0.0f;
+
         if (m_mode == EditorMode::EDIT)
         {
             Entity* selectedEmitter = nullptr;
@@ -6250,40 +6256,6 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             if (!m_terrainToolEnabled)
             {
                 m_scene->ClearDebugGizmoLines();
-
-                if (m_showBlockoutGrid && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D)
-                {
-                    const float spacing = std::max(0.01f, m_translationSnap);
-                    constexpr int halfLineCount = 40;
-                    const float centerX = std::round(m_editorCamera3DPosition.x / spacing) * spacing;
-                    const float centerZ = std::round(m_editorCamera3DPosition.z / spacing) * spacing;
-                    const float extent = spacing * static_cast<float>(halfLineCount);
-                    for (int line = -halfLineCount; line <= halfLineCount; ++line)
-                    {
-                        const bool major = (line % 10) == 0;
-                        const Color color = major ?
-                            Color(0.30f, 0.34f, 0.40f, 0.72f) :
-                            Color(0.19f, 0.22f, 0.27f, 0.42f);
-                        const float x = centerX + static_cast<float>(line) * spacing;
-                        const float z = centerZ + static_cast<float>(line) * spacing;
-                        m_scene->DrawDebugGizmoLine(
-                            Vector3(x, 0.002f, centerZ - extent),
-                            Vector3(x, 0.002f, centerZ + extent),
-                            color);
-                        m_scene->DrawDebugGizmoLine(
-                            Vector3(centerX - extent, 0.002f, z),
-                            Vector3(centerX + extent, 0.002f, z),
-                            color);
-                    }
-                    m_scene->DrawDebugGizmoLine(
-                        Vector3(centerX - extent, 0.004f, 0.0f),
-                        Vector3(centerX + extent, 0.004f, 0.0f),
-                        Color(0.80f, 0.18f, 0.16f, 0.92f));
-                    m_scene->DrawDebugGizmoLine(
-                        Vector3(0.0f, 0.004f, centerZ - extent),
-                        Vector3(0.0f, 0.004f, centerZ + extent),
-                        Color(0.18f, 0.42f, 0.92f, 0.92f));
-                }
 
                 Entity* selectedSurface = nullptr;
                 if (m_index >= 0 && m_index < static_cast<int>(entities.size()))

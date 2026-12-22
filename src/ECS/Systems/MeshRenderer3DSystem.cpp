@@ -18,6 +18,7 @@
 #include <Canis/Components.hpp>
 #include <Canis/OpenGL.hpp>
 #include "../../TextureSamplerBinding.hpp"
+#include "../../SceneGrid.hpp"
 #include <Canis/Scene.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Time.hpp>
@@ -600,6 +601,7 @@ namespace Canis
 
     struct MeshRendererCache
     {
+        std::unique_ptr<Shader> sceneGridShader;
         struct TransformRecord {
             uint64_t frame = 0, revision = 0, parentRevision = 0;
             entt::entity parent = entt::null;
@@ -986,6 +988,75 @@ namespace Canis
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Draw an actual ground plane so opaque objects occlude it. The quad follows
+    // the camera, but all divisions (including major lines) use world coordinates.
+    static void DrawSceneGrid(Shader& shader, GLuint vao, const Matrix4& viewProjection,
+                              const Vector3& eye, float spacing)
+    {
+        if (!shader.IsLinked())
+        {
+            shader.CompileSource(R"GLSL([OPENGL VERSION]
+uniform mat4 viewProjection;
+uniform vec3 eye;
+uniform float radius;
+out vec2 world;
+void main()
+{
+    vec2 corner = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
+    world = eye.xz + (corner * 2.0 - 1.0) * radius;
+    gl_Position = viewProjection * vec4(world.x, 0.0, world.y, 1.0);
+}
+)GLSL", R"GLSL([OPENGL VERSION]
+in vec2 world;
+uniform vec3 eye;
+uniform float radius;
+uniform float spacing;
+out vec4 color;
+
+// Measure each axis separately so foreshortening only fades crowded lines.
+float lines(vec2 width, float stepSize)
+{
+    vec2 cell = abs(fract(world / stepSize + 0.5) - 0.5);
+    vec2 pixels = cell * stepSize / width;
+    vec2 coverage = (1.0 - smoothstep(vec2(0.0), vec2(1.05), pixels))
+                  * (1.0 - smoothstep(vec2(0.06), vec2(0.23), width / stepSize));
+    return max(coverage.x, coverage.y);
+}
+
+void main()
+{
+    vec2 width = max(fwidth(world), vec2(0.000001));
+    float minor = lines(width, spacing);
+    float major = lines(width, spacing * 10.0);
+    float coarse = lines(width, spacing * 100.0);
+    float opacity = max(0.16 * minor, max(0.32 * major, 0.38 * coarse));
+    vec2 axis = 1.0 - smoothstep(vec2(0.15), vec2(1.4), abs(world) / width);
+    vec3 tint = mix(vec3(0.48, 0.55, 0.65), vec3(0.85, 0.19, 0.15), axis.y);
+    tint = mix(tint, vec3(0.16, 0.42, 0.95), axis.x);
+    float fade = 1.0 - smoothstep(0.25, 1.0, length(world - eye.xz) / radius);
+    color = vec4(tint, max(opacity, 0.76 * max(axis.x, axis.y)) * fade);
+}
+)GLSL", "Scene grid");
+            shader.Link();
+        }
+
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        shader.Use();
+        shader.SetMat4("viewProjection", viewProjection);
+        shader.SetVec3("eye", eye);
+        shader.SetFloat("radius", std::max(64.0f, std::abs(eye.y) * 12.0f));
+        shader.SetFloat("spacing", spacing);
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(0);
+        shader.UnUse();
+        glDepthMask(GL_TRUE);
     }
 
     void MeshRenderer3DSystem::DrawDebugGizmoLines(const Matrix4 &_projection, const Matrix4 &_view)
@@ -3106,6 +3177,17 @@ namespace Canis
         DrawTrails(_registry, projection, view, cameraPosition);
         {
         RenderMetrics::Scope timing("Debug geometry");
+        if (scene && scene->HasEditorCamera3DOverride())
+        {
+            const auto* grid = _registry.ctx().find<SceneGrid>();
+            if (grid && grid->spacing > 0.0f)
+            {
+                if (!m_batchCache->sceneGridShader)
+                    m_batchCache->sceneGridShader = std::make_unique<Shader>();
+                DrawSceneGrid(*m_batchCache->sceneGridShader, m_skyboxVao,
+                              projection * view, cameraPosition, grid->spacing);
+            }
+        }
         DrawColliderDebugLines(_registry, projection, view);
         DrawDebugGizmoLines(projection, view);
         }
