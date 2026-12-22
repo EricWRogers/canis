@@ -420,6 +420,7 @@ namespace Canis
         node["fontPath"] = editorConfig.fontPath;
         node["fontScale"] = NormalizeEditorFontScale(editorConfig.fontScale);
         node["reloadBuildAutoCloseOnSuccess"] = editorConfig.reloadBuildAutoCloseOnSuccess;
+        node["panelVisibility"] = editorConfig.panelVisibility;
         node["showBlockoutGrid"] = editorConfig.showBlockoutGrid;
         node["gridSnappingEnabled"] = editorConfig.gridSnappingEnabled;
         node["translationSnap"] = std::max(0.01f, editorConfig.translationSnap);
@@ -574,6 +575,11 @@ namespace Canis
         editorConfig.fontScale = NormalizeEditorFontScale(editorNode["fontScale"].as<float>(editorConfig.fontScale));
         editorConfig.reloadBuildAutoCloseOnSuccess =
             editorNode["reloadBuildAutoCloseOnSuccess"].as<bool>(editorConfig.reloadBuildAutoCloseOnSuccess);
+        editorConfig.panelVisibility.clear();
+        if (const auto panels = editorNode["panelVisibility"]; panels.IsMap())
+            for (const auto &panel : panels)
+                if (panel.first.IsScalar() && panel.second.IsScalar())
+                    editorConfig.panelVisibility[panel.first.Scalar()] = panel.second.as<bool>(false);
         editorConfig.showBlockoutGrid = editorNode["showBlockoutGrid"].as<bool>(editorConfig.showBlockoutGrid);
         editorConfig.gridSnappingEnabled = editorNode["gridSnappingEnabled"].as<bool>(editorConfig.gridSnappingEnabled);
         editorConfig.translationSnap = std::max(

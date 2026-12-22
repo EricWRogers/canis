@@ -571,6 +571,7 @@ namespace Canis
         int m_editorFontSelection = 0;
         float m_editorUiScale = 1.0f;
         float m_editorFontScale = 1.0f;
+        void SyncPanelVisibility(bool _restore);
         bool m_showScenePanel = true;
         bool m_showGamePanel = true;
         bool m_focusGamePanelNextFrame = false;
@@ -609,7 +610,7 @@ namespace Canis
         void UpdateLightingScenarioBake();
         void StartEnvironmentBake();
         void UpdateEnvironmentBake();
-        bool m_showSystemsPanel = true;
+        bool m_showSystemsPanel = false;
         bool m_showAssetsPanel = true;
         bool m_showScriptsPanel = true;
         bool m_showAnimationPanel = true;

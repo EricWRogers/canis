@@ -3,6 +3,7 @@
 #include <Canis/AssetHandle.hpp>
 #include <Canis/Math.hpp>
 #include <Canis/GpuPreference.hpp>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,7 @@ namespace Canis
         std::string fontPath = "";
         float fontScale = 1.0f;
         bool reloadBuildAutoCloseOnSuccess = false;
+        std::map<std::string, bool> panelVisibility;
         bool showBlockoutGrid = true;
         bool gridSnappingEnabled = true;
         float translationSnap = 0.25f;

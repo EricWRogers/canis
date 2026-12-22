@@ -496,6 +496,20 @@ namespace Canis
             editor.m_app = &app;
             editor.m_window = &window;
             if (!batchOnly) {
+                editor.SyncPanelVisibility(true);
+                Check(!editor.m_showSystemsPanel, "Profiler should start closed");
+                editor.m_showSystemsPanel = true;
+                editor.m_showAnimationPanel = false;
+                editor.SyncPanelVisibility(false);
+                editor.m_showSystemsPanel = false;
+                editor.m_showAnimationPanel = true;
+                editor.SyncPanelVisibility(true);
+                Check(editor.m_showSystemsPanel && !editor.m_showAnimationPanel,
+                      "Restore both open and closed editor panels");
+                editor.m_showSystemsPanel = false;
+                editor.m_showAnimationPanel = true;
+                editor.SyncPanelVisibility(false);
+                Check(!GetEditorConfig().panelVisibility.at("Profiler"), "Remember closing the profiler");
                 MaterialAndModelPreviews(editor);
                 PostProcessColorSliders(editor);
                 LightingAnimationPreview(app, editor);

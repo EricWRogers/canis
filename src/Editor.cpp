@@ -2934,7 +2934,7 @@ Size=591,309
 Collapsed=0
 DockId=0x00000008,0
 
-[Window][Systems]
+[Window][###Systems]
 Pos=689,411
 Size=591,309
 Collapsed=0
@@ -2958,10 +2958,10 @@ Size=1280,800
 Collapsed=0
 
 [Window][Canis Console]
-Pos=0,948
-Size=1597,109
+Pos=0,610
+Size=687,110
 Collapsed=0
-DockId=0x11111111,1
+DockId=0x00000007,0
 
 [Window][Text Texture Preview]
 Pos=534,157
@@ -2979,10 +2979,10 @@ Size=1280,676
 Collapsed=0
 
 [Window][Scene]
-Pos=0,366
-Size=687,354
+Pos=0,44
+Size=687,564
 Collapsed=0
-DockId=0x00000007,0
+DockId=0x0000000A,4
 
 [Window][ShaderGraph]
 Pos=0,44
@@ -3039,10 +3039,10 @@ Column 3  Weight=1.0000
 DockSpace         ID=0x11111111 Pos=0,25 Size=1920,1032 CentralNode=1 Selected=0x79A00B04
 DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X Selected=0xE601B12F
   DockNode        ID=0x00000001 Parent=0x49B9F6FE SizeRef=1327,1142 Split=Y Selected=0xE601B12F
-    DockNode      ID=0x00000006 Parent=0x00000001 SizeRef=1327,320 Split=Y Selected=0xE601B12F
+    DockNode      ID=0x00000006 Parent=0x00000001 SizeRef=1327,564 Split=Y Selected=0xE601B12F
       DockNode    ID=0x00000009 Parent=0x00000006 SizeRef=1327,52 Selected=0xAD07D0E7
-      DockNode    ID=0x0000000A Parent=0x00000006 SizeRef=1327,517 CentralNode=1 Selected=0xD1EB2482
-    DockNode      ID=0x00000007 Parent=0x00000001 SizeRef=1327,354 Selected=0xE601B12F
+      DockNode    ID=0x0000000A Parent=0x00000006 SizeRef=1327,517 CentralNode=1 Selected=0xE601B12F
+    DockNode      ID=0x00000007 Parent=0x00000001 SizeRef=1327,110 Selected=0x42C24103
   DockNode        ID=0x00000002 Parent=0x49B9F6FE SizeRef=591,1142 Split=Y Selected=0x73E3D51F
     DockNode      ID=0x00000003 Parent=0x00000002 SizeRef=319,617 Split=X Selected=0x73E3D51F
       DockNode    ID=0x00000004 Parent=0x00000003 SizeRef=275,617 Selected=0xBABDAE5E
@@ -5805,6 +5805,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_editorFontScale = NormalizeEditorFontScale(Canis::GetEditorConfig().fontScale);
         Canis::GetEditorConfig().fontScale = m_editorFontScale;
         m_reloadBuildAutoCloseOnSuccess = Canis::GetEditorConfig().reloadBuildAutoCloseOnSuccess;
+        SyncPanelVisibility(true);
         m_showBlockoutGrid = Canis::GetEditorConfig().showBlockoutGrid;
         m_gridSnappingEnabled = Canis::GetEditorConfig().gridSnappingEnabled;
         m_translationSnap = std::max(0.01f, Canis::GetEditorConfig().translationSnap);
@@ -5838,6 +5839,42 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_playViewportHeight = _window->GetWindowHeight();
         EnsurePlayRenderTarget(m_playViewportWidth, m_playViewportHeight);
 #endif
+    }
+
+    void Editor::SyncPanelVisibility(bool _restore)
+    {
+        // ImGui remembers docking and geometry. Script Editor owns its own session.
+        const std::pair<const char*, bool*> panels[] = {
+            {"Scene", &m_showScenePanel},
+            {"Game", &m_showGamePanel},
+            {"Hierarchy", &m_showHierarchyPanel},
+            {"Inspector", &m_showInspectorPanel},
+            {"Environment", &m_showEnvironmentPanel},
+            {"Profiler", &m_showSystemsPanel},
+            {"Assets", &m_showAssetsPanel},
+            {"Scripts", &m_showScriptsPanel},
+            {"Animation", &m_showAnimationPanel},
+            {"Animator", &m_showAnimatorPanel},
+            {"ShaderGraph", &m_showShaderGraphPanel},
+            {"ProjectSettings", &m_showProjectSettingsPanel},
+            {"InputActions", &m_showInputActionsPanel},
+            {"Console", &m_showConsolePanel},
+        };
+        auto &saved = Canis::GetEditorConfig().panelVisibility;
+        bool changed = false;
+        for (const auto &[name, visible] : panels)
+        {
+            auto [entry, inserted] = saved.try_emplace(name, *visible);
+            if (_restore)
+                *visible = entry->second;
+            else if (inserted || entry->second != *visible)
+            {
+                entry->second = *visible;
+                changed = true;
+            }
+        }
+        if (changed)
+            Canis::SaveEditorConfig();
     }
 
     Editor::~Editor()
@@ -6461,6 +6498,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         UpdatePlayMouseCapture();
         DrawEditorPanel(); // draw last
+        SyncPanelVisibility(false);
         ProcessQueuedPrefabRebuilds();
         UpdateTerrainBrush();
 
