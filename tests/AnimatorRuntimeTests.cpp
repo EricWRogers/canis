@@ -1,3 +1,4 @@
+#include "../src/AnimatorMotion.hpp"
 #include <Canis/FootPlacement.hpp>
 #include <Canis/App.hpp>
 #include <Canis/AssetManager.hpp>
@@ -49,9 +50,9 @@ struct Fixture
         animator = owner.AddComponent<Animator>();
         animator->controller.path = (root/"controller.animator").string();
         // An imported animation with no render primitives needs no GPU context.
-        const float buffer[] = {0, 2, 0, 0, 0, 2, 0, 0};
+        const float buffer[] = {0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 4, 0};
         { std::ofstream out(root/"motion.bin", std::ios::binary); out.write(reinterpret_cast<const char*>(buffer), sizeof(buffer)); }
-        { std::ofstream out(root/"motion.gltf"); out << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"motion.bin","byteLength":32}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[2]},{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],"nodes":[{"name":"Root"}],"scenes":[{"nodes":[0]}],"scene":0,"animations":[{"name":"Motion","samplers":[{"input":0,"output":1,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]})"; }
+        { std::ofstream out(root/"motion.gltf"); out << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"motion.bin","byteLength":56}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24},{"buffer":0,"byteOffset":32,"byteLength":24}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[2]},{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}],"nodes":[{"name":"Root"}],"scenes":[{"nodes":[0]}],"scene":0,"animations":[{"name":"Motion","samplers":[{"input":0,"output":1,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},{"name":"Rise","samplers":[{"input":0,"output":2,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]})"; }
         modelPath = (root/"motion.gltf").string();
     }
     ~Fixture() { std::filesystem::remove_all(root); }
@@ -275,9 +276,72 @@ static void Feet()
     Check(!solve() && pose.localNodeMatrices == placed, "missing marker preserves pose");
 }
 
+static void MachinesAndProgress()
+{
+    Fixture f;
+    auto &states = f.controller->states;
+    AnimatorState outer, inner;
+    outer.name = "Movement"; outer.isMachine = true; outer.childEntry = "Ground";
+    inner.name = "Ground"; inner.parentMachine = outer.name; inner.isMachine = true; inner.childEntry = "Idle";
+    states[0].parentMachine = inner.name;
+    AnimatorTransition exit; exit.toState = "Run"; exit.duration = .8f;
+    exit.conditions = {{"Speed", AnimatorConditionMode::GREATER, AnimationValue::Float(2)}};
+    outer.transitions.push_back(exit);
+    states.push_back(outer); states.push_back(inner);
+    f.controller->entryState = outer.name;
+    const auto path = (f.root/"nested.animator").string();
+    Check(f.controller->Save(path), "save nested");
+    AnimatorControllerAsset loaded;
+    Check(loaded.Load(path) && loaded.states[2].isMachine && loaded.states[3].parentMachine == "Movement" &&
+        loaded.states[3].childEntry == "Idle", "round trip nested machines");
+    auto &a = *f.animator;
+    f.Tick(.5f);
+    Check(a.currentState == "Idle", "enter recursively");
+    Near(a.normalizedTime,.25f,"active state progress");
+    a.SetFloat("Speed",3); f.Tick(0);
+    Check(a.currentState == "Run" && a.transitionFrom == "Movement" && a.transitionTo == "Run" &&
+        a.transitionIndex == 0, "inherited exit identifies graph edge");
+    f.Tick(.2f); Near(a.transitionElapsed/a.transitionDuration,.25f,"transition progress");
+    a.playing=false; f.Tick(1); Near(a.transitionElapsed,.2f,"paused transition progress");
+    a.playing=true; f.Tick(1); Near(a.transitionElapsed,.8f,"progress capped");
+    states[2].parentMachine = "Ground"; states[3].childEntry = "Movement";
+    Check(!AnimatorMotion::Enter(*f.controller,&states[2]), "reject cyclic hierarchy");
+    Check(RemoveAnimatorState(*f.controller,3) && states[0].parentMachine=="Movement","promote children on deletion");
+}
+
+static void BlendTree()
+{
+    Fixture f;
+    auto &state=f.controller->states[0];
+    state.modelPath=f.modelPath;
+    state.blendParameter="Speed";
+    state.motions={{1,1},{0,0},{1,0},{.5f,99}};
+    const auto path=(f.root/"blend.animator").string();
+    Check(f.controller->Save(path),"save tree");
+    AnimatorControllerAsset loaded;
+    Check(loaded.Load(path) && loaded.states[0].motions.size()==4 &&
+          loaded.states[0].blendParameter=="Speed" && loaded.states[0].motions[0].animationIndex==1,"round trip tree");
+    auto mix=AnimatorMotion::Evaluate(state,.25f,2);
+    Check(mix.low==1 && mix.high==0,"unordered, duplicate and invalid thresholds");
+    Near(mix.weight,.25f,"interpolated weights");
+    Check(AnimatorMotion::Evaluate(state,-2,2).low==1 && AnimatorMotion::Evaluate(state,4,2).low==0,"clamp endpoints");
+    f.owner.AddComponent<Model>()->modelId=AssetManager::LoadModel(f.modelPath);
+    auto &animation=*f.owner.AddComponent<ModelAnimation>();
+    f.animator->SetFloat("Speed",.25f);
+    f.Tick(1);
+    ModelAnimation3DSystem poses; poses.scene=&f.app.scene; poses.Ready();
+    poses.Update(f.app.scene.GetRegistry(),0);
+    Check(animation.poseInitialized && !animation.pose.localNodeMatrices.empty(),"sample blend tree");
+    Near(animation.pose.localNodeMatrices[0][3].x,.75f,"blended x position");
+    Near(animation.pose.localNodeMatrices[0][3].y,.5f,"blended y position");
+    f.animator->SetFloat("Speed",1);
+    f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    Near(animation.pose.localNodeMatrices[0][3].y,2,"update blend without time advancing");
+}
+
 int main()
 {
-    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); }
+    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); MachinesAndProgress(); BlendTree(); }
     catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Animator API, playback, conditions, transitions and layer runtime passed\n";
 }

@@ -1,3 +1,4 @@
+#include "../../AnimatorMotion.hpp"
 #include <Canis/ECS/Systems/AnimatorSystem.hpp>
 
 #include <algorithm>
@@ -463,8 +464,17 @@ namespace Canis
             if (state == nullptr)
                 continue;
 
+            state = AnimatorMotion::Enter(*controller, state);
+            if (!state) continue;
+            animator.currentState = state->name;
             if (animator.appliedState != state->name)
+            {
+                animator.transitionDuration = 0;
                 ApplyAnimatorState(*entity, animator, *state, nullptr, 0.0f);
+            }
+            if (animator.playing)
+                animator.transitionElapsed = std::min(animator.transitionDuration,
+                    animator.transitionElapsed + FiniteNonnegative(_deltaTime));
 
             std::string activeClipPath = {};
             AnimationClipAsset* clip = nullptr;
@@ -487,9 +497,11 @@ namespace Canis
                 ? float(std::clamp(advanced / clipLength, 0.0, 1.0)) : 1.0f;
 
             const AnimatorTransition* transitionToTake = nullptr;
-            if (animator.playing)
+            // Leaf transitions take priority over inherited machine exits.
+            const AnimatorState *owner = state;
+            for (size_t depth = 0; animator.playing && owner && depth < controller->states.size(); ++depth)
             {
-                for (const AnimatorTransition& transition : state->transitions)
+                for (const AnimatorTransition& transition : owner->transitions)
                 {
                     if (transition.hasExitTime && normalizedTime + 0.0001f < transition.exitTimeNormalized)
                         continue;
@@ -504,23 +516,27 @@ namespace Canis
                         }
                     }
 
-                    if (matches && FindAnimatorState(*controller, transition.toState))
+                    if (matches && AnimatorMotion::Enter(*controller, FindAnimatorState(*controller, transition.toState)))
                     {
                         transitionToTake = &transition;
                         break;
                     }
                 }
+                if (transitionToTake) break;
+                owner = AnimatorMotion::Find(*controller, owner->parentMachine);
             }
 
             if (transitionToTake != nullptr && !transitionToTake->toState.empty())
             {
                 const float previousNormalizedTime = clipLength > 0.0f ? animator.time / clipLength : 0.0f;
                 ConsumeAnimatorTransitionTriggers(*transitionToTake, animator);
-                animator.currentState = transitionToTake->toState;
-
-                state = FindAnimatorState(*controller, animator.currentState);
-                if (state == nullptr)
-                    continue;
+                animator.transitionFrom = owner->name;
+                animator.transitionTo = transitionToTake->toState;
+                animator.transitionIndex = int(transitionToTake - owner->transitions.data());
+                animator.transitionElapsed = 0;
+                animator.transitionDuration = FiniteNonnegative(transitionToTake->duration);
+                state = AnimatorMotion::Enter(*controller, FindAnimatorState(*controller, transitionToTake->toState));
+                animator.currentState = state->name;
 
                 ApplyAnimatorState(
                     *entity,
@@ -532,6 +548,7 @@ namespace Canis
                 hadPreviousSample = false;
             }
 
+            animator.normalizedTime = clipLength > 0 ? animator.time / clipLength : 0;
             if (!state->modelPath.empty())
             {
                 if (animator.drivesModelAnimation &&
@@ -540,6 +557,24 @@ namespace Canis
                     ModelAnimation& modelAnimation =
                         entity->GetComponent<ModelAnimation>();
                     modelAnimation.animationTime = animator.time;
+                    modelAnimation.blendIndex = -1;
+                    if (auto model = AssetManager::GetModel(modelAnimation.sourceModelId))
+                    {
+                        const int count = model->GetAnimationCount();
+                        modelAnimation.animationIndex = std::clamp(state->modelAnimationIndex, 0, std::max(0, count-1));
+                        if (!state->blendParameter.empty())
+                        {
+                            const auto blend = AnimatorMotion::Evaluate(*state, animator.GetFloat(state->blendParameter), count);
+                            if (blend.low >= 0)
+                            {
+                                modelAnimation.animationIndex = state->motions[blend.low].animationIndex;
+                                modelAnimation.animationTime = animator.normalizedTime * model->GetAnimationDuration(modelAnimation.animationIndex);
+                                modelAnimation.blendIndex = state->motions[blend.high].animationIndex;
+                                modelAnimation.blendWeight = blend.weight;
+                                modelAnimation.blendTime = animator.normalizedTime * model->GetAnimationDuration(modelAnimation.blendIndex);
+                            }
+                        }
+                    }
                     modelAnimation.animationSpeed =
                         GetAnimatorStateSpeed(*state, animator);
                     modelAnimation.loop = state->loop;

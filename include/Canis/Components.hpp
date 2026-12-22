@@ -1135,6 +1135,9 @@ namespace Canis
         std::vector<Matrix4> transitionLocalNodeMatrices = {};
         float transitionDuration = 0.0f;
         float transitionElapsed = 0.0f;
+        i32 blendIndex = -1;
+        float blendTime = 0.0f;
+        float blendWeight = 0.0f;
 
         // Animator controllers may sample a compatible animation from another
         // imported model while the renderer keeps its original mesh/material.
@@ -1425,6 +1428,9 @@ namespace Canis
         float requestedNormalizedTime = -1.0f;
         bool parametersInitialized = false;
         bool drivesModelAnimation = false;
+        std::string transitionFrom, transitionTo;
+        int transitionIndex = -1;
+        float transitionElapsed = 0, transitionDuration = 0, normalizedTime = 0;
         std::string appliedState = "";
         float lastEventSampleTime = 0.0f;
         bool lastEventSampleValid = false;

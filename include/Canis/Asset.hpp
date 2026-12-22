@@ -334,6 +334,12 @@ namespace Canis
         std::vector<AnimatorTransitionCondition> conditions = {};
     };
 
+    struct AnimatorBlendMotion
+    {
+        float threshold = 0;
+        i32 animationIndex = 0;
+    };
+
     struct AnimatorState
     {
         std::string name = "State";
@@ -349,6 +355,13 @@ namespace Canis
         Vector3 rootMotionMask = Vector3(0.0f);
         Vector2 editorPosition = Vector2(0.0f);
         std::vector<AnimatorTransition> transitions = {};
+        // Names stay globally unique so existing Play calls and transitions remain valid.
+        std::string parentMachine;
+        bool isMachine = false;
+        std::string childEntry;
+        std::string blendParameter;
+        std::vector<AnimatorBlendMotion> motions;
+
     };
 
     enum class AnimatorLayerBlendMode

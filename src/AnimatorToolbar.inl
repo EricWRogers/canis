@@ -1,4 +1,3 @@
-        auto &viewState = g_animatorGraphViewStates[controllerPath];
         if (viewState.shown < ImGui::GetFrameCount() - 1)
             viewState.connect = -1;
         viewState.shown = ImGui::GetFrameCount();
@@ -25,14 +24,20 @@
         }
         ImGui::SetItemTooltip("%s", controllerPath.c_str());
         ImGui::SameLine();
-        if (ImGui::Button("+ State"))
+        bool addState = ImGui::Button("+ State");
+        if (width > 720)
+            ImGui::SameLine();
+        bool addMachine = ImGui::Button("+ Machine");
+        if (addState || addMachine)
         {
             AnimatorState state{};
-            state.name = MakeUniqueAnimatorStateName(*controller, "State");
-            state.editorPosition = GetNextAnimatorStatePosition(*controller);
+            state.isMachine = addMachine;
+            state.parentMachine = viewState.machine;
+            state.name = MakeUniqueAnimatorStateName(*controller, addMachine ? "Machine" : "State");
+            state.editorPosition = GetNextAnimatorStatePosition(*controller, viewState.machine);
             controller->states.push_back(state);
-            if (controller->entryState.empty())
-                controller->entryState = state.name;
+            if (entry().empty())
+                entry() = state.name;
             m_animatorSelectedState = int(controller->states.size()) - 1;
             m_animatorSelectedTransition = -1;
             viewState.overview = false;
@@ -71,6 +76,7 @@
                     continue;
                 if (ImGui::Selectable(name.c_str()) || (first && ImGui::IsKeyPressed(ImGuiKey_Enter)))
                 {
+                    navigate(controller->states[i].parentMachine);
                     m_animatorSelectedState = int(i);
                     m_animatorSelectedTransition = -1;
                     viewState.overview = false;
@@ -126,8 +132,33 @@
             ImGui::TextDisabled("%.0f%%", viewState.viewState.mFactor * 100);
         }
         if (boundAnimator)
-            ImGui::TextDisabled("%s    %s    %.2f s", selectedEntity->GetName().c_str(),
-                                boundAnimator->currentState.c_str(), boundAnimator->time);
+        {
+            const bool fading = boundAnimator->transitionDuration > boundAnimator->transitionElapsed;
+            auto label = selectedEntity->GetName() + std::string("    ") +
+                         (fading ? boundAnimator->transitionFrom + "  ->  " + boundAnimator->transitionTo
+                                 : boundAnimator->currentState);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, IM_COL32(38, 126, 104, 255));
+            ImGui::ProgressBar(fading ? boundAnimator->transitionElapsed / boundAnimator->transitionDuration
+                                      : boundAnimator->normalizedTime,
+                               ImVec2(-1, 18), label.c_str());
+            ImGui::PopStyleColor();
+        }
+        if (!viewState.machine.empty())
+        {
+            if (ImGui::SmallButton("Root"))
+                navigate("");
+            if (auto machine = AnimatorMotion::Find(*controller, viewState.machine))
+            {
+                if (!machine->parentMachine.empty())
+                {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(("< " + machine->parentMachine).c_str()))
+                        navigate(machine->parentMachine);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("/  %s", viewState.machine.c_str());
+            }
+        }
         ImGui::Separator();
 
         const bool external = m_showInspectorPanel && m_selectedAssetPath == controllerPath;

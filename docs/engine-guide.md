@@ -570,6 +570,45 @@ Use **P** for parameters, **Ctrl+F** to find a state, **F** to frame it and
 minimap. The Inspector's **Controller** tab gives access to layers and the
 full controller settings.
 
+#### Playback and motion previews
+
+In Play mode, select an entity with an Animator. The bar above the graph
+tracks the current state or transition. A green marker travels along the
+active arrow during the configured transition interval. A zero-duration
+transition switches immediately.
+
+Select a state with an imported animation or a property clip. Expand
+**Motion Preview** in the Inspector, press **Play**, or scrub the time bar.
+Drag the skeleton horizontally to rotate it. Property clips show the selected
+track's first component. Previewing samples a separate pose or curve and
+does not apply values to the scene or fire events.
+
+#### One-dimensional blend trees
+
+1. Create a float in **Parameters**, for example `Speed`.
+2. Assign a model with multiple animations to **3D Motion** on a base state.
+   **Animation** sets the cycle length.
+3. In **Blend Tree / 1D**, select the float. Pick animations from that model
+   and set a threshold for each. Use **+ Motion** to add more.
+4. Drag across the weight graph or move the preview slider. Each color
+   corresponds to a motion row. The two neighboring animations share the
+   same normalized time. Values outside the range hold the nearest motion.
+   At runtime, change the Animator float to control the blend. Select
+   **Single motion** to disable blending without losing the list.
+
+#### Nested machines
+
+Use **+ Machine** on the base graph. Double-click its card, add child states,
+and choose **Set As Entry** on the starting child. Repeat for deeper nesting.
+The path above the graph takes you to the parent or root. Use the **Machine**
+field to move an existing state. State names stay unique throughout the controller.
+A transition to a machine enters its starting child recursively. A child checks
+its own transitions first, then its parent machines' exits, from nearest to
+outermost. Keep a machine populated before using it as a destination.
+Removing a machine promotes its children to its parent. Cross-level destinations
+remain editable in the transition Inspector. The canvas draws edges between
+states at the currently open level.
+
 ### ShaderGraph
 
 Double-click a `.shadergraph` in **Assets** or choose **Create → Shader Graph**.

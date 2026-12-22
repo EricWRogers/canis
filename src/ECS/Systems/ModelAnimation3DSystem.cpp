@@ -1,3 +1,4 @@
+#include "../../AnimatorMotion.hpp"
 #include <Canis/FootPlacement.hpp>
 #include <Canis/ECS/Systems/ModelAnimation3DSystem.hpp>
 
@@ -196,13 +197,12 @@ namespace Canis
 
             auto* feet = _registry.try_get<FootPlacement>(entityHandle);
             if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
-                transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
+                (animatorOwnsPlayback && modelAnimation.blendIndex >= 0) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
             {
-                if (!model->UpdateAnimation(
-                        modelAnimation.pose,
-                        modelAnimation.animationIndex,
-                        modelAnimation.animationTime,
-                        modelAnimation.rootMotionMask))
+                if (!AnimatorMotion::Sample(*model, modelAnimation.pose, modelAnimation.animationIndex,
+                        modelAnimation.animationTime, modelAnimation.rootMotionMask,
+                        animatorOwnsPlayback ? modelAnimation.blendIndex : -1,
+                        modelAnimation.blendTime, modelAnimation.blendWeight))
                     model->ResetPose(modelAnimation.pose);
 
                 if (transitionActive)

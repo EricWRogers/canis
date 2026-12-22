@@ -8,7 +8,7 @@
                 const Vector2 mouse((io.MousePos.x - origin.x) / zoom, (io.MousePos.y - origin.y) / zoom);
                 int target = -1;
                 if (hovered)
-                    for (size_t i = 0; i < m_controller.states.size(); ++i)
+                    for (auto i : m_visible)
                     {
                         auto d = glm::abs(mouse - center(i));
                         if (d.x <= half.x && d.y <= half.y)
@@ -56,7 +56,7 @@
                         const auto dir = glm::normalize(center(b) - center(a));
                         const Vector2 normal(-dir.y, dir.x);
                         const float clearance = glm::dot(glm::abs(normal), half);
-                        for (size_t k = 0; k < m_controller.states.size(); ++k)
+                        for (auto k : m_visible)
                         {
                             if (k == a || k == b || path.distance(center(k)) > clearance)
                                 continue;
@@ -98,6 +98,29 @@
                             draw->AddLine(p, q, ink, selected || over ? 2.8f : 1.65f);
                         }
                         arrow(path.points[path.arrow], path.points[path.arrow + 1], ink);
+                        if (m_runtime && m_runtime->transitionDuration > m_runtime->transitionElapsed &&
+                            m_runtime->transitionFrom == m_controller.states[links[i].fromStateIndex].name &&
+                            m_runtime->transitionIndex == links[i].transitionIndex &&
+                            m_runtime->transitionTo == m_controller.states[links[i].graphLink.mOutputNodeIndex].name)
+                        {
+                            float remaining = 0;
+                            for (int j = 1; j < path.count; ++j)
+                                remaining += glm::length(path.points[j] - path.points[j - 1]);
+                            remaining *= m_runtime->transitionElapsed / m_runtime->transitionDuration;
+                            for (int j = 1; j < path.count; ++j)
+                            {
+                                auto start = path.points[j - 1], delta = path.points[j] - start;
+                                float length = std::max(.001f, glm::length(delta));
+                                auto end = screen(start + delta * std::min(remaining / length, 1.f));
+                                draw->AddLine(screen(start), end, IM_COL32(76, 224, 171, 255), 3);
+                                if (remaining <= length)
+                                {
+                                    draw->AddCircleFilled(end, 5, IM_COL32(126, 255, 196, 255));
+                                    break;
+                                }
+                                remaining -= length;
+                            }
+                        }
                         if (over)
                         {
                             const auto &source = m_controller.states[links[i].fromStateIndex];
@@ -144,9 +167,12 @@
 
             void CustomDraw(ImDrawList *draw, ImRect rect, GraphEditor::NodeIndex index, float zoom) override
             {
+                index = m_visible.at(index);
                 const auto &state = m_controller.states[index];
-                const bool entry = m_controller.entryState == state.name,
-                           live = m_activeStateName == state.name && !state.name.empty();
+                const auto parent = AnimatorMotion::Find(m_controller, m_view.machine);
+                auto current = AnimatorMotion::Find(m_controller, m_activeStateName);
+                const bool entry = (parent ? parent->childEntry : m_controller.entryState) == state.name,
+                           live = current && AnimatorMotion::Inside(m_controller, *current, state.name);
                 const bool hover = ImGui::IsItemHovered(),
                            selected = int(index) == m_selectedStateIndex && m_selectedTransitionIndex < 0;
                 const bool target = m_view.connect >= 0 && int(index) == m_view.target;
@@ -169,6 +195,14 @@
                 auto point = [&](float x, float y) { return ImVec2(rect.Min.x + x * zoom, rect.Min.y + y * zoom); };
                 if (hover && m_view.connect < 0 && !ImGui::IsMouseDown(0) && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
                     ImGui::SetTooltip("%s\nShift-drag to another state to create a transition", GetNodeTitleTooltip(index));
+                if (state.isMachine && hover && ImGui::IsMouseDoubleClicked(0))
+                {
+                    m_view.machine = state.name;
+                    m_view.fitted = false;
+                    m_view.connect = -1;
+                }
+                if (live && m_runtime)
+                    draw->AddRectFilled(point(4, 74), point(4 + 212 * m_runtime->normalizedTime, 78), accent, 2);
                 if (zoom < .22f)
                     return;
                 const float title = std::clamp(18.f * zoom, 11.f, 29.f);
@@ -189,11 +223,16 @@
                 if (zoom < .67f)
                     return;
                 const auto motion = state.modelPath.empty() ? AssetManager::ResolvePath(state.clip) : state.modelPath;
-                const auto label = motion.empty() ? std::string("No motion") : std::filesystem::path(motion).stem().string();
+                const auto label = state.isMachine                 ? std::string("Sub-machine  >")
+                                   : !state.blendParameter.empty() ? "Blend / " + state.blendParameter
+                                   : motion.empty()                ? std::string("No motion")
+                                                                   : std::filesystem::path(motion).stem().string();
                 draw->AddLine(point(13, 41), point(207, 41), IM_COL32(255, 255, 255, 28));
                 clip.z = rect.Max.x - 75 * zoom;
                 draw->AddText(ImGui::GetFont(), 14 * zoom, point(14, 51), IM_COL32(190, 202, 218, 255), label.c_str(), nullptr, 0,
                               &clip);
+                if (state.isMachine)
+                    return;
                 char speed[24];
                 std::snprintf(speed, sizeof(speed), "%.2gx", state.speed);
                 draw->AddText(ImGui::GetFont(), 14 * zoom, point(177, 51), IM_COL32(207, 217, 230, 255), speed);

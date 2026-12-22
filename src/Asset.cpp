@@ -4591,6 +4591,13 @@ namespace Canis
         {
             AnimatorState state = {};
             state.name = _stateNode["name"].as<std::string>(state.name);
+            state.parentMachine = _stateNode["parentMachine"].as<std::string>("");
+            state.isMachine = _stateNode["isMachine"].as<bool>(false);
+            state.childEntry = _stateNode["childEntry"].as<std::string>("");
+            state.blendParameter = _stateNode["blendParameter"].as<std::string>("");
+            if (auto motions = _stateNode["motions"]; motions && motions.IsSequence())
+                for (auto motion : motions)
+                    state.motions.push_back({motion["threshold"].as<float>(0), motion["animationIndex"].as<i32>(0)});
             state.clip = _stateNode["clip"].as<AnimationClipAssetHandle>(state.clip);
             state.modelPath = _stateNode["modelPath"].as<std::string>("");
             state.modelAnimationIndex = _stateNode["modelAnimationIndex"].as<i32>(0);
@@ -4638,6 +4645,17 @@ namespace Canis
         {
             YAML::Node node(YAML::NodeType::Map);
             node["name"] = _state.name;
+            if (!_state.parentMachine.empty()) node["parentMachine"] = _state.parentMachine;
+            if (_state.isMachine) node["isMachine"] = true;
+            if (!_state.childEntry.empty()) node["childEntry"] = _state.childEntry;
+            if (!_state.blendParameter.empty()) node["blendParameter"] = _state.blendParameter;
+            for (auto motion : _state.motions)
+            {
+                YAML::Node child;
+                child["threshold"] = motion.threshold;
+                child["animationIndex"] = motion.animationIndex;
+                node["motions"].push_back(child);
+            }
             node["clip"] = _state.clip;
             if (!_state.modelPath.empty()) node["modelPath"] = _state.modelPath;
             node["modelAnimationIndex"] = _state.modelAnimationIndex;
@@ -4835,6 +4853,7 @@ namespace Canis
         if (_stateIndex >= _controller.states.size())
             return false;
 
+        const std::string parent = _controller.states[_stateIndex].parentMachine;
         const std::string removedStateName =
             _controller.states[_stateIndex].name;
         _controller.states.erase(
@@ -4843,6 +4862,8 @@ namespace Canis
 
         for (AnimatorState& state : _controller.states)
         {
+            if (state.parentMachine == removedStateName) state.parentMachine = parent;
+            if (state.childEntry == removedStateName) state.childEntry.clear();
             state.transitions.erase(
                 std::remove_if(
                     state.transitions.begin(),
@@ -4856,9 +4877,9 @@ namespace Canis
 
         if (_controller.entryState == removedStateName)
         {
-            _controller.entryState = _controller.states.empty()
-                ? std::string{}
-                : _controller.states.front().name;
+            _controller.entryState.clear();
+            for (auto &state : _controller.states)
+                if (state.parentMachine.empty()) { _controller.entryState = state.name; break; }
         }
 
         return true;
