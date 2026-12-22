@@ -605,12 +605,38 @@ properties or fire animation events.
 6. For a single animation, choose **Single motion** under **X parameter**.
    The motion list is retained.
 
-Use sources with matching joint names, parents and compatible rest poses.
-Node order may differ. An animation file may omit mesh-only leaf nodes.
-Canis does not retarget unrelated rigs. Invalid clips, incompatible sources
-and duplicate points after the first are excluded. If all rows are invalid,
-the selected base animation plays. The 2D graph uses Cartesian gradient
-bands, with the nearest motion as a fallback outside the sample region.
+Invalid clips, incompatible sources and duplicate points after the first
+are excluded. If all rows are invalid, the selected base animation plays.
+The 2D graph uses Cartesian gradient bands, with the nearest motion as a
+fallback outside the sample region.
+
+#### Automatic animation retargeting
+
+1. Put the character mesh on the entity's **Model** component, with
+   **Model Animation** and **Animator** on the same entity. Choose a controller.
+2. Set **3D Motion** on a state to an imported model containing animation.
+   The source may be an animation-only export. A blend tree can also use
+   a different **Source** for each row.
+3. Select the bound entity and open **Motion Preview**. By default the preview
+   uses the entity's model. To try another character, drag its model from
+   Assets to **Preview target**. This override only affects the preview.
+   **Clear** restores the automatic target.
+4. Check the mapped joint count and scrub through the movement. Toggle
+   **Skeleton** to inspect the arms, legs and root. The blend row's
+   **Retargeted** tooltip shows the root motion multiplier.
+
+Canis first checks exact joint names, then common humanoid names such as
+`mixamorig:LeftArm` and `upperarm_l`. It checks parent relationships while
+allowing intermediate helper bones. Motion is measured relative to the
+source rest pose and applied to the target rest pose. Target segment lengths
+and scale are preserved. Unmatched joints follow their parents in their
+original local pose. Root travel scales with the median ratio of corresponding
+bone lengths. Animation layer masks use the **target** bone names.
+
+Ambiguous or unrelated hierarchies can fail to match. Check left/right labels,
+parent chains and rest poses on both exports. A rejected blend motion is
+skipped. An incompatible preview target displays the source with a warning.
+Retargeting does not solve foot contacts or infer arbitrary creature anatomy.
 
 #### Nested machines
 

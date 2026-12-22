@@ -76,14 +76,18 @@ namespace Canis
                 modelAnimation.sourceModelId >= 0
                     ? modelAnimation.sourceModelId
                     : modelRenderer.modelId;
-            ModelAsset *model = AssetManager::GetModel(animationModelId);
-            if (model == nullptr)
+            // Playback clocks use the motion source. Poses, overlays, crossfades and
+            // attachments must all use the rendered character's hierarchy.
+            ModelAsset *source = AssetManager::GetModel(animationModelId);
+            ModelAsset *model = AssetManager::GetModel(modelRenderer.modelId);
+            if (!source || !model)
                 continue;
 
-            if (modelAnimation.poseModelId != animationModelId ||
+            if (modelAnimation.poseModelId != modelRenderer.modelId ||
                 modelAnimation.poseGeometryRevision != model->GetGeometryRevision())
             {
-                modelAnimation.poseModelId = animationModelId;
+                modelAnimation.poseModelId = modelRenderer.modelId;
+                modelAnimation.transitionLocalNodeMatrices.clear();
                 modelAnimation.poseGeometryRevision = model->GetGeometryRevision();
                 modelAnimation.poseInitialized = false;
                 modelAnimation.baseLocalNodeMatrices.clear();
@@ -109,7 +113,7 @@ namespace Canis
                 modelAnimation.baseLocalNodeMatrices.clear();
             }
 
-            const i32 animationCount = model->GetAnimationCount();
+            const i32 animationCount = source->GetAnimationCount();
             if (animationCount <= 0)
             {
                 if (!modelAnimation.poseInitialized)
@@ -121,7 +125,7 @@ namespace Canis
             }
 
             modelAnimation.animationIndex = std::clamp(modelAnimation.animationIndex, 0, animationCount - 1);
-            const float animationDuration = model->GetAnimationDuration(modelAnimation.animationIndex);
+            const float animationDuration = source->GetAnimationDuration(modelAnimation.animationIndex);
 
             const bool animatorOwnsPlayback =
                 entity->HasComponent<Animator>() &&
@@ -146,7 +150,9 @@ namespace Canis
                 }
             }
 
-            const bool animationChanged =
+            const bool sourceChanged = modelAnimation.lastEvaluatedSourceId != animationModelId ||
+                modelAnimation.lastEvaluatedSourceRevision != source->GetGeometryRevision();
+            const bool animationChanged = sourceChanged ||
                 (modelAnimation.lastEvaluatedAnimationIndex != modelAnimation.animationIndex) ||
                 (std::fabs(modelAnimation.lastEvaluatedAnimationTime - modelAnimation.animationTime) > 1e-6f) ||
                 (glm::length(
@@ -175,7 +181,7 @@ namespace Canis
                 }
             const bool becameVisible = modelAnimation.wasOffscreen && !offscreen;
             modelAnimation.wasOffscreen = offscreen;
-            const bool forceEvaluation = !modelAnimation.poseInitialized || becameVisible ||
+            const bool forceEvaluation = sourceChanged || !modelAnimation.poseInitialized || becameVisible ||
                 (!offscreen && (modelAnimation.lastEvaluatedAnimationIndex != modelAnimation.animationIndex ||
                     glm::length(modelAnimation.lastEvaluatedRootMotionMask - modelAnimation.rootMotionMask) > 1e-6f)) ||
                 deltaTime <= 0.0f;
@@ -199,11 +205,15 @@ namespace Canis
             if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
                 (animatorOwnsPlayback && !modelAnimation.blendMotions.empty()) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
             {
-                const bool sampled = animatorOwnsPlayback
-                    ? AnimatorMotion::Sample(*model, modelAnimation.pose, modelAnimation.animationIndex,
+                ModelAsset::Pose3D sourcePose;
+                auto &samplePose = source == model ? modelAnimation.pose : sourcePose;
+                bool sampled = animatorOwnsPlayback
+                    ? AnimatorMotion::Sample(*source, samplePose, modelAnimation.animationIndex,
                         modelAnimation.animationTime, modelAnimation.rootMotionMask, modelAnimation.blendMotions)
-                    : model->UpdateAnimation(modelAnimation.pose, modelAnimation.animationIndex,
+                    : source->UpdateAnimation(samplePose, modelAnimation.animationIndex,
                         modelAnimation.animationTime, modelAnimation.rootMotionMask);
+                if (sampled && source != model)
+                    sampled = AnimatorMotion::Transfer(*model,modelAnimation.pose,*source,sourcePose);
                 if (!sampled)
                     model->ResetPose(modelAnimation.pose);
 
@@ -239,8 +249,7 @@ namespace Canis
                     ModelAsset::Pose3D layerPose = {};
                     const i32 layerAnimationIndex = std::clamp(
                         layer.animationIndex, 0, layerModel->GetAnimationCount() - 1);
-                    if (!layerModel->UpdateAnimation(
-                            layerPose,
+                    if (!AnimatorMotion::SampleOnRig(*model, layerPose, *layerModel,
                             layerAnimationIndex,
                             layer.animationTime,
                             Vector3(1.0f)))
@@ -251,13 +260,12 @@ namespace Canis
                     {
                         ModelAsset* previousModel = AssetManager::GetModel(layer.transitionSourceModelId);
                         ModelAsset::Pose3D previousPose = {};
-                        if (previousModel != nullptr && previousModel->UpdateAnimation(
-                                previousPose,
+                        if (previousModel != nullptr && AnimatorMotion::SampleOnRig(*model, previousPose, *previousModel,
                                 layer.transitionAnimationIndex,
                                 layer.transitionAnimationTime,
                                 Vector3(1.0f)))
                         {
-                            layerModel->BlendPoseFromLocalMatrices(
+                            model->BlendPoseFromLocalMatrices(
                                 layerPose,
                                 previousPose.localNodeMatrices,
                                 layer.transitionTargetWeight);
@@ -286,12 +294,14 @@ namespace Canis
                     {
                         if (modelAnimation.baseLocalNodeMatrices.empty())
                             modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
-                        feet->Apply(*model, animationModelId, modelAnimation.pose,
+                        feet->Apply(*model, modelRenderer.modelId, modelAnimation.pose,
                             transform->GetModelMatrix(), *surface, terrainTransform->GetModelMatrix());
                     }
                 }
 
                 modelAnimation.poseInitialized = true;
+                modelAnimation.lastEvaluatedSourceId = animationModelId;
+                modelAnimation.lastEvaluatedSourceRevision = source->GetGeometryRevision();
                 modelAnimation.lastEvaluatedAnimationIndex = modelAnimation.animationIndex;
                 modelAnimation.lastEvaluatedAnimationTime = modelAnimation.animationTime;
                 modelAnimation.lastEvaluatedRootMotionMask =

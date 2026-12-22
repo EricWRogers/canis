@@ -1158,6 +1158,8 @@ namespace Canis
         bool poseInitialized = false;
         double poseUpdateAccumulator = 0.0;
         bool wasOffscreen = false;
+        i32 lastEvaluatedSourceId = -1;
+        u64 lastEvaluatedSourceRevision = 0;
         i32 lastEvaluatedAnimationIndex = -1;
         float lastEvaluatedAnimationTime = 0.0f;
         Vector3 lastEvaluatedRootMotionMask = Vector3(0.0f);

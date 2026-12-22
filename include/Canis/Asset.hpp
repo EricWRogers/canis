@@ -17,6 +17,7 @@
 
 namespace Canis
 {
+    namespace AnimatorMotion { struct RigCache; }
     typedef i32 AnimationClip2DID;
     typedef i32 ModelID;
 
@@ -348,7 +349,6 @@ namespace Canis
         i32 index = 0;
         float time = 0;
         float weight = 0;
-        std::vector<int> sourceNodes;
     };
 
     struct AnimatorState
@@ -804,6 +804,8 @@ namespace Canis
         std::string m_lightingScenarioFrom, m_lightingScenarioTo;
         float m_lightingScenarioBlend = 0;
         void BindLightingScenarios(Shader& shader, const Primitive3D& primitive) const;
+        friend struct AnimatorMotion::RigCache;
+        mutable std::shared_ptr<AnimatorMotion::RigCache> m_retargetRig;
         std::vector<Node3D> m_nodes = {};
         std::vector<i32> m_sceneRoots = {};
         std::vector<Skin3D> m_skins = {};

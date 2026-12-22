@@ -1,7 +1,7 @@
 #pragma once
 #include <Canis/Asset.hpp>
 #include <Canis/AssetManager.hpp>
-#include <unordered_map>
+#include "AnimatorRetarget.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
@@ -52,58 +52,13 @@ inline bool Inside(const AnimatorControllerAsset &controller, const AnimatorStat
     return false;
 }
 
-// An animation-only file can omit mesh nodes. Never apply matrices by file order
-// unless the name and parent agree. Missing joints and changed parents are incompatible.
-inline bool MapRig(const ModelAsset &target, const ModelAsset &source, std::vector<int> &mapping)
-{
-    mapping.clear();
-    if (&target == &source)
-        return true;
-    bool identical = target.GetNodeCount() == source.GetNodeCount();
-    for (int i = 0; identical && i < target.GetNodeCount(); ++i)
-        identical = target.GetNode(i)->name == source.GetNode(i)->name &&
-                    target.GetNode(i)->parent == source.GetNode(i)->parent;
-    if (identical)
-        return true;
-    std::unordered_map<std::string, int> names;
-    for (int i = 0; i < source.GetNodeCount(); ++i)
-    {
-        const auto &name = source.GetNode(i)->name;
-        if (!name.empty() && !names.emplace(name, i).second)
-            names[name] = -1;
-    }
-    mapping.resize(target.GetNodeCount(), -1);
-    int matched = 0;
-    for (int i = 0; i < target.GetNodeCount(); ++i)
-    {
-        auto node = target.GetNode(i);
-        auto it = names.find(node->name);
-        if (it == names.end() || it->second < 0)
-        {
-            if (node->mesh >= 0 && node->children.empty())
-                continue;
-            return false;
-        }
-        mapping[i] = it->second;
-        ++matched;
-    }
-    for (int i = 0; i < target.GetNodeCount(); ++i)
-    {
-        if (mapping[i] < 0)
-            continue;
-        int parent = target.GetNode(i)->parent;
-        if ((parent < 0 ? -1 : mapping[parent]) != source.GetNode(mapping[i])->parent)
-            return false;
-    }
-    return matched > 0;
-}
-
 struct Row
 {
     ModelAsset *source = nullptr;
     AnimatorMotionSample sample;
     Vector2 point{};
     bool valid = false;
+    RigMatch rig;
     bool compatible = false;
     bool duplicate = false;
 };
@@ -136,7 +91,8 @@ inline std::vector<Row> Evaluate(const AnimatorState &state, ModelAsset &target,
         r.point = {motion.threshold, planar ? motion.thresholdY : 0.f};
         if (!r.source || !std::isfinite(r.point.x) || !std::isfinite(r.point.y))
             continue;
-        r.compatible = MapRig(target, *r.source, r.sample.sourceNodes);
+        r.rig = Match(target,*r.source);
+        r.compatible = r.rig.compatible;
         if (!r.compatible || r.sample.index < 0 || r.sample.index >= r.source->GetAnimationCount())
             continue;
         for (size_t k = 0; k < i; ++k)
@@ -202,7 +158,7 @@ inline bool Sample(const ModelAsset &target, ModelAsset::Pose3D &pose, int index
                    const std::vector<AnimatorMotionSample> &samples)
 {
     float total = 0;
-    ModelAsset::Pose3D scratch, rest;
+    ModelAsset::Pose3D scratch;
     for (const auto &sample : samples)
     {
         const auto *source = sample.modelId < 0 ? &target : AssetManager::GetModel(sample.modelId);
@@ -214,34 +170,11 @@ inline bool Sample(const ModelAsset &target, ModelAsset::Pose3D &pose, int index
                 total = sample.weight;
             continue;
         }
-        if (!source->UpdateAnimation(scratch, sample.index, sample.time, mask))
+        if (!SampleOnRig(target,scratch,*source,sample.index,sample.time,mask))
             continue;
-        auto *matrices = &scratch.localNodeMatrices;
-        if (!sample.sourceNodes.empty())
-        {
-            if (int(sample.sourceNodes.size()) != target.GetNodeCount())
-                continue;
-            target.ResetPose(rest);
-            bool valid = true;
-            for (size_t i = 0; i < sample.sourceNodes.size(); ++i)
-            {
-                int j = sample.sourceNodes[i];
-                if (j < 0)
-                    continue;
-                if (j >= int(matrices->size()))
-                {
-                    valid = false;
-                    break;
-                }
-                rest.localNodeMatrices[i] = (*matrices)[j];
-            }
-            if (!valid)
-                continue;
-            matrices = &rest.localNodeMatrices;
-        }
         if (!total)
             target.ResetPose(pose);
-        if (target.BlendPoseFromLocalMatrices(pose, *matrices, total / (total + sample.weight)))
+        if (target.BlendPoseFromLocalMatrices(pose, scratch.localNodeMatrices, total / (total + sample.weight)))
             total += sample.weight;
     }
     return total > 0 || target.UpdateAnimation(pose, index, time, mask);

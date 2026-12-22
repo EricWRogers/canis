@@ -3536,6 +3536,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             float previewY = 0, pitch = -.12f, zoom = 1;
             int previewFrame = -1;
             ModelAsset::Pose3D previewPose;
+            std::string previewTarget;
+            int boundModel = -1;
             int previewTrack = 0;
             GraphEditor::Options options = {};
             GraphEditor::ViewState viewState = {};
@@ -14780,6 +14782,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         auto &viewState = g_animatorGraphViewStates[controllerPath];
+        viewState.boundModel = boundAnimator && selectedEntity->HasComponent<Model>()
+            ? selectedEntity->GetComponent<Model>().modelId : -1;
         if (!viewState.machine.empty() && !AnimatorMotion::Find(*controller,viewState.machine))
             viewState.machine.clear();
         auto navigate = [&](std::string machine) {

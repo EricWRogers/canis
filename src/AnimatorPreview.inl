@@ -163,6 +163,13 @@
                                     motion.animationIndex = 0;
                                     dirty = true;
                                 }
+                                if (row.valid && row.rig.retarget)
+                                {
+                                    ImGui::TextColored(ImVec4(.4f, .85f, .7f, 1), "Retargeted   %d / %d joints", row.rig.mapped,
+                                                       row.rig.joints);
+                                    ImGui::SetItemTooltip("Root motion scale %.2fx. Unmapped joints keep their rest pose.",
+                                                          row.rig.motionScale);
+                                }
                                 if (!row.valid)
                                     ImGui::TextColored(ImVec4(1, .65f, .35f, 1), "%s",
                                                        !source           ? "Missing model"
@@ -253,8 +260,26 @@
                         std::snprintf(timeLabel, sizeof(timeLabel), "%.2f / %.2f s", view.previewTime * length, length);
                         if (ImGui::SliderFloat("##scrub", &view.previewTime, 0, 1, timeLabel))
                             view.previewPlaying = false;
+                        auto *previewModel = model;
                         if (count)
                         {
+                            auto *bound = view.boundModel >= 0 ? AssetManager::GetModel(view.boundModel) : nullptr;
+                            DrawAnimatorModelMotionField(*this, "Preview target", "##previewRig", view.previewTarget,
+                                                         bound && bound != model ? "Selected entity" : "State model");
+                            auto *target = view.previewTarget.empty() ? bound : AssetManager::GetModel(view.previewTarget);
+                            if (target && target != model)
+                            {
+                                auto match = AnimatorMotion::Match(*target, *model);
+                                if (match.compatible)
+                                {
+                                    previewModel = target;
+                                    ImGui::TextColored(ImVec4(.4f, .85f, .7f, 1), "%s   %d / %d joints",
+                                                       match.retarget ? "Retargeted" : "Compatible", match.mapped, match.joints);
+                                    ImGui::SetItemTooltip("Preview only. The runtime uses the entity's model.");
+                                }
+                                else
+                                    ImGui::TextWrapped("No reliable joint match. Showing the source model.");
+                            }
                             ImGui::Checkbox("Skeleton", &view.skeleton);
                             ImGui::SameLine();
                             if (ImGui::SmallButton("Reset view"))
@@ -290,11 +315,16 @@
                                 AnimatorMotion::Samples(AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY}),
                                                         view.previewTime, samples);
                             auto &pose = view.previewPose;
-                            if (AnimatorMotion::Sample(*model, pose, state.modelAnimationIndex, view.previewTime * length,
-                                                       state.rootMotionMask, samples))
+                            ModelAsset::Pose3D sourcePose;
+                            bool sampled =
+                                AnimatorMotion::Sample(*model, previewModel == model ? pose : sourcePose, state.modelAnimationIndex,
+                                                       view.previewTime * length, state.rootMotionMask, samples);
+                            if (sampled && previewModel != model)
+                                sampled = AnimatorMotion::Transfer(*previewModel, pose, *model, sourcePose);
+                            if (sampled)
                             {
                                 auto texture = view.skeleton ? 0u
-                                                             : RenderAnimatorPreview(*model, pose, view.previewAngle, view.pitch,
+                                                             : RenderAnimatorPreview(*previewModel, pose, view.previewAngle, view.pitch,
                                                                                      view.zoom, width / height);
                                 if (texture)
                                     draw->AddImage((ImTextureID)(intptr_t)texture, pos, ImVec2(pos.x + width, pos.y + height),
@@ -321,7 +351,7 @@
                                     };
                                     for (int i = 0; i < int(pose.globalNodeMatrices.size()); ++i)
                                     {
-                                        auto node = model->GetNode(i);
+                                        auto node = previewModel->GetNode(i);
                                         if (node && node->parent >= 0 && node->parent < int(pose.globalNodeMatrices.size()))
                                             draw->AddLine(point(node->parent), point(i), IM_COL32(114, 187, 246, 255), 2);
                                         draw->AddCircleFilled(point(i), 2.5f, IM_COL32(199, 226, 248, 255));

@@ -389,9 +389,109 @@ static void BlendTree()
 
 }
 
+static void Retargeting()
+{
+    Fixture f;
+    // Two seconds of travel and a 90-degree arm swing on a Mixamo-style rig.
+    const float data[] = {0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, .70710678f, .70710678f};
+    {
+        std::ofstream out(f.root / "rig.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char *>(data), sizeof(data));
+    }
+    auto write = [&](std::string name, std::string nodes, int arm) {
+        auto path = (f.root / (name + ".gltf")).string();
+        std::ofstream out(path);
+        out << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"rig.bin","byteLength":64}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24},{"buffer":0,"byteOffset":32,"byteLength":32}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[2]},
+            {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC4"}],
+            "nodes":)"
+            << nodes << R"(,"scenes":[{"nodes":[0]}],"scene":0,
+            "animations":[{"name":"Swing","samplers":[{"input":0,"output":1},{"input":0,"output":2}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":)"
+            << arm << R"(,"path":"rotation"}}]}]})";
+        return path;
+    };
+    auto src = write("source", R"([{"name":"mixamorig:Hips","children":[1]},
+        {"name":"mixamorig:Spine","translation":[0,1,0],"children":[2,4]},
+        {"name":"mixamorig:LeftArm","translation":[-1,0,0],"children":[3]},
+        {"name":"mixamorig:LeftForeArm","translation":[-1,0,0]},
+        {"name":"mixamorig:RightArm","translation":[1,0,0]}])",
+                     2);
+    // Reordered, double-size rig with an extra twist joint and a different arm rest rotation.
+    auto dst = write("target", R"([{"name":"pelvis","children":[3]},
+        {"name":"lowerarm_l","translation":[-1.5,0,0]},
+        {"name":"upperarm_r","translation":[2,0,0]},
+        {"name":"spine_01","translation":[0,2,0],"children":[2,5]},
+        {"name":"twist_l","translation":[-0.5,0,0],"children":[1]},
+        {"name":"upperarm_l","translation":[-2,0,0],"rotation":[0,0,0.70710678,0.70710678],"children":[4]}])",
+                     5);
+    auto *source = AssetManager::GetModel(src), *target = AssetManager::GetModel(dst);
+    Check(source && target, "load retargeting fixtures");
+    auto plan = AnimatorMotion::Match(*target, *source);
+    Check(plan.compatible && plan.retarget && plan.mapped == 5 && plan.joints == 6,
+          "map aliases and skip twist helper");
+    Near(plan.motionScale, 2, "scale root movement by skeletal proportions");
+    ModelAsset::Pose3D pose, rest;
+    target->ResetPose(rest);
+    Check(AnimatorMotion::SampleOnRig(*target, pose, *source, 0, 0, {}), "transfer rest pose");
+    for (int i = 0; i < target->GetNodeCount(); ++i)
+        for (int col = 0; col < 4; ++col)
+            Near(glm::length(pose.globalNodeMatrices[i][col] - rest.globalNodeMatrices[i][col]), 0,
+                 "preserve target rest pose");
+    Check(AnimatorMotion::SampleOnRig(*target, pose, *source, 0, 1, {}), "sample retargeted clip");
+    Near(pose.localNodeMatrices[0][3].x, 2, "scaled travel");
+    Near(pose.localNodeMatrices[5][0].x, -.70710678f, "target rest plus arm swing");
+    Near(pose.localNodeMatrices[5][0].y, .70710678f, "arm swing direction");
+    Near(pose.localNodeMatrices[4][3].x, -.5f, "unmapped helper stays at rest");
+    Near(pose.localNodeMatrices[1][3].x, -1.5f, "target forearm stays full length");
+    Near(pose.localNodeMatrices[2][0].x, 1, "opposite arm unaffected");
+    auto &state = f.controller->states[0];
+    state.modelPath = dst;
+    state.blendParameter = "Speed";
+    state.motions = {{0, 0, src}};
+    auto rows = AnimatorMotion::Evaluate(state, *target, {0, 0});
+    Check(rows[0].valid && rows[0].rig.retarget, "editor recognizes retargeted motion");
+    std::vector<AnimatorMotionSample> samples;
+    AnimatorMotion::Samples(rows, .5f, samples);
+    Check(AnimatorMotion::Sample(*target, pose, 0, 1, {}, samples), "blend tree retarget");
+    Near(pose.localNodeMatrices[0][3].x, 2, "preview retargeted translation");
+    auto id = AssetManager::LoadModel(dst);
+    f.owner.AddComponent<Model>()->modelId = id;
+    auto &animation = *f.owner.AddComponent<ModelAnimation>();
+    ModelAnimation3DSystem poses;
+    poses.scene = &f.app.scene;
+    poses.Ready();
+    f.Tick(1);
+    poses.Update(f.app.scene.GetRegistry(), 0);
+    Near(animation.pose.localNodeMatrices[5][0].x, -.70710678f, "runtime blend and preview agree");
+    state.modelPath = src;
+    state.blendParameter.clear();
+    f.animator->Play("Idle", "", .5f, true);
+    f.Tick(0);
+    poses.Update(f.app.scene.GetRegistry(), 0);
+    Check(animation.poseModelId == id && animation.pose.localNodeMatrices.size() == 6, "renderer owns target pose");
+    Near(animation.pose.localNodeMatrices[0][3].x, 2, "single source retarget");
+    Near(animation.pose.localNodeMatrices[5][0].x, -.70710678f, "single source target rotation");
+    // Layer masks use target names, even when the clip comes from another skeleton.
+    animation.animationTime = 0;
+    ModelAnimation::LayerSample overlay;
+    overlay.sourceModelId = AssetManager::LoadModel(src);
+    overlay.animationTime = 1;
+    overlay.maskRoots = {"upperarm_l"};
+    animation.layers = {overlay};
+    poses.Update(f.app.scene.GetRegistry(), 0);
+    Near(animation.pose.localNodeMatrices[5][0].x, -.70710678f, "retarget before applying layer mask");
+    Near(animation.pose.localNodeMatrices[0][3].x, 0, "masked layer keeps base travel");
+    // Reloading either asset must invalidate the cached mapping.
+    write("source", R"([{"name":"unrelated","children":[1]},{"name":"other"}])", 1);
+    Check(AssetManager::ReloadModel(src) && !AnimatorMotion::Match(*target, *source).compatible,
+          "reload invalidates rig match");
+}
+
 int main()
 {
-    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); MachinesAndProgress(); BlendTree(); }
+    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); MachinesAndProgress(); BlendTree(); Retargeting(); }
     catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Animator API, playback, conditions, transitions and layer runtime passed\n";
 }
