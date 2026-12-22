@@ -168,8 +168,29 @@ if (ImGui::BeginPopup("Graph view"))
         auto file = folder / (state.snippet + ".canispart");
         bool valid = !selection.empty() && !state.snippet.empty() &&
                      state.snippet.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-") ==
-                         std::string::npos && !fs::exists(file,ec);
-        if (ImGui::MenuItem("Save selected nodes", nullptr, false, valid))
+                         std::string::npos;
+        auto projectFile = fs::path("assets/Shaders/Subgraphs") / (state.snippet + ".shadergraph");
+        auto *active = FindShaderGraphNode(document,m_shaderGraphSelectedNodeId);
+        bool canLink = valid && active && !GetShaderGraphNodeOutputPins(*active).empty() &&
+                       !fs::exists(projectFile,ec) && !fs::exists(projectFile.string()+".meta",ec);
+        if (ImGui::MenuItem("Create linked graph asset", nullptr, false, canLink))
+        {
+            auto source = GraphEditing::extract(document,selection);
+            source.outputColor = {active->id,GetShaderGraphNodeOutputPins(*active).front().name};
+            auto path = projectFile.generic_string();
+            if (SaveShaderGraphDocument(path,source))
+            {
+                (void)AssetManager::GetMetaFile(path);
+                if (std::find(m_assetPaths.begin(),m_assetPaths.end(),path)==m_assetPaths.end())
+                    m_assetPaths.push_back(path);
+                state.snippet.clear();
+                state.status = "Created " + path + ". Find it under + Node.";
+            }
+            else state.status = "Could not create linked graph";
+        }
+        ImGui::SetItemTooltip("Save a project graph using the active node's first output. Insert it from + Node.");
+        valid &= !fs::exists(file,ec);
+        if (ImGui::MenuItem("Save independent copy", nullptr, false, valid))
         {
             fs::create_directories(folder,ec);
             if (ec || !SaveShaderGraphDocument(file.string(),GraphEditing::extract(document,selection)))

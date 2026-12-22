@@ -588,14 +588,20 @@ graph name above the canvas to locate it in Assets.
   the material inspector removes a material override.
 - **Graph Settings** shows the final material. Drag the preview to orbit,
   scroll to zoom, and switch between sphere, plane and cube. Rebuild shows CPU
-  source preparation time and source size. **Show node cost** marks noise and
-  lighting in orange, samples in blue and other nodes in green. These colors
-  are estimates and do not measure GPU time.
+  source preparation time and source size.
+- Turn on **Graph Settings → GPU timings** and expand the node previews to
+  compare. The label above each measured node is the median of its last 15
+  preview draws in microseconds. The material has its own reading. Green means
+  under 50 µs, amber means 50 to under 200 µs and red means 200 µs or more.
+  Measurements include the upstream calculations and mesh draw at 256 × 256.
+  Do not add the labels together or use them as full-scene frame times.
+  Collapsed nodes keep the last sample until a rebuild. Drivers without
+  timestamp support display an unavailable message.
 - Double-click a wire to insert a reroute. Shift-select nodes and enter a
-  **Group** name and tint in Node Settings. **View → Subgraph library** saves
-  selections under `user_settings/subgraphs`. Insertions are independent copies.
-  Internal wires and parameters are copied. Reconnect inputs from outside the
-  selection after insertion.
+  **Group** name and tint in Node Settings. To keep an independent local
+  template, choose **View → Subgraph library → Save independent copy**.
+  Templates live under `user_settings/subgraphs`. Reconnect external inputs
+  after insertion.
 - The canvas autosaves edits and regenerates shader assets after semantic
   changes. Ctrl+S requests a rebuild. A generation error appears in the graph.
   **View → Inspect generated GLSL** shows vertex and fragment source and
@@ -604,6 +610,30 @@ graph name above the canvas to locate it in Assets.
   History is local to the current editor session. If another application
   changes the file during an edit, use **View → Save a recovery copy** before
   discarding local edits and reloading.
+
+#### Linked subgraphs
+
+1. Open any project shader graph and connect its **Color** output. You can also
+   select nodes, make the desired result node active, and choose **View →
+   Subgraph library → Create linked graph asset**. Enter a unique name first.
+   This writes a new asset under `assets/Shaders/Subgraphs` using the active
+   node's first output. The existing selection stays in place.
+2. In the parent graph, open **+ Node** and search for the source by name.
+   Select it under **Linked subgraphs**. Connect its **Value** output.
+3. Use **Node Settings** to see which exposed parameters map to A through D.
+   The first four exposed non-texture properties are available. Unwired inputs
+   use the source defaults. Textures and other properties use source values.
+   Only the expression feeding Color is shared. Alpha and vertex outputs
+   remain local to the source graph.
+4. Click **Open source**, edit the graph, then click **Back to parent**.
+   Loaded parent graphs watch nested sources for changes. Renaming or
+   reordering properties preserves wires by ID. Use **Refresh inputs** after
+   changing the interface to adopt the new order. Wires to removed parameters
+   are dropped.
+5. Share the source asset and its metadata with the parent. Links use
+   project-relative paths. After moving a source,
+   choose its new path in **Node Settings → Source**.
+   Missing sources and circular links report the affected node.
 
 ### Editor typography
 

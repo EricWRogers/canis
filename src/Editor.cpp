@@ -96,6 +96,7 @@
 namespace Canis
 {
     void FlushPendingShaderGraphEdits();
+    void ReleaseShaderGraphPreviews();
     // UI picking and gizmos run after viewport rendering has restored Game state.
     // Resolve their rects with the same 2D canvas preview dimensions and camera.
     class ScopedSceneCanvasLayout
@@ -5875,6 +5876,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         DestroyGameRenderTarget();
         DestroyGamePickingRenderTarget();
         DestroyPlayRenderTarget();
+        ReleaseShaderGraphPreviews();
         DestroyRenderTarget(m_gameViewPostProcessTarget);
         DestroyRenderTarget(m_sceneThumbnailTarget);
         DestroyRenderTarget(m_playViewPostProcessTarget);

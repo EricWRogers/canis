@@ -1,3 +1,5 @@
+#include "ShaderGraphTiming.hpp"
+#include "ShaderGraphLinks.hpp"
 #include "ShaderGraphPreparation.hpp"
 #include <future>
 #include <Canis/Editor.hpp>
@@ -56,6 +58,26 @@ namespace Canis
             std::string targetPinName = {};
         };
 
+        struct GraphBuild
+        {
+            PreparedGraph output;
+            GraphLinks::Dependencies dependencies;
+            std::string error;
+        };
+
+        GraphBuild BuildWithLinks(const std::string &path, const ShaderGraphDocument &doc)
+        {
+            GraphBuild build;
+            try
+            {
+                ShaderGraphDocument storage;
+                const auto &resolved = GraphLinks::resolve(doc,storage,&build.dependencies);
+                build.output = PrepareGraphSources(path,resolved);
+            }
+            catch (const std::exception &e) { build.error = e.what(); }
+            return build;
+        }
+
         struct ShaderGraphEditorViewState
         {
             bool fitted = false;
@@ -64,12 +86,15 @@ namespace Canis
             int inspected = -1, mesh = 0;
             float yaw = 0, pitch = 0, scale = 1;
             bool complexity = false;
-            std::string snippet;
+            std::string snippet, parentGraph;
             bool error = false;
             int contextId = -1;
             int revision = 0, preparing = -1;
             bool force = false, pending = false;
-            std::future<PreparedGraph> job;
+            std::future<GraphBuild> job;
+            GraphLinks::Dependencies dependencies;
+            double nextDependencyCheck = 0;
+            bool scanLinks = false;
             std::string lastVertex, lastFragment;
             double prepareMs = -1;
             std::string status, query, filter, find, vertex, fragment, sourceError;
@@ -99,9 +124,12 @@ namespace Canis
             bool failed = false;
             std::string vertex, fragment, message;
             int requested = -1;
+            GraphTiming::Samples gpu;
         };
 
         std::unordered_map<std::string, ShaderGraphRenderedPreviewCacheEntry> g_shaderGraphRenderedPreviewCache = {};
+
+        GraphTiming::Timer previewTimer;
 
         constexpr const char *kShaderGraphPreviewMeshSphere = "sphere";
         constexpr const char *kShaderGraphPreviewMeshCube = "cube";
@@ -157,7 +185,8 @@ namespace Canis
             ShaderGraphTemplate_OneMinus,
             ShaderGraphTemplate_Divide,
             ShaderGraphTemplate_Step,
-            ShaderGraphTemplate_Count
+            ShaderGraphTemplate_Subgraph,
+            ShaderGraphTemplate_Count = ShaderGraphTemplate_Subgraph + 5
         };
 
         const char *kTextureUvInputNames[] = { "UV" };
@@ -364,6 +393,14 @@ namespace Canis
             return (fs::temp_directory_path() / "canis_shadergraph_previews" / name.str()).string();
         }
 
+        const GraphTiming::Samples *PreviewTiming(const std::string &path, int id, int revision)
+        {
+            auto it = g_shaderGraphRenderedPreviewCache.find(GetShaderGraphPreviewTempGraphPath(path,id));
+            if (it == g_shaderGraphRenderedPreviewCache.end() || it->second.revision != revision ||
+                !it->second.gpu.count) return nullptr;
+            return &it->second.gpu;
+        }
+
         ModelAsset &GetShaderGraphPreviewPlaneModel()
         {
             static ModelAsset planeModel = {};
@@ -448,6 +485,7 @@ namespace Canis
             static int preparedFrame = -1;
             if (preparedFrame == ImGui::GetFrameCount() || state.generate || state.job.valid()) return false;
             preparedFrame = ImGui::GetFrameCount();
+            cacheEntry.gpu = {};
             cacheEntry.revision = state.revision;
             cacheEntry.failed = true;
             cacheEntry.message.clear();
@@ -608,7 +646,10 @@ namespace Canis
             shader->SetInt("pointLightCount",0);
             shader->SetFloat("TIME", static_cast<float>(Time::TimeSinceLaunch()) / 1000.0f);
             (void)materialAsset->materialFields.Use(*shader, 5);
+            auto *query = g_shaderGraphEditorViewStates.at(_graphPath).complexity
+                              ? previewTimer.begin(previewGraphPath,cacheEntry.revision) : nullptr;
             model->Draw(*shader, modelMatrix, nullptr, materialAsset->albedoId, Color(1.0f), nullptr);
+            previewTimer.end(query);
             shader->UnUse();
 
             glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
@@ -1285,6 +1326,13 @@ shader_graph_preview_footer:
 
         GraphEditor::Template GetShaderGraphTemplate(size_t _index)
         {
+            if (_index >= ShaderGraphTemplate_Subgraph && _index < ShaderGraphTemplate_Count)
+            {
+                static const char *ports[] = {"A","B","C","D"};
+                static ImU32 colors[] = {0xffd1c297,0xffd1c297,0xffd1c297,0xffd1c297};
+                return MakeTemplate(IM_COL32(49,131,127,255), IM_COL32(30,63,68,255), IM_COL32(44,82,86,255),
+                                    _index-ShaderGraphTemplate_Subgraph,ports,colors,1,kSingleOutputName,kMathOutputColors);
+            }
             switch (_index)
             {
                 case ShaderGraphTemplate_Dot:
@@ -1389,6 +1437,7 @@ shader_graph_preview_footer:
 
         size_t GetShaderGraphTemplateIndex(const ShaderGraphNode &_node)
         {
+            if (_node.type == "Subgraph") return ShaderGraphTemplate_Subgraph + GetShaderGraphNodeInputPins(_node).size();
             if (_node.type == "Dot") return ShaderGraphTemplate_Dot;
             if (_node.type == "ObjectToWorldPosition") return ShaderGraphTemplate_ObjectToWorldPosition;
             if (_node.type == "LocalPosition") return ShaderGraphTemplate_LocalPosition;
@@ -1653,12 +1702,20 @@ shader_graph_preview_footer:
                     }
                     if (m_state.complexity)
                     {
-                        bool expensive = n.type.find("Noise") != std::string::npos || n.type.find("Lighting") != std::string::npos;
-                        bool sample = n.type == "Texture2D" || n.type == "SceneColor" || n.type == "ProbeReflection" ||
-                                      (n.type == "Property" && n.propertyType == ShaderGraphPropertyType::TEXTURE);
-                        bounds.Expand(3);
-                        list->AddRect(bounds.Min,bounds.Max, expensive ? IM_COL32(255,147,65,245) :
-                                      sample ? IM_COL32(74,172,255,245) : IM_COL32(100,201,151,190),6,0,3);
+                        if (auto timing = PreviewTiming(m_graphPath,n.id,m_state.revision))
+                        {
+                            const double us = timing->median();
+                            const ImU32 color = us < 50 ? IM_COL32(100,201,151,255) :
+                                                us < 200 ? IM_COL32(249,193,78,255) : IM_COL32(255,106,89,255);
+                            bounds.Expand(3);
+                            list->AddRect(bounds.Min,bounds.Max,color,6,0,3);
+                            if (zoom >= .45f)
+                            {
+                                char label[48];
+                                std::snprintf(label,sizeof(label),"%.1f us",us);
+                                list->AddText(ImVec2(bounds.Min.x+4,bounds.Min.y-ImGui::GetFontSize()-2),color,label);
+                            }
+                        }
                     }
                     if (m_state.error && m_state.status.starts_with("Node #" + std::to_string(n.id) + " "))
                     {
@@ -1880,7 +1937,12 @@ shader_graph_preview_footer:
                     (void)DrawShaderGraphNodeText(_drawList, _rectangle, cursor, _text, _color, _zoom);
                 };
 
-                if (node->type == "Property")
+                if (node->type == "Subgraph")
+                {
+                    drawLine("Linked graph", IM_COL32(153,224,222,255));
+                    drawLine(node->title, IM_COL32(207,232,235,255));
+                }
+                else if (node->type == "Property")
                 {
                     const ShaderGraphProperty *property = FindShaderGraphProperty(m_document, node->propertyId);
                     const std::string name = property != nullptr ? property->name : "[ missing property ]";
@@ -2075,7 +2137,7 @@ shader_graph_preview_footer:
                 const ImVec2 size = GetShaderGraphNodeSize(*node);
                 return GraphEditor::Node
                 {
-                    GetShaderGraphNodeDisplayName(node->type),
+                    node->type == "Subgraph" && !node->title.empty() ? node->title.c_str() : GetShaderGraphNodeDisplayName(node->type),
                     GetShaderGraphTemplateIndex(*node),
                     ImRect(ImVec2(node->position.x, node->position.y), ImVec2(node->position.x + size.x, node->position.y + size.y)),
                     m_state.selected.contains(node->id)
@@ -2710,7 +2772,7 @@ shader_graph_preview_footer:
 
             if (_document.properties.empty())
             {
-                ImGui::TextDisabled("Add a property to expose a material uniform.");
+                ImGui::TextWrapped("Add a property to expose a material uniform.");
                 return;
             }
 
@@ -2894,6 +2956,9 @@ shader_graph_preview_footer:
                 }
                 state.history = {};
                 state.pending = state.force = false;
+                state.dependencies.clear();
+                state.scanLinks = std::any_of(state.cached.nodes.begin(), state.cached.nodes.end(),
+                                              [](const auto &n){ return n.type == "Subgraph"; });
                 state.lastVertex.clear();
                 state.prepareMs = -1;
                 state.linksDirty = true;
@@ -2956,7 +3021,7 @@ shader_graph_preview_footer:
             if (state.generate || rebuild)
             {
                 ++state.revision;
-                state.generate = false;
+                state.generate = state.scanLinks = false;
                 state.force |= rebuild;
                 state.status = "Preparing...";
                 state.error = false;
@@ -2964,7 +3029,7 @@ shader_graph_preview_footer:
                 if (!state.pending)
                 {
                     state.preparing = state.revision;
-                    state.job = std::async(std::launch::async, PrepareGraphSources, path, document);
+                    state.job = std::async(std::launch::async, BuildWithLinks, path, document);
                 }
             }
             else if (!state.error)
@@ -3351,12 +3416,33 @@ shader_graph_preview_footer:
         }
     }
 
+    void ReleaseShaderGraphPreviews()
+    {
+        previewTimer.clear();
+        for (auto &[key,entry] : g_shaderGraphRenderedPreviewCache) DestroyRenderTarget(entry.renderTarget);
+        g_shaderGraphRenderedPreviewCache.clear();
+    }
+
     // Finish gestures and publish completed jobs even while the graph tab is hidden.
     void FlushPendingShaderGraphEdits()
     {
+        previewTimer.poll([](const std::string &key,int revision,double us) {
+            auto it = g_shaderGraphRenderedPreviewCache.find(key);
+            if (it != g_shaderGraphRenderedPreviewCache.end() && it->second.revision == revision)
+                it->second.gpu.add(us);
+        });
         for (auto &[path, state] : g_shaderGraphEditorViewStates)
         {
             if (state.dirty && !state.error) CommitShaderGraphDocument(path, state.cached, false, false, false);
+            if (!state.dirty && !state.job.valid() && state.loaded &&
+                (state.scanLinks || (!state.dependencies.empty() && ImGui::GetTime() >= state.nextDependencyCheck)))
+            {
+                state.nextDependencyCheck = ImGui::GetTime() + .5;
+                const bool changed = std::any_of(state.dependencies.begin(),state.dependencies.end(),
+                    [](const auto &item){ return GraphLinks::stamp(item.first) != item.second; });
+                if ((state.scanLinks || changed) && GraphLinks::stamp(path) == state.stamp)
+                    CommitShaderGraphDocument(path,state.cached,false,false,true);
+            }
             if (!state.job.valid() || state.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 continue;
             if (state.preparing != state.revision)
@@ -3366,13 +3452,16 @@ shader_graph_preview_footer:
                 {
                     state.pending = false;
                     state.preparing = state.revision;
-                    state.job = std::async(std::launch::async, PrepareGraphSources, path, state.cached);
+                    state.job = std::async(std::launch::async, BuildWithLinks, path, state.cached);
                 }
                 continue;
             }
             try
             {
-                auto output = state.job.get();
+                auto build = state.job.get();
+                state.dependencies = std::move(build.dependencies);
+                if (!build.error.empty()) throw std::runtime_error(build.error);
+                auto &output = build.output;
                 std::error_code ec;
                 if (std::filesystem::last_write_time(path, ec) != state.stamp || ec) continue;
                 state.prepareMs = output.milliseconds;
@@ -3596,6 +3685,34 @@ shader_graph_preview_footer:
                                   "SceneColor", "SceneDepthDifference"});
             category("Effects", {"ValueNoise", "VoronoiNoise", "Posterize", "Grayscale"});
             category("Utility", {"StickyNote", "Preview", "Reroute"});
+            bool linkedHeading = false;
+            for (const auto &path : m_assetPaths)
+            {
+                if (!path.ends_with(".shadergraph") || path == activeShaderGraphPath ||
+                    !MatchesGraphQuery("Subgraph " + path,state.query)) continue;
+                if (!linkedHeading) ImGui::SeparatorText("Linked subgraphs");
+                linkedHeading = true;
+                ImGui::PushID(path.c_str());
+                const auto name = std::filesystem::path(path).stem().string();
+                if (choose(name))
+                {
+                    try
+                    {
+                        ShaderGraphDocument source;
+                        if (!LoadShaderGraphDocument(path,source) || !source.outputColor.IsValid())
+                            throw std::runtime_error("Connect the source graph's Color output before linking it.");
+                        auto call = CreateShaderGraphNode("Subgraph",document.nextNodeId,getNodeCreatePosition());
+                        call.subgraphPath = path;
+                        call.subgraphInputs = GraphLinks::inputs(source);
+                        call.title = name;
+                        ++document.nextNodeId;
+                        addNode(call);
+                    }
+                    catch (const std::exception &e) { state.error = true; state.status = e.what(); }
+                }
+                ImGui::SetItemTooltip("%s",path.c_str());
+                ImGui::PopID();
+            }
             bool heading = false;
             for (auto &property : document.properties)
             {
@@ -3641,9 +3758,16 @@ shader_graph_preview_footer:
         bool semanticChanged = false;
         bool manualGenerate = false;
 
+        std::string navigate;
+        bool openingSource = false;
         auto &state = g_shaderGraphEditorViewStates.at(_shaderGraphPath);
         const bool selected = m_shaderGraphSelectedNodeId != -1;
         ImGui::PushID(_shaderGraphPath.c_str());
+        if (!state.parentGraph.empty())
+        {
+            if (ImGui::Button("Back to parent")) navigate = state.parentGraph;
+            ImGui::SetItemTooltip("%s",state.parentGraph.c_str());
+        }
         if (state.error) ImGui::TextWrapped("%s", state.status.c_str());
         bool changedSelection = state.inspected != m_shaderGraphSelectedNodeId;
         state.inspected = m_shaderGraphSelectedNodeId;
@@ -3652,8 +3776,10 @@ shader_graph_preview_footer:
             if (ImGui::BeginTabItem("Graph Settings", nullptr, changedSelection && !selected ? ImGuiTabItemFlags_SetSelected : 0))
             {
                 ImGui::TextWrapped("%s", meta->path.c_str());
-                ImGui::TextDisabled("%zu nodes    %zu parameters    %zu wires", document.nodes.size(),
-                                    document.properties.size(), state.links.size());
+                ImGui::TextDisabled("%zu node%s    %zu parameter%s    %zu wire%s",
+                                    document.nodes.size(), document.nodes.size()==1 ? "" : "s",
+                                    document.properties.size(), document.properties.size()==1 ? "" : "s",
+                                    state.links.size(), state.links.size()==1 ? "" : "s");
                 if (ImGui::Button("Open graph"))
                 {
                     m_showShaderGraphPanel = true;
@@ -3667,8 +3793,29 @@ shader_graph_preview_footer:
                 if (state.prepareMs >= 0)
                     ImGui::TextDisabled("CPU prep %.3f ms    GLSL %.1f KiB", state.prepareMs,
                                         (state.lastVertex.size()+state.lastFragment.size()) / 1024.);
-                ImGui::Checkbox("Show node cost", &state.complexity);
-                ImGui::SetItemTooltip("Estimated from operations. Orange marks noise and lighting, blue marks samples.");
+                if (GraphTiming::supported())
+                {
+                    if (ImGui::Checkbox("GPU timings", &state.complexity) && state.complexity)
+                    {
+                        state.live = true;
+                        for (const auto &node : document.nodes)
+                        {
+                            auto it = g_shaderGraphRenderedPreviewCache.find(GetShaderGraphPreviewTempGraphPath(_shaderGraphPath,node.id));
+                            if (it != g_shaderGraphRenderedPreviewCache.end()) it->second.gpu = {};
+                        }
+                        g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_shaderGraphPath,-2)].gpu = {};
+                    }
+                    ImGui::SetItemTooltip("Median of up to 15 preview draws at 256 x 256, including upstream nodes.\n"
+                                          "Green below 50 us, amber below 200 us, red from 200 us.");
+                    if (state.complexity)
+                    {
+                        if (auto timing = PreviewTiming(_shaderGraphPath,-2,state.revision))
+                            ImGui::Text("Material GPU  %.1f us  (%d samples)",timing->median(),timing->count);
+                        else ImGui::TextDisabled("Expand a live preview to sample");
+                        ImGui::TextDisabled("256 x 256 preview draws, including inputs");
+                    }
+                }
+                else ImGui::TextDisabled("GPU timer queries unavailable");
                 if (ImGui::CollapsingHeader("Material preview", ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     ImGui::SetNextItemWidth(113);
@@ -3678,7 +3825,8 @@ shader_graph_preview_footer:
                     auto preview = CreateShaderGraphNode("Preview", -2, Vector2(0));
                     preview.inputA = document.outputColor;
                     preview.previewMesh = state.mesh == 0 ? "sphere" : state.mesh == 1 ? "cube" : "plane";
-                    float side = std::clamp(ImGui::GetContentRegionAvail().x, 1.f, 288.f);
+                    const auto room = ImGui::GetContentRegionAvail();
+                    float side = std::clamp(std::min(room.x, std::max(148.f,room.y-5.f)), 1.f, 288.f);
                     ImGui::InvisibleButton("##orbit", ImVec2(side,side));
                     auto &io = ImGui::GetIO();
                     if (ImGui::IsItemActive())
@@ -3692,7 +3840,12 @@ shader_graph_preview_footer:
                         state.scale = std::clamp(state.scale + io.MouseWheel*.1f, .4f, 2.f);
                         reset = true;
                     }
-                    if (reset) g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_shaderGraphPath,-2)].lastDraw = -1;
+                    if (reset)
+                    {
+                        auto &target = g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_shaderGraphPath,-2)];
+                        target.lastDraw = -1;
+                        target.gpu = {};
+                    }
                     ImRect box(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                     if (!DrawShaderGraphRenderedPreview(ImGui::GetWindowDrawList(),box,_shaderGraphPath,document,preview))
                         ImGui::GetWindowDrawList()->AddText(box.Min,ImGui::GetColorU32(ImGuiCol_TextDisabled),
@@ -3707,6 +3860,70 @@ shader_graph_preview_footer:
                 if (!selected) ImGui::TextDisabled("Select a node on the canvas.");
                 if (auto node = FindShaderGraphNode(document, state.inspected))
                 {
+                    if (node->type == "Subgraph")
+                    {
+                        ImGui::SetNextItemWidth(-68);
+                        if (ImGui::BeginCombo("Source",node->title.c_str()))
+                        {
+                            for (const auto &path : m_assetPaths)
+                            {
+                                if (!path.ends_with(".shadergraph") || path == _shaderGraphPath) continue;
+                                if (ImGui::Selectable(path.c_str(),path == node->subgraphPath))
+                                {
+                                    try
+                                    {
+                                        ShaderGraphDocument replacement;
+                                        if (!LoadShaderGraphDocument(path,replacement) || !replacement.outputColor.IsValid())
+                                            throw std::runtime_error("Connect the source graph's Color output first.");
+                                        node->subgraphPath = path;
+                                        node->title = std::filesystem::path(path).stem().string();
+                                        GraphLinks::refreshInputs(*node,replacement);
+                                        documentChanged = semanticChanged = true;
+                                    }
+                                    catch (const std::exception &e) { state.error = true; state.status = e.what(); }
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::SetItemTooltip("%s\nChanging source keeps matching property IDs and drops other wires.",
+                                              node->subgraphPath.c_str());
+                        auto source = GraphLinks::stamp(node->subgraphPath);
+                        static std::string sourcePath;
+                        static std::filesystem::file_time_type sourceStamp;
+                        static ShaderGraphDocument linked;
+                        if (sourcePath != node->subgraphPath || sourceStamp != source)
+                        {
+                            sourcePath = node->subgraphPath;
+                            sourceStamp = source;
+                            linked = {};
+                            try { LoadShaderGraphDocument(GraphLinks::pathFor(*node), linked); }
+                            catch (const std::exception &) { linked = {}; }
+                        }
+                        if (!linked.outputColor.IsValid()) ImGui::TextDisabled("Source or Color output missing");
+                        else
+                        {
+                            if (ImGui::Button("Open source"))
+                            {
+                                navigate = node->subgraphPath;
+                                openingSource = true;
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Refresh inputs"))
+                            {
+                                GraphLinks::refreshInputs(*node, linked);
+                                documentChanged = semanticChanged = true;
+                            }
+                            ImGui::SetItemTooltip("Match the first four exposed non-texture parameters by ID. Removed inputs lose their wires.");
+                            for (size_t i=0;i<4 && node->subgraphInputs[i]>=0;++i)
+                            {
+                                auto *param = FindShaderGraphProperty(linked,node->subgraphInputs[i]);
+                                ImGui::TextDisabled("%c   %s",int('A'+i),param ? param->name.c_str() : "Missing");
+                            }
+                        }
+                    }
+                    if (state.complexity)
+                        if (auto timing = PreviewTiming(_shaderGraphPath,node->id,state.revision))
+                            ImGui::Text("Preview GPU  %.1f us  (%d samples)",timing->median(),timing->count);
                     if (HasInlinePreview(*node) && ImGui::Checkbox("Show preview", &node->previewExpanded))
                         documentChanged = true;
                     if (state.selected.size() > 1 || !node->group.empty())
@@ -3741,6 +3958,15 @@ shader_graph_preview_footer:
         }
         ImGui::PopID();
         CommitShaderGraphDocument(_shaderGraphPath, document, documentChanged, semanticChanged, manualGenerate);
+        // The path argument aliases m_selectedAssetPath until the transaction is complete.
+        if (!navigate.empty())
+        {
+            if (openingSource) g_shaderGraphEditorViewStates[navigate].parentGraph = _shaderGraphPath;
+            else state.parentGraph.clear();
+            SelectAsset(navigate,false,false);
+            m_showShaderGraphPanel = true;
+            ImGui::SetWindowFocus("ShaderGraph");
+        }
         return true;
     }
 } // namespace Canis

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,8 @@ namespace Canis
         std::string previewMesh = "sphere";
         std::string previewModelPath = {};
 
+        std::string subgraphPath;
+        std::array<int, 4> subgraphInputs{-1, -1, -1, -1};
         bool previewExpanded = false;
         std::string group;
         Vector3 groupColor = Vector3(.22f, .48f, .72f);

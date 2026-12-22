@@ -1,3 +1,5 @@
+#include <Canis/Debug.hpp>
+#include "ShaderGraphLinks.hpp"
 #include "ShaderGraphPreparation.hpp"
 #include <chrono>
 #include <Canis/ShaderGraph.hpp>
@@ -1348,6 +1350,14 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                 node.title = nodeEntry["title"].as<std::string>("");
                 node.text = nodeEntry["text"].as<std::string>("");
                 node.previewMesh = nodeEntry["previewMesh"].as<std::string>("sphere");
+                if (node.type == "Subgraph")
+                {
+                    node.subgraphPath = nodeEntry["subgraphPath"].as<std::string>("");
+                    auto ports = nodeEntry["subgraphInputs"];
+                    if (ports && ports.IsSequence())
+                        for (size_t i = 0; i < std::min(ports.size(), node.subgraphInputs.size()); ++i)
+                            node.subgraphInputs[i] = ports[i].as<int>(-1);
+                }
                 node.previewExpanded = nodeEntry["previewExpanded"].as<bool>(node.type == "Preview");
                 node.group = nodeEntry["group"].as<std::string>(node.group);
                 node.groupColor = nodeEntry["groupColor"].as<Vector3>(node.groupColor);
@@ -1420,6 +1430,11 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             nodeEntry["title"] = node.title;
             nodeEntry["text"] = node.text;
             nodeEntry["previewMesh"] = node.previewMesh;
+            if (node.type == "Subgraph")
+            {
+                nodeEntry["subgraphPath"] = node.subgraphPath;
+                for (int id : node.subgraphInputs) nodeEntry["subgraphInputs"].push_back(id);
+            }
             nodeEntry["previewExpanded"] = node.previewExpanded;
             nodeEntry["group"] = node.group;
             nodeEntry["groupColor"] = node.groupColor;
@@ -1470,9 +1485,19 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             root["uniforms"][name]=MakePropertyUniformNode(property,root["uniforms"][name]);
         }
         std::vector<TextureUniformInfo> textures;std::vector<PropertyUniformInfo> properties;
-        BuildVertexShaderSource(document,textures,properties);
         std::vector<TextureUniformInfo> fragmentTextures;
-        BuildFragmentShaderSource(document,fragmentTextures,properties);
+        try
+        {
+            ShaderGraphDocument storage;
+            const auto &resolved = GraphLinks::resolve(document, storage);
+            BuildVertexShaderSource(resolved,textures,properties);
+            BuildFragmentShaderSource(resolved,fragmentTextures,properties);
+        }
+        catch (const std::exception &e)
+        {
+            Debug::Warning("%s",e.what());
+            return root;
+        }
         AppendTextureUniforms(textures,fragmentTextures);
         for(const auto& texture:textures) {
             root["uniforms"][texture.uniformName]["type"]="texture";
@@ -1485,9 +1510,11 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
     {
         std::vector<TextureUniformInfo> textures;
         std::vector<PropertyUniformInfo> properties;
-        vertex=BuildVertexShaderSource(document,textures,properties);
+        ShaderGraphDocument storage;
+        const auto &resolved = GraphLinks::resolve(document, storage);
+        vertex=BuildVertexShaderSource(resolved,textures,properties);
         textures.clear();properties.clear();
-        fragment=BuildFragmentShaderSource(document,textures,properties);
+        fragment=BuildFragmentShaderSource(resolved,textures,properties);
     }
 
     bool CacheShaderGraphSources(const std::string &path, const std::string &vertex, const std::string &fragment) try
@@ -1514,8 +1541,10 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         std::vector<PropertyUniformInfo> propertyUniforms = {};
         const std::string materialPath = GetShaderGraphGeneratedMaterialPath(_graphPath);
 
-        std::string vertexSource = BuildVertexShaderSource(_document, vertexTextureUniforms, vertexPropertyUniforms);
-        std::string fragmentSource = BuildFragmentShaderSource(_document, fragmentTextureUniforms, fragmentPropertyUniforms);
+        ShaderGraphDocument storage;
+        const auto &resolved = GraphLinks::resolve(_document, storage);
+        std::string vertexSource = BuildVertexShaderSource(resolved, vertexTextureUniforms, vertexPropertyUniforms);
+        std::string fragmentSource = BuildFragmentShaderSource(resolved, fragmentTextureUniforms, fragmentPropertyUniforms);
         AppendTextureUniforms(textureUniforms, vertexTextureUniforms);
         AppendTextureUniforms(textureUniforms, fragmentTextureUniforms);
         AppendPropertyUniforms(propertyUniforms, vertexPropertyUniforms);
@@ -1669,6 +1698,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_type == "Panner") return "Panner";
         if (_type == "Property") return "Property";
         if (_type == "StickyNote") return "Sticky Note";
+        if (_type == "Subgraph") return "Subgraph";
         if (_type == "Reroute") return "Reroute";
         if (_type == "Preview") return "Preview";
         return "Node";
@@ -1715,6 +1745,14 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
 
     std::vector<ShaderGraphPinInfo> GetShaderGraphNodeInputPins(const ShaderGraphNode &_node)
     {
+        if (_node.type == "Subgraph")
+        {
+            std::vector<ShaderGraphPinInfo> pins;
+            constexpr const char *names[] = {"a","b","c","d"};
+            for (size_t i=0; i<4 && _node.subgraphInputs[i]>=0; ++i)
+                pins.push_back({names[i], ShaderGraphValueType::UNKNOWN});
+            return pins;
+        }
         if (_node.type == "ObjectToWorldPosition") return {{"input", ShaderGraphValueType::VEC3}};
         if (_node.type == "Dot") return {{"a", ShaderGraphValueType::UNKNOWN}, {"b", ShaderGraphValueType::UNKNOWN}};
         if (_node.type == "SceneColor") return {{"uv", ShaderGraphValueType::VEC2}};
@@ -1820,9 +1858,9 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             return _node.inputA;
         if (_pinName == "b")
             return _node.inputB;
-        if (_pinName == "t" || _pinName == "pointSoftness")
+        if (_pinName == "t" || _pinName == "pointSoftness" || _pinName == "c")
             return _node.inputT;
-        if (_pinName == "uv")
+        if (_pinName == "uv" || _pinName == "d")
             return _node.inputUV;
         if (_pinName == "speed")
             return _node.inputB;
@@ -1848,12 +1886,12 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             _node.inputB = _link;
             return true;
         }
-        if (_pinName == "t" || _pinName == "pointSoftness")
+        if (_pinName == "t" || _pinName == "pointSoftness" || _pinName == "c")
         {
             _node.inputT = _link;
             return true;
         }
-        if (_pinName == "uv")
+        if (_pinName == "uv" || _pinName == "d")
         {
             _node.inputUV = _link;
             return true;

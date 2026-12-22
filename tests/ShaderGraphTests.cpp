@@ -1,3 +1,5 @@
+#include "../src/ShaderGraphLinks.hpp"
+#include "../src/ShaderGraphTiming.hpp"
 #include <Canis/ShaderGraph.hpp>
 #include "../src/ShaderGraphEditing.hpp"
 #include "../src/ShaderGraphPreparation.hpp"
@@ -209,6 +211,74 @@ int main() {
         Check(GenerateShaderGraphAssets(path,bird,&error),error.c_str());
         bird.vertexPosition={};bird.outputColor={7,"value"};
         Check(!GenerateShaderGraphAssets(path,bird,&error)&&error.find("vertex stage")!=std::string::npos,"Object-to-world vertex input allowed in fragment stage");
+        {
+            const auto cwd = fs::current_path();
+            fs::current_path(folder);
+            const std::string part = "assets/Unit.shadergraph";
+            const std::string nested = "assets/Nested.shadergraph";
+            ShaderGraphDocument source;
+            source.properties = {CreateShaderGraphProperty(ShaderGraphPropertyType::FLOAT,7,"Gain"),
+                                 CreateShaderGraphProperty(ShaderGraphPropertyType::FLOAT,8,"Offset")};
+            source.properties[0].floatValue = .125f;
+            auto input = CreateShaderGraphNode("Property",1,{0,0});
+            input.propertyId = 7;
+            source.nodes={input}; source.nextNodeId=2; source.outputColor={1,"value"};
+            Check(SaveShaderGraphDocument(part,source),"save subgraph");
+            auto call = CreateShaderGraphNode("Subgraph",1,{1,2});
+            call.subgraphPath=part;
+            call.subgraphInputs=GraphLinks::inputs(source);
+            ShaderGraphDocument parent;
+            parent.nodes={call}; parent.outputColor={1,"value"};parent.nextNodeId=2;
+            Check(SaveShaderGraphDocument(nested,parent)&&LoadShaderGraphDocument(nested,parent),"link round trip");
+            Check(parent.nodes.front().subgraphPath==part && parent.nodes.front().subgraphInputs[0]==7,"lost source or binding");
+            BuildShaderGraphSources(parent,vertex,fragment);
+            Check(fragment.find("0.1250")!=std::string::npos,"unwired input lost default");
+            source.properties[0].floatValue = .375f;
+            std::swap(source.properties[0],source.properties[1]);
+            Check(SaveShaderGraphDocument(part,source),"edit source");
+            BuildShaderGraphSources(parent,vertex,fragment);
+            Check(fragment.find("0.3750")!=std::string::npos,"parent retained stale default");
+            auto overrideNode=CreateShaderGraphNode("Float",2,{0,0}); overrideNode.floatValue=.875f;
+            parent.nodes.push_back(overrideNode);parent.nextNodeId=3;
+            parent.nodes[0].inputA={2,"value"};
+            auto rebound = parent.nodes.front();
+            GraphLinks::refreshInputs(rebound,source);
+            Check(!rebound.inputA.IsValid() && rebound.inputB.nodeId==2,"pin refresh swapped parameter values");
+            auto second=call; second.id=3;
+            auto sum=CreateShaderGraphNode("Add",4,{0,0});sum.inputA={1,"value"};sum.inputB={3,"value"};
+            parent.nodes.push_back(second);parent.nodes.push_back(sum);parent.nextNodeId=5;parent.outputColor={4,"value"};
+            BuildShaderGraphSources(parent,vertex,fragment);
+            Check(fragment.find("0.8750")!=std::string::npos && fragment.find("0.3750")!=std::string::npos,
+                  "multiple calls collided or reorder changed pin binding");
+            Check(SaveShaderGraphDocument(nested,parent),"save nested");
+            ShaderGraphDocument outer;
+            call.subgraphPath=nested;call.subgraphInputs={-1,-1,-1,-1};
+            outer.nodes={call};outer.nextNodeId=2;outer.outputColor={1,"value"};
+            ShaderGraphDocument flat;
+            GraphLinks::Dependencies deps;
+            GraphLinks::resolve(outer,flat,&deps);
+            Check(deps.size()==2 && flat.nodes.size()==7,"nested dependency expansion");
+            outer.properties = source.properties; // Keep input 7 valid so resolution reaches the cycle.
+            Check(SaveShaderGraphDocument(part,outer),"create dependency cycle");
+            Check(!GenerateShaderGraphAssets(nested,parent,&error) && error.find("Circular")!=std::string::npos,
+                  "circular dependency accepted");
+            fs::remove(part);
+            Check(!GenerateShaderGraphAssets(nested,parent,&error) && error.find(part)!=std::string::npos,
+                  "missing source ignored");
+            parent.nodes[0].subgraphPath="assets/../outside.shadergraph";
+            Check(!GenerateShaderGraphAssets(nested,parent,&error) && error.find("assets/")!=std::string::npos,
+                  "out-of-project link accepted");
+            fs::current_path(cwd);
+        }
+        {
+            GraphTiming::Samples samples;
+            samples.add(10);samples.add(30);
+            Check(samples.median()==20,"even GPU median");
+            for(int i=1;i<=15;++i) samples.add(i);
+            Check(samples.count==15 && samples.median()==8,"rolling GPU median");
+            samples.add(10000);
+            Check(samples.median()==9,"outlier skewed preview timings");
+        }
         fs::remove_all(folder);SDL_Quit();
         std::cout<<"Shader graph links, metadata, material overrides, nodes and stage validation passed\n";
         return 0;
