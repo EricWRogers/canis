@@ -181,7 +181,7 @@ internal static class ComponentStore
                 var token=ulong.Parse(script["token"]!.GetValue<string>());var key=(entity,token);seen.Add(key);
                 if(!m_instances.TryGetValue(key,out var state)) {
                     try {var c=(Component)Activator.CreateInstance(d.type)!;c.owner=Entity.FromHandle(entity);c.attachment=token;state=new State(c);m_instances.Add(key,state);added.Add((state,d,script["fields"]!.AsObject()));}
-                    catch(Exception error){Log.Info($"C# {d.id} constructor: {error}");continue;}
+                    catch(Exception error){Log.ReportException(error, $"C# {d.id} constructor");continue;}
                 }
                 var authored=script["fields"]!.AsObject();
                 if(state.restored) {

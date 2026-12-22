@@ -82,7 +82,7 @@ public static unsafe class EntryPoint
                             instances.Add(instance);
                             Invoke(instance, s => s.Start());
                         }
-                        catch (Exception error) { Write($"C# {type.FullName} constructor: {error}"); }
+                        catch (Exception error) { Log.ReportException(error, $"C# {type.FullName} constructor"); }
                     }
                     return 0;
                 case 4:

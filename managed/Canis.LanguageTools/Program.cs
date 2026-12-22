@@ -39,8 +39,7 @@ async Task<object> Handle(JsonNode request) {
         case "textDocument/formatting":
             using (var formattingWorkspace = new AdhocWorkspace())
             {
-                var formatted = Microsoft.CodeAnalysis.Formatting.Formatter.Format(root, formattingWorkspace);
-                result = formatted.GetText().GetTextChanges(tree.GetText())
+                result = Microsoft.CodeAnalysis.Formatting.Formatter.GetFormattedTextChanges(root, formattingWorkspace)
                     .Select(change => new { range = Range(tree, change.Span), newText = change.NewText ?? "" }).ToArray();
             }
             break;

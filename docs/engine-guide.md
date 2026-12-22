@@ -535,6 +535,43 @@ Hover an underline for the diagnostic. Click its gutter marker or press
 edits supplied by clangd. C# offers missing semicolons and removal of unused
 using directives. Build output alone provides locations without fixes.
 
+#### Script errors in Canis Console
+
+Search for `[Script]` to see live issues from open buffers or `[Build]` to
+see compiler messages from the last build. A matching issue from both
+sources appears once with both labels. Select a row to open its file
+at the reported line and column in **Script Editor**. Editing a buffer
+retires its old live diagnostics. The next analysis supplies current ones.
+**Clear Logs** clears log history. Active diagnostics remain until the
+source is fixed or a new build supersedes them.
+
+#### Attaching to Play
+
+In DListers, configure and build the **managed-debug** preset for C++ symbols,
+C# scripting and Roslyn. It uses the .NET 10 SDK. From the project root run
+`cmake --preset managed-debug` followed by `cmake --build --preset managed-debug`.
+The existing desktop presets share the output directory, so rebuild this
+preset if a different build has replaced the editor. Keep `CanisPlayDebugger`
+beside the executable. Use GDB with DAP support for native code or
+`netcoredbg` on PATH for managed code.
+
+1. Save and build your scripts. Click a line number or press **F9** to
+   set a breakpoint on an executable statement.
+2. Start **Play**. In **Script Editor → Debug**, check **C# / NetCoreDbg**
+   for managed scripts or leave it unchecked for C++. Select **Attach to Play**.
+3. Use the **Play Debugger** window to inspect the highlighted source line,
+   **Locals**, and **Watches**. Enter an expression and press Enter to
+   evaluate it. Expressions can have side effects. A native breakpoint can
+   suspend the entire editor, so keep this window accessible.
+4. Press **F10** to step over or **F5** to continue. **Detach** releases the
+   editor and leaves Play running. Stop Play to end the session. Detach
+   before changing adapters or rebuilding a loaded library.
+
+The companion receives breakpoints from the editor and copies watches on
+attachment. Watches added in the companion are local to that session.
+On Linux, native attachment grants tracing permission to the companion
+process and its debugger only for the session. No system setting is changed.
+
 #### Debugging a separate program
 
 1. Build a debug target with matching source and symbols. Install GDB with
@@ -550,8 +587,8 @@ using directives. Build output alone provides locations without fixes.
 
 The debugger runs a separate target in the program's directory without
 arguments. For game scripts use a built player that loads the scripts.
-A game code library needs a host. The debugger does not attach to the
-editor's Play session. Breakpoints and watches last for this editor session.
+A game code library needs a host. Breakpoints and watches last for this
+editor session.
 
 ### Asset browser
 

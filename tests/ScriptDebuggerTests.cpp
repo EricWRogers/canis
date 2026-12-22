@@ -30,7 +30,7 @@ int main(int argc, char **argv)
     debug.Resume(true);
     if (!wait([&] { return debug.line == 6 && debug.watches["speed"] == "43" && debug.locals["speed"] == "43"; }))
         return 1;
-    if (debug.locals.contains("eflags")) return 1;
+    if (debug.locals.contains("eflags") || debug.locals.contains("globalCounter")) return 1;
     debug.Resume(false);
     return wait([&] { return !debug.Active(); }) ? 0 : 1;
 }

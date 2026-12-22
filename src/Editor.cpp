@@ -4767,6 +4767,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         Canis::Debug::LogEntry entry = {};
         int count = 1;
         std::string openTarget, displayPath;
+        int scriptColumn = 0;
     };
 
     static bool ConsoleEntriesAreDuplicates(const Canis::Debug::LogEntry &_left, const Canis::Debug::LogEntry &_right)
@@ -18102,7 +18103,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         // Log rows and source paths are immutable. Rebuild on new/trimmed logs
         // or filter changes instead of doing filesystem work every render frame.
         struct ConsoleCache {
-            uint64_t first=0, last=0;
+            uint64_t first=0, last=0, diagnosticRevision=0;
             std::string search, directory;
             unsigned flags=~0u;
             int logCount=0, warningCount=0, errorCount=0, fatalCount=0, matchedEntryCount=0;
@@ -18118,15 +18119,16 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         static std::string sourceDirectory;
         static std::unordered_map<std::string,std::pair<std::string,std::string>> sourcePaths;
         if(sourceDirectory!=directory) { sourcePaths.clear(); sourceDirectory=directory; }
-        if(cache.first!=first || cache.last!=last || cache.search!=lowerSearch ||
+        const bool diagnosticsChanged = cache.diagnosticRevision != m_scriptWorkspace.diagnosticRevision;
+        if(diagnosticsChanged || cache.first!=first || cache.last!=last || cache.search!=lowerSearch ||
            cache.flags!=flags || cache.directory!=directory) {
-            cache={.first=first,.last=last,.search=lowerSearch,.directory=directory,.flags=flags};
+            cache={.first=first,.last=last,.diagnosticRevision=m_scriptWorkspace.diagnosticRevision,
+                   .search=lowerSearch,.directory=directory,.flags=flags};
             auto &logCount=cache.logCount, &warningCount=cache.warningCount,
                  &errorCount=cache.errorCount, &fatalCount=cache.fatalCount,
                  &matchedEntryCount=cache.matchedEntryCount;
             auto &displayEntries=cache.rows;
-            for (const Canis::Debug::LogEntry &entry : entries)
-            {
+            auto append = [&](const Canis::Debug::LogEntry &entry, int scriptColumn) {
                 switch (entry.level)
                 {
                     case Canis::Debug::LogLevel::Warning: ++warningCount; break;
@@ -18143,15 +18145,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
                     if (m_consoleCollapseDuplicates)
                     {
-                        auto duplicate = std::find_if(displayEntries.begin(), displayEntries.end(), [&entry](const ConsoleDisplayEntry &_displayEntry)
+                        auto duplicate = std::find_if(displayEntries.begin(), displayEntries.end(), [&entry, scriptColumn](const ConsoleDisplayEntry &_displayEntry)
                         {
-                            return ConsoleEntriesAreDuplicates(_displayEntry.entry, entry);
+                            return scriptColumn == _displayEntry.scriptColumn && ConsoleEntriesAreDuplicates(_displayEntry.entry, entry);
                         });
 
                         if (duplicate != displayEntries.end())
                         {
                             ++duplicate->count;
-                            continue;
+                            return;
                         }
                     }
 
@@ -18163,9 +18165,20 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     auto target=source->second.first;
                     if(!target.empty() && entry.line>0)target+=":"+std::to_string(entry.line);
                     displayEntries.push_back(ConsoleDisplayEntry{ .entry = entry, .count = 1,
-                        .openTarget = std::move(target), .displayPath = source->second.second });
+                        .openTarget = std::move(target), .displayPath = source->second.second, .scriptColumn = scriptColumn });
                 }
-            }
+            };
+            for (const auto &entry : entries) append(entry, 0);
+            // Overlay current compiler results instead of writing transient
+            // diagnostics to the permanent log on every language-service reply.
+            uint64_t scriptId = UINT64_MAX;
+            auto appendIssue = [&](const ScriptEditing::Diagnostic &issue, const char *prefix) {
+                using Level = Canis::Debug::LogLevel;
+                auto level = issue.severity == 1 ? Level::Error : issue.severity == 2 ? Level::Warning : Level::Log;
+                append({scriptId--, level, prefix + issue.message, issue.path, issue.line}, std::max(1, issue.column));
+            };
+            for (const auto &issue : m_scriptWorkspace.Issues())
+                appendIssue(issue.diagnostic, !issue.build ? "[Script] " : issue.live ? "[Script] [Build] " : "[Build] ");
         }
         const auto &displayEntries=cache.rows;
         const int visibleCount=static_cast<int>(displayEntries.size());
@@ -18237,7 +18250,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
                 const auto &openTarget = displayEntry.openTarget;
                 const auto &displayPath = displayEntry.displayPath;
-                const bool canOpenSource = !openTarget.empty();
+                const bool canOpenSource = displayEntry.scriptColumn > 0 || !openTarget.empty();
 
                 ImGui::PushID(static_cast<int>(entry.id));
                 ImGui::TableNextRow();
@@ -18252,7 +18265,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
                 if (rowClicked && canOpenSource)
                 {
-                    if(std::filesystem::path(entry.file).extension()==".cs")OpenScriptDocument(entry.file,entry.line);
+                    if (displayEntry.scriptColumn || std::filesystem::path(entry.file).extension() == ".cs")
+                        OpenScriptDocument(entry.file, entry.line, std::max(1, displayEntry.scriptColumn));
                     else OpenInVSCode(openTarget);
                 }
 
@@ -18291,7 +18305,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::EndTable();
         }
 
-        if (m_consoleAutoScroll && hasNewEntries)
+        if (m_consoleAutoScroll && (hasNewEntries || diagnosticsChanged))
             ImGui::SetScrollHereY(1.0f);
 
         ImGui::EndChild();

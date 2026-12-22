@@ -16,7 +16,7 @@ class Debugger
     using Json = nlohmann::json;
     SDL_Process *process = nullptr;
     std::string input, output;
-    int sequence = 0, thread = 0, frame = -1;
+    int sequence = 0, thread = 0, frame = -1, attachPid = 0;
     bool initialized = false, launched = false, configured = false, stopping = false;
     Uint64 deadline = 0;
     std::map<int, std::string> evaluations;
@@ -94,6 +94,11 @@ class Debugger
             ResetFrame();
             paused = true;
             thread = body.at("threadId");
+            if (attachPid && body.value("reason", "") == "attach")
+            {
+                Resume(false);
+                return;
+            }
             status = "Paused / " + body.value("reason", "breakpoint");
             frameRequests.insert(Send("stackTrace", {{"threadId", thread}, {"levels", 1}}));
         }
@@ -125,17 +130,20 @@ class Debugger
         if (!message.value("success", false))
         {
             status = cmd + ": " + message.value("message", "request failed");
-            if (cmd == "launch" || cmd == "initialize")
+            if (cmd == "launch" || cmd == "attach" || cmd == "initialize")
                 Stop();
             return;
         }
         if (cmd == "initialize")
         {
-            Send("launch", {{"program", program},
-                            {"cwd", std::filesystem::path(program).parent_path().string()},
-                            {"args", Json::array()},
-                            {"stopOnEntry", false},
-                            {"justMyCode", false}});
+            if (attachPid)
+                Send("attach", {{managed ? "processId" : "pid", attachPid}, {"justMyCode", false}});
+            else
+                Send("launch", {{"program", program},
+                                {"cwd", std::filesystem::path(program).parent_path().string()},
+                                {"args", Json::array()},
+                                {"stopOnEntry", false},
+                                {"justMyCode", false}});
             launched = true;
             Configure();
         }
@@ -157,7 +165,7 @@ class Debugger
         if (cmd == "scopes")
             for (const auto &scope : body.at("scopes"))
                 if (!scope.value("expensive", false) && scope.value("presentationHint", "") != "registers" &&
-                    scope.value("variablesReference", 0) > 0)
+                    scope.value("presentationHint", "") != "globals" && scope.value("variablesReference", 0) > 0)
                     frameRequests.insert(Send("variables", {{"variablesReference", scope.at("variablesReference")}}));
         if (cmd == "variables")
             for (const auto &variable : body.at("variables"))
@@ -198,18 +206,22 @@ class Debugger
             return;
         Send(step ? "next" : "continue", {{"threadId", thread}});
     }
-    void Start()
+    void Start(int pid = 0)
     {
         if (process)
             return;
-        std::error_code ec;
-        auto target = std::filesystem::absolute(program, ec);
-        if (ec || !std::filesystem::is_regular_file(target, ec))
+        attachPid = pid;
+        if (!attachPid)
         {
-            status = "Choose an existing target file";
-            return;
+            std::error_code ec;
+            auto target = std::filesystem::absolute(program, ec);
+            if (ec || !std::filesystem::is_regular_file(target, ec))
+            {
+                status = "Choose an existing target file";
+                return;
+            }
+            program = target.lexically_normal().string();
         }
-        program = target.lexically_normal().string();
         const char *native[] = {"gdb", "-q", "-nx", "--interpreter=dap", nullptr};
         const char *dotnet[] = {"netcoredbg", "--interpreter=vscode", nullptr};
         process = SDL_CreateProcess(managed ? dotnet : native, true);
@@ -230,10 +242,11 @@ class Debugger
     {
         if (!process || stopping)
             return;
-        if (status.starts_with("Paused") || status == "Running") status = "Stopped";
+        if (status.starts_with("Paused") || status == "Running")
+            status = "Stopped";
         stopping = true;
         deadline = SDL_GetTicks() + 2000;
-        Send("disconnect", {{"terminateDebuggee", true}});
+        Send("disconnect", {{"terminateDebuggee", attachPid == 0}});
     }
     void Poll()
     {

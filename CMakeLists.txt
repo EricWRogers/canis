@@ -287,6 +287,13 @@ target_compile_definitions(${PROJECT_NAME}
     CANIS_EDITOR=${CANIS_EDITOR_DEFINE}
 )
 
+if(CANIS_ENABLE_EDITOR AND NOT CANIS_PLATFORM_WEB AND NOT ANDROID)
+    add_executable(CanisPlayDebugger tools/PlayDebugger.cpp)
+    target_include_directories(CanisPlayDebugger PRIVATE include src)
+    target_link_libraries(CanisPlayDebugger PRIVATE SDL3::SDL3 imgui libglew_static)
+    add_dependencies(${PROJECT_NAME} CanisPlayDebugger)
+endif()
+
 if(CANIS_ENABLE_EDITOR)
     target_link_libraries(${PROJECT_NAME}
         PRIVATE

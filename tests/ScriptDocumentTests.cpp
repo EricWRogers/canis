@@ -1,4 +1,5 @@
 #include <Canis/ScriptDocument.hpp>
+#include <Canis/ScriptWorkspace.hpp>
 #include "../src/ScriptEdits.hpp"
 #include <chrono>
 #include <iostream>
@@ -60,6 +61,17 @@ int main()
         Check(ParseDiagnostic("/tmp/Foo.cpp:3: warning: unused value", diagnostic), "gcc line only");
         Check(ParseDiagnostic("/tmp/Game.cs(4,12): error CS1002: ; expected [/tmp/Game.Runtime.csproj]", diagnostic), "C# compiler diagnostic");
         Check(diagnostic.path == "/tmp/Game.cs" && diagnostic.line == 4 && diagnostic.column == 12, "C# asset location");
+        Workspace workspace;
+        workspace.buildDiagnostics.push_back(diagnostic);
+        workspace.diagnostics[diagnostic.path].push_back({diagnostic.path, 4, 12, "; expected", 1});
+        Check(workspace.Issues().size() == 1 && workspace.Issues()[0].live && workspace.Issues()[0].build,
+              "merge Roslyn and compiler reports at the same position");
+        workspace.diagnostics[diagnostic.path].front().column = 13;
+        ++workspace.diagnosticRevision;
+        Check(workspace.Issues().size() == 2, "do not hide different source positions");
+        workspace.diagnostics.clear();
+        ++workspace.diagnosticRevision;
+        Check(workspace.Issues().size() == 1 && !workspace.Issues()[0].live, "keep build issue after closing file");
         Check(!ParseDiagnostic("[100%] Built target GameCode", diagnostic), "ordinary output");
         Check(!ParseDiagnostic("foo.cpp:9999999999999999999999:1: error: overflow", diagnostic), "malformed location");
         std::filesystem::remove_all(root);

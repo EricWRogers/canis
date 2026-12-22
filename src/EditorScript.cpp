@@ -693,8 +693,7 @@ namespace Canis
             workspace.panel = "Debug";
         }
         tooltip("Launch a separate debug target. Click a line number or press F9 for a breakpoint.");
-        int problems = (int)workspace.buildDiagnostics.size();
-        for (const auto& [path, issues] : workspace.diagnostics) problems += (int)issues.size();
+        const int problems = (int)workspace.Issues().size();
         ImGui::SameLine();
         if (Tool(Icon::Stats, ("Problems " + std::to_string(problems)).c_str(),
                  "Live diagnostics and build results (Ctrl+Shift+M)", available < 460,
@@ -930,10 +929,12 @@ namespace Canis
                 ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackEdit, EditCallback, &action);
             ImGui::PopStyleColor();
             std::vector<ScriptEditing::Diagnostic> diagnostics;
-            if (workspace.analyzed[doc.path.string()] == doc.text)
-                diagnostics = workspace.diagnostics[doc.path.string()];
-            for (const auto& diagnostic : m_scriptWorkspace.buildDiagnostics)
-                if (diagnostic.path == doc.path.string()) diagnostics.push_back(diagnostic);
+            const auto path = doc.path.string();
+            const auto analyzed = workspace.analyzed.find(path);
+            const bool current = analyzed != workspace.analyzed.end() && analyzed->second == doc.text;
+            for (const auto& issue : workspace.Issues())
+                if (issue.diagnostic.path == path && (!issue.live || current))
+                    diagnostics.push_back(issue.diagnostic);
             DrawHighlightedCode(codeParent, codeId, doc, diagnostics, debug, editing && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Period, false));
             for (const auto& [key, data] : consumedKeys) *ImGui::GetKeyData(key) = data;
             consumedKeys.clear();
@@ -1007,6 +1008,8 @@ namespace Canis
                     m_scriptWorkspace.language->Close(doc.path.string());
                     m_scriptWorkspace.diagnostics.erase(doc.path.string());
                     workspace.analyzed.erase(doc.path.string());
+                    workspace.managedSynced.erase(doc.path.string());
+                    ++workspace.diagnosticRevision;
                 }
             std::erase_if(m_scriptDocuments, [&](const auto& doc) { return ScriptTabPath(doc.path).string() == closePath; });
             m_scriptTabFiles.erase(closePath);
