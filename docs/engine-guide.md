@@ -579,22 +579,38 @@ transition switches immediately.
 
 Select a state with an imported animation or a property clip. Expand
 **Motion Preview** in the Inspector, press **Play**, or scrub the time bar.
-Drag the skeleton horizontally to rotate it. Property clips show the selected
-track's first component. Previewing samples a separate pose or curve and
-does not apply values to the scene or fire events.
+The mesh uses the model's imported textures and materials in studio lighting.
+Drag to orbit, adjust the zoom slider, or choose **Reset view**. Toggle
+**Skeleton** to inspect joint motion. Animation-only files automatically
+show the skeleton. Property clips show the selected track's first component.
+Previewing samples a separate pose or curve. It does not change scene
+properties or fire animation events.
 
-#### One-dimensional blend trees
+#### Blend trees across models
 
-1. Create a float in **Parameters**, for example `Speed`.
-2. Assign a model with multiple animations to **3D Motion** on a base state.
-   **Animation** sets the cycle length.
-3. In **Blend Tree / 1D**, select the float. Pick animations from that model
-   and set a threshold for each. Use **+ Motion** to add more.
-4. Drag across the weight graph or move the preview slider. Each color
-   corresponds to a motion row. The two neighboring animations share the
-   same normalized time. Values outside the range hold the nearest motion.
-   At runtime, change the Animator float to control the blend. Select
-   **Single motion** to disable blending without losing the list.
+1. Add a float such as `Speed` to **Parameters**. For Cartesian blending,
+   add a second float such as `Turn`.
+2. Set **3D Motion** to an animated model on a base state. This model supplies
+   the mesh and skeleton. The selected **Animation** determines cycle length.
+3. In **Blend Tree**, select **X parameter**. Leave **Y parameter** off for
+   linear interpolation, or select another float to enable the 2D graph.
+4. Use **+ Motion** to add rows. Each row defaults to **State model**.
+   Drop another imported model onto **Source** to use its animations, select
+   a clip, and enter its threshold or X and Y coordinates. **Clear** returns
+   the row to the state model.
+5. Drag on the graph to try parameter values. Colors match the motion rows.
+   The displayed percentages are the normalized contribution of each motion.
+   Preview playback samples each clip at the same fraction of its cycle.
+   At runtime, set the same float parameters on the Animator.
+6. For a single animation, choose **Single motion** under **X parameter**.
+   The motion list is retained.
+
+Use sources with matching joint names, parents and compatible rest poses.
+Node order may differ. An animation file may omit mesh-only leaf nodes.
+Canis does not retarget unrelated rigs. Invalid clips, incompatible sources
+and duplicate points after the first are excluded. If all rows are invalid,
+the selected base animation plays. The 2D graph uses Cartesian gradient
+bands, with the nearest motion as a fallback outside the sample region.
 
 #### Nested machines
 

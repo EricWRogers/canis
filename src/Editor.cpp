@@ -3195,12 +3195,13 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             Editor& _editor,
             const char* _label,
             const char* _idSuffix,
-            std::string& _modelPath)
+            std::string& _modelPath,
+            const char *emptyLabel = "Drop model")
         {
             namespace fs = std::filesystem;
 
             bool changed = false;
-            std::string label = "Drop model";
+            std::string label = emptyLabel;
             if (!_modelPath.empty())
             {
                 label = fs::path(_modelPath).stem().string();
@@ -3531,7 +3532,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImVec2 lastSize{};
             std::string filter, machine, previewState;
             float previewTime = 0, previewBlend = 0, previewAngle = .4f;
-            bool previewPlaying = false;
+            bool previewPlaying = false, skeleton = false;
+            float previewY = 0, pitch = -.12f, zoom = 1;
+            int previewFrame = -1;
+            ModelAsset::Pose3D previewPose;
             int previewTrack = 0;
             GraphEditor::Options options = {};
             GraphEditor::ViewState viewState = {};
@@ -3637,6 +3641,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             for (AnimatorState &state : _controller.states)
             {
                 if (state.blendParameter == _oldName) state.blendParameter = _newName;
+                if (state.blendParameterY == _oldName) state.blendParameterY = _newName;
                 if (state.speedParameter == _oldName) state.speedParameter = _newName;
                 for (AnimatorTransition &transition : state.transitions)
                 {
@@ -3674,6 +3679,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             for (AnimatorState &state : _controller.states)
             {
                 if (state.blendParameter == _parameterName) state.blendParameter.clear();
+                if (state.blendParameterY == _parameterName) state.blendParameterY.clear();
                 if (state.speedParameter == _parameterName) state.speedParameter.clear();
                 for (AnimatorTransition &transition : state.transitions)
                 {
@@ -5888,6 +5894,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ReleaseShaderGraphPreviews();
         DestroyRenderTarget(m_gameViewPostProcessTarget);
         DestroyRenderTarget(m_sceneThumbnailTarget);
+        DestroyRenderTarget(m_animatorPreviewTarget);
+        g_animatorGraphViewStates.clear();
         DestroyRenderTarget(m_playViewPostProcessTarget);
     }
 
@@ -17272,6 +17280,76 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         return _textureId != 0;
     }
 
+    static void BindModelStudio(Shader *shader, const Matrix4 &projection, const Matrix4 &view, const Vector3 &cameraPosition)
+    {
+        shader->Use();
+        SetAssetPreviewStudioState(*shader);
+        shader->SetVec2("uvScale",Vector2(1.f));
+        shader->SetMat4("P", projection);
+        shader->SetMat4("V", view);
+        shader->SetVec3("cameraPosition", cameraPosition);
+        shader->SetVec3("ambientLightColor", 0.72f, 0.76f, 0.82f);
+        shader->SetInt("canisProbeCount",0);shader->SetBool("canisProbeCapture",false);
+        shader->SetFloat("ambientLightIntensity", 0.8f);
+        shader->SetBool("useDirectionalLight", true);
+        shader->SetVec3("directionalLightDirection", -0.45f, -0.8f, -0.35f);
+        shader->SetVec3("directionalLightColor", 1.0f, 0.96f, 0.9f);
+        shader->SetFloat("directionalLightIntensity", 1.8f);
+        shader->SetBool("useDirectionalShadow", false);
+        shader->SetInt("pointLightCount", 0);
+        shader->SetFloat("TIME", 0.0f);
+        shader->SetFloat("specularValue", 0.08f);
+        shader->SetFloat("roughnessValue", 0.82f);
+        shader->SetFloat("metallicValue", 0.0f);
+        shader->SetBool("useSpecularMap", false);
+        shader->SetBool("useRoughnessMap", false);
+        shader->SetBool("useMetallicMap", false);
+        shader->SetBool("useEmissionMap", false);
+        shader->SetVec4("emissionColor",Color(1.f));
+        shader->SetFloat("emissionIntensity",0.f);
+        shader->SetInt("specularMap", 1);
+        shader->SetInt("roughnessMap", 2);
+        shader->SetInt("metallicMap", 3);
+
+    }
+
+    unsigned int Editor::RenderAnimatorPreview(ModelAsset &model, const ModelAsset::Pose3D &pose,
+                                                float yaw, float pitch, float zoom, float aspect)
+    {
+        Vector3 low, high;
+        if (!model.GetLocalBounds(low,high)) return 0;
+        AssetPreviewGLState guard;
+        auto *material = AssetManager::GetMaterial("assets/defaults/materials/default.material");
+        if (!material || material->shaderId < 0) return 0;
+        auto *asset = AssetManager::Get<ShaderAsset>(material->shaderId);
+        auto *shader = asset ? asset->GetShader() : nullptr;
+        if (!shader) return 0;
+        if (!shader->IsLinked()) shader->Link();
+        if (!shader->IsLinked()) return 0;
+
+        // This target never enters the browser thumbnail cache. Frame from rest
+        // bounds so a walking or gesturing character does not resize each frame.
+        auto &target = m_animatorPreviewTarget;
+        aspect = std::clamp(aspect,.5f,4.f);
+        EnsureRenderTarget(target,int(384*aspect),384);
+        if (!target.framebuffer) return 0;
+        BeginAssetPreviewTarget(target);
+        glDisable(GL_CULL_FACE);
+        Matrix4 transform = glm::rotate(Matrix4(1),pitch,Vector3(1,0,0));
+        transform = glm::rotate(transform,yaw,Vector3(0,1,0));
+        const float extent = std::max(.0001f,glm::length(high-low));
+        transform = glm::scale(transform, Vector3(1.72f*std::min(1.f,aspect)*zoom/extent));
+        transform = glm::translate(transform,-(low+high)*.5f);
+        const Vector3 eye(0,0,3.2f);
+        guard.BindSetupVertexArray();
+        BindModelStudio(shader,glm::perspective(35.f*DEG2RAD,aspect,.05f,64.f),
+                        glm::lookAt(eye,Vector3(0),Vector3(0,1,0)),eye);
+        // Keep each primitive's imported albedo texture, tint and normal map.
+        model.Draw(*shader,transform,&pose,-1,Color(1.f),nullptr,-1,true,material);
+        shader->UnUse();
+        return target.colorTexture;
+    }
+
     bool Editor::GetModelPreviewTexture(const std::string &_modelPath, unsigned int &_textureId)
     {
         _textureId = 0;
@@ -17367,35 +17445,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const Matrix4 view = glm::lookAt(cameraPosition, Vector3(0.0f), Vector3(0.0f, 1.0f, 0.0f));
 
         previewState.BindSetupVertexArray();
-        shader->Use();
-        SetAssetPreviewStudioState(*shader);
-        shader->SetVec2("uvScale",Vector2(1.f));
-        shader->SetMat4("P", projection);
-        shader->SetMat4("V", view);
-        shader->SetVec3("cameraPosition", cameraPosition);
-        shader->SetVec3("ambientLightColor", 0.72f, 0.76f, 0.82f);
-        shader->SetInt("canisProbeCount",0);shader->SetBool("canisProbeCapture",false);
-        shader->SetFloat("ambientLightIntensity", 0.8f);
-        shader->SetBool("useDirectionalLight", true);
-        shader->SetVec3("directionalLightDirection", -0.45f, -0.8f, -0.35f);
-        shader->SetVec3("directionalLightColor", 1.0f, 0.96f, 0.9f);
-        shader->SetFloat("directionalLightIntensity", 1.8f);
-        shader->SetBool("useDirectionalShadow", false);
-        shader->SetInt("pointLightCount", 0);
-        shader->SetFloat("TIME", 0.0f);
-        shader->SetFloat("specularValue", 0.08f);
-        shader->SetFloat("roughnessValue", 0.82f);
-        shader->SetFloat("metallicValue", 0.0f);
-        shader->SetBool("useSpecularMap", false);
-        shader->SetBool("useRoughnessMap", false);
-        shader->SetBool("useMetallicMap", false);
-        shader->SetBool("useEmissionMap", false);
-        shader->SetVec4("emissionColor",Color(1.f));
-        shader->SetFloat("emissionIntensity",0.f);
-        shader->SetInt("specularMap", 1);
-        shader->SetInt("roughnessMap", 2);
-        shader->SetInt("metallicMap", 3);
-
+        BindModelStudio(shader,projection,view,cameraPosition);
         const Color previewColor(0.88f, 0.9f, 0.94f, 1.0f);
         ModelAsset::Pose3D pose;
         const bool animated = turntable && model->GetAnimationCount() > 0 &&

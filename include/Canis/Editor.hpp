@@ -300,6 +300,8 @@ namespace Canis
             float _cardWidth,
             float _cardHeight);
         bool GetMaterialPreviewTexture(const std::string &_materialPath, unsigned int &_textureId);
+        unsigned int RenderAnimatorPreview(ModelAsset &model, const ModelAsset::Pose3D &pose,
+                                           float yaw, float pitch, float zoom, float aspect);
         bool GetModelPreviewTexture(const std::string &_modelPath, unsigned int &_textureId);
         bool GetScenePreviewTexture(
             const std::string &_scenePath,
@@ -740,6 +742,7 @@ namespace Canis
         unsigned int m_gameDepthRbo = 0;
         RenderTarget m_gameViewPostProcessTarget = {};
         RenderTarget m_sceneThumbnailTarget = {};
+        RenderTarget m_animatorPreviewTarget = {};
         unsigned int m_gamePickingFramebuffer = 0;
         unsigned int m_gamePickingColorTexture = 0;
         unsigned int m_gamePickingDepthRbo = 0;

@@ -197,12 +197,14 @@ namespace Canis
 
             auto* feet = _registry.try_get<FootPlacement>(entityHandle);
             if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
-                (animatorOwnsPlayback && modelAnimation.blendIndex >= 0) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
+                (animatorOwnsPlayback && !modelAnimation.blendMotions.empty()) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
             {
-                if (!AnimatorMotion::Sample(*model, modelAnimation.pose, modelAnimation.animationIndex,
-                        modelAnimation.animationTime, modelAnimation.rootMotionMask,
-                        animatorOwnsPlayback ? modelAnimation.blendIndex : -1,
-                        modelAnimation.blendTime, modelAnimation.blendWeight))
+                const bool sampled = animatorOwnsPlayback
+                    ? AnimatorMotion::Sample(*model, modelAnimation.pose, modelAnimation.animationIndex,
+                        modelAnimation.animationTime, modelAnimation.rootMotionMask, modelAnimation.blendMotions)
+                    : model->UpdateAnimation(modelAnimation.pose, modelAnimation.animationIndex,
+                        modelAnimation.animationTime, modelAnimation.rootMotionMask);
+                if (!sampled)
                     model->ResetPose(modelAnimation.pose);
 
                 if (transitionActive)

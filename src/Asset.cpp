@@ -4594,10 +4594,12 @@ namespace Canis
             state.parentMachine = _stateNode["parentMachine"].as<std::string>("");
             state.isMachine = _stateNode["isMachine"].as<bool>(false);
             state.childEntry = _stateNode["childEntry"].as<std::string>("");
+            state.blendParameterY = _stateNode["blendParameterY"].as<std::string>("");
             state.blendParameter = _stateNode["blendParameter"].as<std::string>("");
             if (auto motions = _stateNode["motions"]; motions && motions.IsSequence())
                 for (auto motion : motions)
-                    state.motions.push_back({motion["threshold"].as<float>(0), motion["animationIndex"].as<i32>(0)});
+                    state.motions.push_back({motion["threshold"].as<float>(0), motion["animationIndex"].as<i32>(0),
+                        motion["modelPath"].as<std::string>(""), motion["thresholdY"].as<float>(0)});
             state.clip = _stateNode["clip"].as<AnimationClipAssetHandle>(state.clip);
             state.modelPath = _stateNode["modelPath"].as<std::string>("");
             state.modelAnimationIndex = _stateNode["modelAnimationIndex"].as<i32>(0);
@@ -4648,12 +4650,15 @@ namespace Canis
             if (!_state.parentMachine.empty()) node["parentMachine"] = _state.parentMachine;
             if (_state.isMachine) node["isMachine"] = true;
             if (!_state.childEntry.empty()) node["childEntry"] = _state.childEntry;
+            if (!_state.blendParameterY.empty()) node["blendParameterY"] = _state.blendParameterY;
             if (!_state.blendParameter.empty()) node["blendParameter"] = _state.blendParameter;
             for (auto motion : _state.motions)
             {
                 YAML::Node child;
                 child["threshold"] = motion.threshold;
                 child["animationIndex"] = motion.animationIndex;
+                if (!motion.modelPath.empty()) child["modelPath"] = motion.modelPath;
+                if (motion.thresholdY != 0) child["thresholdY"] = motion.thresholdY;
                 node["motions"].push_back(child);
             }
             node["clip"] = _state.clip;

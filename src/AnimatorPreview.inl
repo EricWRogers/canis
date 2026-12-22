@@ -4,27 +4,30 @@
                         view.previewTime = 0;
                         view.previewTrack = 0;
                         view.previewPlaying = false;
-                        view.previewBlend = 0;
+                        view.previewBlend = view.previewY = 0;
                     }
                     auto *model = state.modelPath.empty() ? nullptr : AssetManager::GetModel(AssetManager::LoadModel(state.modelPath));
                     auto *clip =
                         state.modelPath.empty() && !stateClipPath.empty() ? AssetManager::GetAnimationClip(stateClipPath) : nullptr;
                     const int count = model ? model->GetAnimationCount() : 0;
                     const float length = count ? model->GetAnimationDuration(state.modelAnimationIndex) : clip ? clip->length : 0;
-                    if (count && ImGui::CollapsingHeader("Blend Tree  /  1D", ImGuiTreeNodeFlags_DefaultOpen))
+                    if (count && ImGui::CollapsingHeader("Blend Tree", ImGuiTreeNodeFlags_DefaultOpen))
                     {
-                        if (ImGui::BeginCombo(AnimationPropertyLabel("Parameter").c_str(),
+                        if (ImGui::BeginCombo(AnimationPropertyLabel("X parameter").c_str(),
                                               state.blendParameter.empty() ? "Single motion" : state.blendParameter.c_str()))
                         {
                             if (ImGui::Selectable("Single motion"))
                             {
                                 state.blendParameter.clear();
+                                state.blendParameterY.clear();
                                 dirty = true;
                             }
                             for (auto &param : controller->parameters)
                                 if (param.type == AnimatorParameterType::FLOAT && ImGui::Selectable(param.name.c_str()))
                                 {
                                     state.blendParameter = param.name;
+                                    if (state.blendParameterY == param.name)
+                                        state.blendParameterY.clear();
                                     if (state.motions.empty())
                                         state.motions = {{0, state.modelAnimationIndex}, {1, (state.modelAnimationIndex + 1) % count}};
                                     dirty = true;
@@ -33,6 +36,25 @@
                         }
                         if (!state.blendParameter.empty())
                         {
+                            if (ImGui::BeginCombo(AnimationPropertyLabel("Y parameter").c_str(),
+                                                  state.blendParameterY.empty() ? "Off  /  1D" : state.blendParameterY.c_str()))
+                            {
+                                if (ImGui::Selectable("Off  /  1D"))
+                                {
+                                    state.blendParameterY.clear();
+                                    dirty = true;
+                                }
+                                for (auto &param : controller->parameters)
+                                    if (param.type == AnimatorParameterType::FLOAT && param.name != state.blendParameter &&
+                                        ImGui::Selectable(param.name.c_str(), param.name == state.blendParameterY))
+                                    {
+                                        state.blendParameterY = param.name;
+                                        dirty = true;
+                                    }
+                                ImGui::EndCombo();
+                            }
+                            const bool planar = !state.blendParameterY.empty();
+                            auto rows = AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY});
                             float lo = FLT_MAX, hi = -FLT_MAX;
                             for (auto &motion : state.motions)
                             {
@@ -41,7 +63,54 @@
                             }
                             const ImU32 colors[] = {IM_COL32(88, 187, 255, 255), IM_COL32(100, 223, 176, 255),
                                                     IM_COL32(255, 180, 96, 255), IM_COL32(200, 154, 255, 255)};
-                            if (hi > lo && std::isfinite(hi - lo))
+                            if (planar)
+                            {
+                                Vector2 low(-1), high(1);
+                                for (auto &row : rows)
+                                    if (row.valid)
+                                    {
+                                        low = glm::min(low, row.point);
+                                        high = glm::max(high, row.point);
+                                    }
+                                auto draw = ImGui::GetWindowDrawList();
+                                auto origin = ImGui::GetCursorScreenPos();
+                                float width = std::max(40.f, ImGui::GetContentRegionAvail().x);
+                                ImGui::InvisibleButton("##plane", ImVec2(width, 146));
+                                auto point = [&](Vector2 v) {
+                                    auto t = (v - low) / (high - low);
+                                    return ImVec2(origin.x + 12 + (width - 24) * t.x, origin.y + 134 - 122 * t.y);
+                                };
+                                if (ImGui::IsItemActive())
+                                {
+                                    auto m = ImGui::GetIO().MousePos;
+                                    auto t = glm::clamp(Vector2((m.x - origin.x - 12) / (width - 24), (origin.y + 134 - m.y) / 122),
+                                                        Vector2(0), Vector2(1));
+                                    auto v = low + t * (high - low);
+                                    view.previewBlend = v.x;
+                                    view.previewY = v.y;
+                                }
+                                draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + 146), IM_COL32(23, 28, 35, 255), 4);
+                                for (int i = 0; i <= 4; ++i)
+                                {
+                                    auto p = low + (high - low) * (i * .25f);
+                                    draw->AddLine(point({low.x, p.y}), point({high.x, p.y}), IM_COL32(53, 65, 81, 255));
+                                    draw->AddLine(point({p.x, low.y}), point({p.x, high.y}), IM_COL32(53, 65, 81, 255));
+                                }
+                                view.previewBlend = std::clamp(view.previewBlend, low.x, high.x);
+                                view.previewY = std::clamp(view.previewY, low.y, high.y);
+                                auto cursor = point({view.previewBlend, view.previewY});
+                                for (size_t i = 0; i < rows.size(); ++i)
+                                    if (rows[i].valid)
+                                    {
+                                        auto p = point(rows[i].point);
+                                        if (rows[i].sample.weight > 0)
+                                            draw->AddLine(cursor, p, colors[i % 4], 1 + rows[i].sample.weight * 3);
+                                        draw->AddCircleFilled(p, 4 + rows[i].sample.weight * 4, colors[i % 4]);
+                                    }
+                                draw->AddCircle(cursor, 7, IM_COL32_WHITE, 20, 2);
+                                ImGui::TextDisabled("X   %.2f      Y   %.2f", view.previewBlend, view.previewY);
+                            }
+                            else if (hi > lo && std::isfinite(hi - lo))
                             {
                                 auto draw = ImGui::GetWindowDrawList();
                                 auto origin = ImGui::GetCursorScreenPos();
@@ -60,8 +129,7 @@
                                     draw->AddLine(point(0, row * .5f), point(1, row * .5f), IM_COL32(69, 79, 91, 255));
                                 std::vector<int> order;
                                 for (int i = 0; i < int(state.motions.size()); ++i)
-                                    if (state.motions[i].animationIndex >= 0 && state.motions[i].animationIndex < count &&
-                                        std::isfinite(state.motions[i].threshold))
+                                    if (rows[i].valid)
                                         order.push_back(i);
                                 auto x = [&](int i) { return (state.motions[i].threshold - lo) / (hi - lo); };
                                 std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return x(a) < x(b); });
@@ -82,23 +150,37 @@
                                 ImGui::SetNextItemWidth(-1);
                                 ImGui::SliderFloat("##blendSample", &view.previewBlend, lo, hi, "Preview   %.2f");
                             }
-                            auto mix = AnimatorMotion::Evaluate(state, view.previewBlend, count);
+
                             for (int i = 0; i < int(state.motions.size()); ++i)
                             {
                                 auto &motion = state.motions[i];
                                 ImGui::PushID(i);
-                                float weight = i == mix.low ? 1 - mix.weight : i == mix.high ? mix.weight : 0;
+                                auto &row = rows[i];
+                                auto *source = row.source;
+                                const int clips = source ? source->GetAnimationCount() : 0;
+                                if (DrawAnimatorModelMotionField(*this, "Source", "##source", motion.modelPath, "State model"))
+                                {
+                                    motion.animationIndex = 0;
+                                    dirty = true;
+                                }
+                                if (!row.valid)
+                                    ImGui::TextColored(ImVec4(1, .65f, .35f, 1), "%s",
+                                                       !source           ? "Missing model"
+                                                       : !row.compatible ? "Incompatible skeleton"
+                                                       : row.duplicate   ? "Duplicate position"
+                                                                         : "Select a valid clip");
+                                float weight = row.sample.weight;
                                 ImGui::PushStyleColor(ImGuiCol_PlotHistogram, colors[i % 4]);
                                 ImGui::ProgressBar(weight, ImVec2(44, ImGui::GetFrameHeight()));
                                 ImGui::PopStyleColor();
                                 ImGui::SameLine();
-                                ImGui::SetNextItemWidth(std::max(45.f, ImGui::GetContentRegionAvail().x - 106));
+                                ImGui::SetNextItemWidth(std::max(45.f, ImGui::GetContentRegionAvail().x - (planar ? 37 : 106)));
                                 auto title = [&](int n) {
-                                    return n >= 0 && n < count ? std::to_string(n + 1) + "  " + model->GetAnimationName(n) : "Missing";
+                                    return n >= 0 && n < clips ? std::to_string(n + 1) + "  " + source->GetAnimationName(n) : "Missing";
                                 };
                                 if (ImGui::BeginCombo("##motion", title(motion.animationIndex).c_str()))
                                 {
-                                    for (int k = 0; k < count; ++k)
+                                    for (int k = 0; k < clips; ++k)
                                         if (ImGui::Selectable(title(k).c_str()))
                                         {
                                             motion.animationIndex = k;
@@ -107,11 +189,27 @@
                                     ImGui::EndCombo();
                                 }
                                 ImGui::SameLine();
-                                ImGui::SetNextItemWidth(62);
-                                dirty |= ImGui::DragFloat("##threshold", &motion.threshold, .01f, 0, 0, "%.2f");
-                                ImGui::SetItemTooltip("Motion threshold");
-                                ImGui::SameLine();
+                                if (!planar)
+                                {
+                                    ImGui::SetNextItemWidth(62);
+                                    dirty |= ImGui::DragFloat("##threshold", &motion.threshold, .01f, 0, 0, "%.2f");
+                                    ImGui::SetItemTooltip("Motion threshold");
+                                    ImGui::SameLine();
+                                }
                                 bool remove = ImGui::Button("x");
+                                if (planar)
+                                {
+                                    float xy[] = {motion.threshold, motion.thresholdY};
+                                    ImGui::SetNextItemWidth(-1);
+                                    if (ImGui::DragFloat2("##xy", xy, .01f, 0, 0, "%.2f"))
+                                    {
+                                        motion.threshold = xy[0];
+                                        motion.thresholdY = xy[1];
+                                        dirty = true;
+                                    }
+                                    ImGui::SetItemTooltip("X and Y position");
+                                }
+                                ImGui::Separator();
                                 ImGui::PopID();
                                 if (remove)
                                 {
@@ -136,8 +234,9 @@
                                 view.previewTime = 0;
                             view.previewPlaying = !view.previewPlaying;
                         }
-                        if (view.previewPlaying)
+                        if (view.previewPlaying && view.previewFrame != ImGui::GetFrameCount())
                         {
+                            view.previewFrame = ImGui::GetFrameCount();
                             if (std::isfinite(state.speed))
                                 view.previewTime += ImGui::GetIO().DeltaTime * state.speed / length;
                             if (state.loop)
@@ -154,47 +253,79 @@
                         std::snprintf(timeLabel, sizeof(timeLabel), "%.2f / %.2f s", view.previewTime * length, length);
                         if (ImGui::SliderFloat("##scrub", &view.previewTime, 0, 1, timeLabel))
                             view.previewPlaying = false;
-                        auto draw = ImGui::GetWindowDrawList();
-                        auto pos = ImGui::GetCursorScreenPos();
-                        float width = ImGui::GetContentRegionAvail().x;
-                        ImGui::InvisibleButton("##motionPreview", ImVec2(width, 160));
-                        draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + 160), IM_COL32(23, 28, 35, 255), 5);
-                        draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + 160), true);
                         if (count)
                         {
-                            if (ImGui::IsItemActive())
-                                view.previewAngle += ImGui::GetIO().MouseDelta.x * .014f;
-                            ImGui::SetItemTooltip("Drag to orbit the skeleton");
-                            auto mix = state.blendParameter.empty() ? AnimatorMotion::Blend{}
-                                                                    : AnimatorMotion::Evaluate(state, view.previewBlend, count);
-                            int a = mix.low < 0 ? state.modelAnimationIndex : state.motions[mix.low].animationIndex;
-                            int b = mix.high < 0 ? a : state.motions[mix.high].animationIndex;
-                            ModelAsset::Pose3D pose;
-                            if (AnimatorMotion::Sample(*model, pose, a, view.previewTime * model->GetAnimationDuration(a),
-                                                       state.rootMotionMask, b, view.previewTime * model->GetAnimationDuration(b),
-                                                       mix.weight))
+                            ImGui::Checkbox("Skeleton", &view.skeleton);
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Reset view"))
                             {
-                                auto project = [&](Vector3 p) {
-                                    return Vector2(std::cos(view.previewAngle) * p.x + std::sin(view.previewAngle) * p.z, -p.y);
-                                };
-                                Vector2 lo(FLT_MAX), hi(-FLT_MAX);
-                                for (auto &m : pose.globalNodeMatrices)
+                                view.zoom = 1;
+                                view.pitch = -.12f;
+                                view.previewAngle = .4f;
+                            }
+                            if (!view.skeleton)
+                            {
+                                ImGui::SameLine();
+                                ImGui::SetNextItemWidth(-1);
+                                ImGui::SliderFloat("##scale", &view.zoom, .4f, 3.f, "%.1fx");
+                            }
+                        }
+                        auto draw = ImGui::GetWindowDrawList();
+                        auto pos = ImGui::GetCursorScreenPos();
+                        float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+                        float height = count ? 220.f : 160.f;
+                        ImGui::InvisibleButton("##motionPreview", ImVec2(width, height));
+                        draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height), IM_COL32(23, 28, 35, 255), 5);
+                        draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + height), true);
+                        if (count && ImGui::IsItemVisible())
+                        {
+                            if (ImGui::IsItemActive())
+                            {
+                                view.previewAngle += ImGui::GetIO().MouseDelta.x * .014f;
+                                view.pitch = std::clamp(view.pitch + ImGui::GetIO().MouseDelta.y * .014f, -1.5f, 1.5f);
+                            }
+                            ImGui::SetItemTooltip("Drag to orbit");
+                            std::vector<AnimatorMotionSample> samples;
+                            if (!state.blendParameter.empty())
+                                AnimatorMotion::Samples(AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY}),
+                                                        view.previewTime, samples);
+                            auto &pose = view.previewPose;
+                            if (AnimatorMotion::Sample(*model, pose, state.modelAnimationIndex, view.previewTime * length,
+                                                       state.rootMotionMask, samples))
+                            {
+                                auto texture = view.skeleton ? 0u
+                                                             : RenderAnimatorPreview(*model, pose, view.previewAngle, view.pitch,
+                                                                                     view.zoom, width / height);
+                                if (texture)
+                                    draw->AddImage((ImTextureID)(intptr_t)texture, pos, ImVec2(pos.x + width, pos.y + height),
+                                                   ImVec2(0, 1), ImVec2(1, 0));
+                                else
                                 {
-                                    Vector2 p = project(Vector3(m[3]));
-                                    lo = glm::min(lo, p);
-                                    hi = glm::max(hi, p);
-                                }
-                                float scale = std::min((width - 26) / std::max(.001f, hi.x - lo.x), 134 / std::max(.001f, hi.y - lo.y));
-                                auto point = [&](int i) {
-                                    auto p = (project(Vector3(pose.globalNodeMatrices[i][3])) - (hi + lo) * .5f) * scale;
-                                    return ImVec2(pos.x + width * .5f + p.x, pos.y + 80 + p.y);
-                                };
-                                for (int i = 0; i < int(pose.globalNodeMatrices.size()); ++i)
-                                {
-                                    auto node = model->GetNode(i);
-                                    if (node && node->parent >= 0 && node->parent < int(pose.globalNodeMatrices.size()))
-                                        draw->AddLine(point(node->parent), point(i), IM_COL32(114, 187, 246, 255), 2);
-                                    draw->AddCircleFilled(point(i), 2.5f, IM_COL32(199, 226, 248, 255));
+                                    if (!view.skeleton)
+                                        draw->AddText(ImVec2(pos.x + 8, pos.y + 4), IM_COL32(176, 191, 210, 255), "Skeleton only");
+                                    auto project = [&](Vector3 p) {
+                                        return Vector2(std::cos(view.previewAngle) * p.x + std::sin(view.previewAngle) * p.z, -p.y);
+                                    };
+                                    Vector2 lo(FLT_MAX), hi(-FLT_MAX);
+                                    for (auto &m : pose.globalNodeMatrices)
+                                    {
+                                        Vector2 p = project(Vector3(m[3]));
+                                        lo = glm::min(lo, p);
+                                        hi = glm::max(hi, p);
+                                    }
+                                    float scale = std::min((width - 26) / std::max(.001f, hi.x - lo.x),
+                                                           (height - 48) / std::max(.001f, hi.y - lo.y));
+                                    auto point = [&](int i) {
+                                        auto p = (project(Vector3(pose.globalNodeMatrices[i][3])) - (hi + lo) * .5f) * scale;
+                                        return ImVec2(pos.x + width * .5f + p.x, pos.y + height * .5f + p.y);
+                                    };
+                                    for (int i = 0; i < int(pose.globalNodeMatrices.size()); ++i)
+                                    {
+                                        auto node = model->GetNode(i);
+                                        if (node && node->parent >= 0 && node->parent < int(pose.globalNodeMatrices.size()))
+                                            draw->AddLine(point(node->parent), point(i), IM_COL32(114, 187, 246, 255), 2);
+                                        draw->AddCircleFilled(point(i), 2.5f, IM_COL32(199, 226, 248, 255));
+                                    }
                                 }
                             }
                         }

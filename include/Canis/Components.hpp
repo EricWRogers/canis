@@ -1135,9 +1135,7 @@ namespace Canis
         std::vector<Matrix4> transitionLocalNodeMatrices = {};
         float transitionDuration = 0.0f;
         float transitionElapsed = 0.0f;
-        i32 blendIndex = -1;
-        float blendTime = 0.0f;
-        float blendWeight = 0.0f;
+        std::vector<AnimatorMotionSample> blendMotions;
 
         // Animator controllers may sample a compatible animation from another
         // imported model while the renderer keeps its original mesh/material.

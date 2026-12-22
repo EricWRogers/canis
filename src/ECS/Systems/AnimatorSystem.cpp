@@ -557,24 +557,21 @@ namespace Canis
                     ModelAnimation& modelAnimation =
                         entity->GetComponent<ModelAnimation>();
                     modelAnimation.animationTime = animator.time;
-                    modelAnimation.blendIndex = -1;
-                    if (auto model = AssetManager::GetModel(modelAnimation.sourceModelId))
+                    const bool wasBlending = !modelAnimation.blendMotions.empty();
+                    modelAnimation.blendMotions.clear();
+                    if (auto *model = AssetManager::GetModel(modelAnimation.sourceModelId))
                     {
-                        const int count = model->GetAnimationCount();
-                        modelAnimation.animationIndex = std::clamp(state->modelAnimationIndex, 0, std::max(0, count-1));
+                        modelAnimation.animationIndex = std::clamp(state->modelAnimationIndex, 0, std::max(0, model->GetAnimationCount()-1));
                         if (!state->blendParameter.empty())
                         {
-                            const auto blend = AnimatorMotion::Evaluate(*state, animator.GetFloat(state->blendParameter), count);
-                            if (blend.low >= 0)
-                            {
-                                modelAnimation.animationIndex = state->motions[blend.low].animationIndex;
-                                modelAnimation.animationTime = animator.normalizedTime * model->GetAnimationDuration(modelAnimation.animationIndex);
-                                modelAnimation.blendIndex = state->motions[blend.high].animationIndex;
-                                modelAnimation.blendWeight = blend.weight;
-                                modelAnimation.blendTime = animator.normalizedTime * model->GetAnimationDuration(modelAnimation.blendIndex);
-                            }
+                            auto rows = AnimatorMotion::Evaluate(*state, *model,
+                                {animator.GetFloat(state->blendParameter), animator.GetFloat(state->blendParameterY)});
+                            AnimatorMotion::Samples(rows, animator.normalizedTime, modelAnimation.blendMotions);
                         }
                     }
+                    // A blend and the unblended clip can share the same time and index.
+                    if (wasBlending && modelAnimation.blendMotions.empty())
+                        modelAnimation.lastEvaluatedAnimationIndex = -1;
                     modelAnimation.animationSpeed =
                         GetAnimatorStateSpeed(*state, animator);
                     modelAnimation.loop = state->loop;

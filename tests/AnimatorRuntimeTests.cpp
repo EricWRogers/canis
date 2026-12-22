@@ -321,10 +321,13 @@ static void BlendTree()
     AnimatorControllerAsset loaded;
     Check(loaded.Load(path) && loaded.states[0].motions.size()==4 &&
           loaded.states[0].blendParameter=="Speed" && loaded.states[0].motions[0].animationIndex==1,"round trip tree");
-    auto mix=AnimatorMotion::Evaluate(state,.25f,2);
-    Check(mix.low==1 && mix.high==0,"unordered, duplicate and invalid thresholds");
-    Near(mix.weight,.25f,"interpolated weights");
-    Check(AnimatorMotion::Evaluate(state,-2,2).low==1 && AnimatorMotion::Evaluate(state,4,2).low==0,"clamp endpoints");
+    auto *base=AssetManager::GetModel(f.modelPath);
+    Check(base!=nullptr,"load animation source");
+    auto mix=AnimatorMotion::Evaluate(state,*base,{.25f,0});
+    Check(mix[2].duplicate && !mix[3].valid,"duplicate and invalid thresholds");
+    Near(mix[0].sample.weight,.25f,"interpolated weights");
+    Near(AnimatorMotion::Evaluate(state,*base,{-2,0})[1].sample.weight,1,"clamp low");
+    Near(AnimatorMotion::Evaluate(state,*base,{4,0})[0].sample.weight,1,"clamp high");
     f.owner.AddComponent<Model>()->modelId=AssetManager::LoadModel(f.modelPath);
     auto &animation=*f.owner.AddComponent<ModelAnimation>();
     f.animator->SetFloat("Speed",.25f);
@@ -337,6 +340,53 @@ static void BlendTree()
     f.animator->SetFloat("Speed",1);
     f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
     Near(animation.pose.localNodeMatrices[0][3].y,2,"update blend without time advancing");
+
+    // Export a second file with a distinct animation and a third with the wrong root.
+    std::ifstream in(f.modelPath);
+    std::string json((std::istreambuf_iterator<char>(in)), {});
+    const float externalKeys[] = {0,2, 0,0,0, 0,0,6, 0,0,0, 0,4,0};
+    { std::ofstream out(f.root/"second.bin",std::ios::binary);
+      out.write(reinterpret_cast<const char*>(externalKeys),sizeof(externalKeys)); }
+    json.replace(json.find("motion.bin"),10,"second.bin");
+    auto external=(f.root/"second.gltf").string(), bad=(f.root/"bad.gltf").string();
+    std::ofstream(external)<<json;
+    json.replace(json.find("Root"),4,"Unrelated");
+    std::ofstream(bad)<<json;
+    state.motions={{0,0},{1,0,external},{2,0,bad}};
+    mix=AnimatorMotion::Evaluate(state,*base,{.5f,0});
+    Check(!mix[2].compatible && !mix[2].valid,"reject mismatched skeleton");
+    f.animator->SetFloat("Speed",.5f); f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    Near(animation.pose.localNodeMatrices[0][3].x,.5f,"primary model animation");
+    Near(animation.pose.localNodeMatrices[0][3].z,1.5f,"external model animation");
+    // The compatible root is index 1 in a file with an additional scene node.
+    std::ifstream reorderedInput(external);
+    std::string reordered((std::istreambuf_iterator<char>(reorderedInput)), {});
+    reordered.insert(reordered.find(R"("nodes":[)")+9,R"({"name":"Other"},)");
+    for (size_t pos = 0; (pos=reordered.find(R"("node":0)",pos))!=std::string::npos; ++pos)
+        reordered[pos+7]='1';
+    auto reorderedPath=(f.root/"reordered.gltf").string();
+    std::ofstream(reorderedPath)<<reordered;
+    state.motions={{0,0,reorderedPath}};
+    f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    Near(animation.pose.localNodeMatrices[0][3].z,3,"remap external node by name");
+    state.blendParameterY="Turn";
+    state.motions={{0,0},{1,0,external},{0,1,"",1},{1,1,external,1}};
+    Check(f.controller->Save(path) && loaded.Load(path),"save 2D motion set");
+    Check(loaded.states[0].blendParameterY=="Turn" && loaded.states[0].motions[1].modelPath==external &&
+        loaded.states[0].motions[3].thresholdY==1,"round trip axes and external clips");
+    mix=AnimatorMotion::Evaluate(state,*base,{.5f,.5f});
+    for (auto &r:mix) Near(r.sample.weight,.25f,"center weights");
+    f.animator->SetFloat("Turn",.5f); f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    auto p=animation.pose.localNodeMatrices[0][3];
+    Near(p.x,.25f,"2D x"); Near(p.y,1,"2D y"); Near(p.z,.75f,"2D z");
+    f.animator->SetFloat("Turn",0); f.animator->SetFloat("Speed",1);
+    f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    Near(animation.pose.localNodeMatrices[0][3].z,3,"external motion at full weight");
+    f.animator->playing=false;
+    state.motions={{0,0,bad}};
+    f.Tick(0); poses.Update(f.app.scene.GetRegistry(),0);
+    Near(animation.pose.localNodeMatrices[0][3].x,1,"invalid motions fall back to original clip");
+
 }
 
 int main()

@@ -338,6 +338,17 @@ namespace Canis
     {
         float threshold = 0;
         i32 animationIndex = 0;
+        std::string modelPath; // Empty uses the state's model.
+        float thresholdY = 0;
+    };
+
+    struct AnimatorMotionSample
+    {
+        i32 modelId = -1;
+        i32 index = 0;
+        float time = 0;
+        float weight = 0;
+        std::vector<int> sourceNodes;
     };
 
     struct AnimatorState
@@ -359,7 +370,7 @@ namespace Canis
         std::string parentMachine;
         bool isMachine = false;
         std::string childEntry;
-        std::string blendParameter;
+        std::string blendParameter, blendParameterY;
         std::vector<AnimatorBlendMotion> motions;
 
     };

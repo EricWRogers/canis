@@ -224,7 +224,7 @@
                     return;
                 const auto motion = state.modelPath.empty() ? AssetManager::ResolvePath(state.clip) : state.modelPath;
                 const auto label = state.isMachine                 ? std::string("Sub-machine  >")
-                                   : !state.blendParameter.empty() ? "Blend / " + state.blendParameter
+                                   : !state.blendParameter.empty() ? (state.blendParameterY.empty() ? "1D / " : "2D / ") + state.blendParameter
                                    : motion.empty()                ? std::string("No motion")
                                                                    : std::filesystem::path(motion).stem().string();
                 draw->AddLine(point(13, 41), point(207, 41), IM_COL32(255, 255, 255, 28));
