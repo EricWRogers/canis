@@ -1,4 +1,7 @@
 #include <Canis/ShaderGraph.hpp>
+#include "../src/ShaderGraphEditing.hpp"
+#include "../src/ShaderGraphPreparation.hpp"
+#include <future>
 #include <Canis/AssetManager.hpp>
 #include <Canis/Yaml.hpp>
 #include <SDL3/SDL.h>
@@ -26,6 +29,31 @@ int main() {
         Check(SaveShaderGraphDocument(path,graph),"save failed");
         ShaderGraphDocument loaded;Check(LoadShaderGraphDocument(path,loaded),"load failed");
         Check(loaded.nodes[1].inputB.nodeId==1,"connection did not round trip");
+        Check(loaded.nextNodeId==4 && loaded.nextPropertyId==2,"loading advanced serialized IDs");
+        {
+            auto draft=loaded;
+            GraphEditing::History history;
+            history.remember(draft);
+            auto nodes=GraphEditing::copy(draft,{1,2});
+            auto ids=GraphEditing::paste(draft,nodes,{32,48});
+            Check(ids==GraphEditing::Selection{4,5} && draft.nodes.back().inputB.nodeId==4,
+                  "duplicated links did not follow copied nodes");
+            Check(draft.nodes[3].propertyId==1 && draft.outputColor.nodeId==2,"copy changed existing graph bindings");
+            Check(history.restore(draft,false) && draft.nodes.size()==3,"undo failed");
+            Check(history.restore(draft,true) && draft.nodes.size()==5,"redo failed");
+            Check(GraphEditing::arrange(draft) && draft.nodes[1].position.x>draft.nodes[0].position.x,"layout order");
+            history.remember(draft);
+            Check(history.redo.empty(),"branch must clear redo");
+            auto cycle=CreateShaderGraphNode("Add",6,{81,93});
+            cycle.inputA={6,"value"};draft.nodes.push_back(cycle);
+            Check(!GraphEditing::arrange(draft) && draft.nodes.back().position.x==81,"cycle changed layout");
+            auto emptyPath=(folder/"empty.shadergraph").string();
+            ShaderGraphDocument empty;
+            Check(SaveShaderGraphDocument(emptyPath,empty)&&LoadShaderGraphDocument(emptyPath,empty)&&empty.nodes.empty(),
+                  "an empty graph gained default nodes on reload");
+            std::ofstream(emptyPath)<<"invalid: true\n";
+            Check(!LoadShaderGraphDocument(emptyPath,empty),"missing node list was accepted");
+        }
         std::string vertex,fragment,error;
         BuildShaderGraphSources(loaded,vertex,fragment);
         Check(fragment.find("sgToonLighting(normalize(fragmentNormal), sgp_Bands_1)")!=std::string::npos,"lighting graph not compiled");
@@ -42,6 +70,43 @@ int main() {
         material["uniforms"]["sgp_Bands_1"]["type"]="float";
         material["uniforms"]["sgp_Bands_1"]["value"]=7;
         Check(ResolveShaderGraphMaterial(material)["uniforms"]["sgp_Bands_1"]["value"].as<float>()==7,"material override overwritten");
+        {
+            auto edited = loaded;
+            auto &parameter = edited.properties.front();
+            parameter.category = "Surface";
+            parameter.tooltip = "Lighting bands";
+            parameter.ranged = true;
+            parameter.minimum = 2;
+            parameter.maximum = 8;
+            parameter.exposed = false;
+            auto &n = edited.nodes.front();
+            n.previewExpanded = true;
+            n.group = "Shading";
+            n.groupColor = Vector3(.2f,.3f,.4f);
+            Check(SaveShaderGraphDocument(path,edited) && LoadShaderGraphDocument(path,edited),"metadata round trip");
+            const auto &p = edited.properties.front();
+            Check(p.category == "Surface" && p.tooltip == "Lighting bands" && p.ranged && p.minimum == 2 &&
+                  p.maximum == 8 && !p.exposed, "parameter settings missing");
+            Check(edited.nodes.front().previewExpanded && edited.nodes.front().group == "Shading" &&
+                  edited.nodes.front().groupColor.y == .3f, "preview or group settings lost");
+            Check(ResolveShaderGraphMaterial(material)["uniforms"]["sgp_Bands_1"]["value"].as<float>() == 4,
+                  "internal property accepted override");
+            auto route = CreateShaderGraphNode("Reroute",edited.nextNodeId++,{150,20});
+            route.inputA = edited.nodes[1].inputB;
+            edited.nodes[1].inputB = {route.id,"value"};
+            edited.nodes.push_back(route);
+            auto output = std::async(std::launch::async, PrepareGraphSources, path, edited).get();
+            Check(output.vertex == vertex && output.fragment == fragment,"reroute changed generated source");
+            auto branch = GraphEditing::previewBranch(edited);
+            Check(branch.nodes.size() == 3 && branch.properties.size() == 1,"preview included disconnected nodes");
+            auto part = GraphEditing::extract(edited,{1,4});
+            auto inserted = GraphEditing::insert(edited,part,{400,500});
+            Check(inserted.size()==2 && edited.nodes.back().inputA.nodeId == 5 &&
+                  edited.nodes[4].propertyId == 2 && edited.properties.back().category == "Surface",
+                  "subgraph IDs, wires or defaults collided");
+            Check(!GraphEditing::extract(edited,{2}).nodes.front().inputB.IsValid(),"external wire retained");
+            Check(SaveShaderGraphDocument(path,loaded),"restore fixture");
+        }
         AssetManager::GetMetaFile(path)->Save();
         Check(YAML::LoadFile(path+".meta")["ShaderGraph"]["fragmentSource"].as<std::string>()==fragment,"metadata refresh removed GLSL");
         auto soft=loaded;

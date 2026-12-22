@@ -58,6 +58,10 @@ namespace Canis
         std::string previewMesh = "sphere";
         std::string previewModelPath = {};
 
+        bool previewExpanded = false;
+        std::string group;
+        Vector3 groupColor = Vector3(.22f, .48f, .72f);
+
         ShaderGraphLink inputA = {};
         ShaderGraphLink inputB = {};
         ShaderGraphLink inputT = {};
@@ -68,6 +72,9 @@ namespace Canis
     {
         int id = 0;
         std::string name = "New Property";
+        std::string category, tooltip;
+        bool exposed = true, ranged = false, hdr = false;
+        float minimum = 0.f, maximum = 1.f;
         ShaderGraphPropertyType type = ShaderGraphPropertyType::FLOAT;
 
         float floatValue = 1.0f;

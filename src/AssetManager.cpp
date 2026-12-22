@@ -2,6 +2,7 @@
 #include <Canis/Debug.hpp>
 #include <Canis/IOManager.hpp>
 #include <Canis/ShaderGraph.hpp>
+#include "ShaderGraphPreparation.hpp"
 
 #include <filesystem>
 #include <algorithm>
@@ -1419,6 +1420,23 @@ namespace Canis
             return nullptr;
         }
 
+        void ReloadGraphMaterials(const std::string &graphPath)
+        {
+            const auto path = NormalizeAssetLibraryPath(graphPath);
+            std::vector<std::string> materials;
+            for (const auto &[assetPath, assetId] : GetAssetLibrary().assetPath)
+            {
+                if (std::filesystem::path(assetPath).extension() != ".material") continue;
+                try
+                {
+                    if (ResolveShaderPath(YAML::LoadFile(assetPath)["shader"]) == path)
+                        materials.push_back(assetPath);
+                }
+                catch (const YAML::Exception &e) { Debug::Warning("%s", e.what()); }
+            }
+            for (const auto &material : materials) ReloadMaterial(material);
+        }
+
         bool ReloadAsset(const std::string &_path)
         {
             const std::string path = NormalizeAssetLibraryPath(_path);
@@ -1457,11 +1475,7 @@ namespace Canis
                         if(!shader || !shader->Load(path))return false;
                         shader->GetShader()->Link();
                     }
-                    std::vector<std::string> materials;
-                    for(const auto& [assetPath,assetId]:GetAssetLibrary().assetPath)
-                        if(std::filesystem::path(assetPath).extension()==".material" &&
-                            ResolveShaderPath(YAML::LoadFile(assetPath)["shader"])==path)materials.push_back(assetPath);
-                    for(const auto& material:materials)ReloadMaterial(material);
+                    ReloadGraphMaterials(path);
                     return true;
                 }
                 case MetaFileAsset::FileType::VERTEX:

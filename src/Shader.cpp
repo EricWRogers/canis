@@ -18,6 +18,7 @@
 #include <fstream>
 #include <sstream>
 #include <regex>
+#include <stdexcept>
 #include <cstring>
 #include <cstdlib>
 
@@ -98,6 +99,37 @@ namespace Canis
 
     void Shader::CompileSource(const std::string &vertex, const std::string &fragment, const std::string &name)
     {
+        // A graph edit can be invalid while the user is wiring it. Keep the current
+        // program and all of its uniform locations live until the replacement links.
+        const bool graph = name.ends_with(".shadergraph");
+        if (graph && m_isLinked)
+        {
+            Shader candidate;
+            candidate.m_attributes = m_attributes;
+            candidate.CompileSource(vertex, fragment, name);
+            std::swap(m_programId, candidate.m_programId);
+            std::swap(m_vertexShaderId, candidate.m_vertexShaderId);
+            std::swap(m_fragmentShaderId, candidate.m_fragmentShaderId);
+            std::swap(m_defaultSkinPalette, candidate.m_defaultSkinPalette);
+#if defined(__APPLE__)
+            std::swap(m_defaultScenarioBuffer, candidate.m_defaultScenarioBuffer);
+            std::swap(m_defaultScenarioTexture, candidate.m_defaultScenarioTexture);
+#endif
+            m_path = name;
+            m_numberOfAttributes = candidate.m_numberOfAttributes;
+            m_vertexSource = std::move(candidate.m_vertexSource);
+            m_fragmentSource = std::move(candidate.m_fragmentSource);
+            m_uniformTypes = std::move(candidate.m_uniformTypes);
+            m_locationsCashe.clear();
+            m_uniformValues.clear();
+            m_stereoVariant.reset();
+            m_stereoAttempted = false;
+            m_clipDistance0 = candidate.m_clipDistance0;
+            m_staticBatching = candidate.m_staticBatching;
+            m_gpuSkinning = candidate.m_gpuSkinning;
+            return;
+        }
+
         m_path = name;
         const char* disabledStatic = std::getenv("CANIS_DISABLE_STATIC_SHADER_CAPABILITIES");
         m_clipDistance0 = vertex.find("CANIS_CLIP_DISTANCE_0") != std::string::npos;
@@ -169,6 +201,7 @@ namespace Canis
             expandedFragment.replace(at, shadowMarker.size(), ShadowSamplingGLSL);
         m_fragmentSource=expandedFragment;
         CompileShaderSource(expandedFragment, name+":fragment", m_fragmentShaderId);
+        if (graph) Link();
     }
 
 
@@ -302,6 +335,8 @@ namespace Canis
             glDeleteProgram(m_programId);
             m_programId = 0;
 
+            if (m_path.ends_with(".shadergraph"))
+                throw std::runtime_error("Shader link failed. " + std::string(infoLog.begin(), infoLog.end()));
             Debug::FatalError("Shader failed to link!\nOpengl Error: %s", std::string(infoLog.begin(), infoLog.end()).c_str());
         } else {
             m_isLinked = true;
@@ -544,6 +579,9 @@ namespace Canis
             glGetShaderInfoLog(_id, maxLength, &maxLength, errorLog.data());
 
             glDeleteShader(_id);
+            _id = 0;
+            if (m_path.ends_with(".shadergraph"))
+                throw std::runtime_error(_filePath + "  " + std::string(errorLog.begin(), errorLog.end()));
 
             Debug::FatalError("Shader %s failed to compile\nOpengl Error: %s", _filePath.c_str(), std::string(errorLog.begin(), errorLog.end()).c_str());
             return;

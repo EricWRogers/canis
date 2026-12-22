@@ -129,6 +129,7 @@ struct Delegate
     virtual void DelLink(LinkIndex linkIndex) = 0;
     virtual void DropLink(NodeIndex nodeIndex, SlotIndex slotIndex, bool startedFromInput, const ImVec2& graphPos) {}
     virtual void SelectLink(LinkIndex linkIndex) {}
+    virtual void DrawBackground(ImDrawList *, ImVec2, float) {}
     virtual bool IsLinkSelected(LinkIndex linkIndex) const { return false; }
     
     // user is responsible for clipping

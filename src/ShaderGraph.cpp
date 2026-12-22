@@ -1,3 +1,5 @@
+#include "ShaderGraphPreparation.hpp"
+#include <chrono>
 #include <Canis/ShaderGraph.hpp>
 
 #include <Canis/Yaml.hpp>
@@ -577,7 +579,7 @@ namespace Canis
             if (_node.type == "ProbeReflection")
             {
                 if (_context.stage != ShaderGraphBuildStage::Fragment)
-                    throw std::runtime_error("ProbeReflection is only available in the fragment stage.");
+                    throw std::runtime_error("Node #" + std::to_string(_node.id) + " ProbeReflection is only available in the fragment stage.");
                 const auto normal = BuildLinkExpression(_context, _node.inputA,
                     {ShaderGraphValueType::VEC3, "fragmentNormal"});
                 const auto roughness = BuildLinkExpression(_context, _node.inputB,
@@ -595,7 +597,7 @@ namespace Canis
             else if (_node.type == "SpecularLighting")
             {
                 if (_context.stage != ShaderGraphBuildStage::Fragment)
-                    throw std::runtime_error("SpecularLighting is only available in the fragment stage.");
+                    throw std::runtime_error("Node #" + std::to_string(_node.id) + " SpecularLighting is only available in the fragment stage.");
                 const auto normal = BuildLinkExpression(_context, _node.inputA,
                     {ShaderGraphValueType::VEC3, "normalize(fragmentNormal)"});
                 const auto power = BuildLinkExpression(_context, _node.inputB,
@@ -607,7 +609,7 @@ namespace Canis
             else if (_node.type == "ToonLighting" || _node.type == "Fresnel")
             {
                 if(_context.stage!=ShaderGraphBuildStage::Fragment)
-                    throw std::runtime_error(_node.type+" is only available in the fragment stage.");
+                    throw std::runtime_error("Node #" + std::to_string(_node.id) + " " + _node.type+" is only available in the fragment stage.");
                 auto normal=BuildLinkExpression(_context,_node.inputA,{ShaderGraphValueType::VEC3,"normalize(fragmentNormal)"});
                 auto amount=BuildLinkExpression(_context,_node.inputB,{ShaderGraphValueType::FLOAT,FormatFloatLiteral(_node.floatValue)});
                 if(_node.type=="ToonLighting")
@@ -636,7 +638,7 @@ namespace Canis
             else if (_node.type == "ScreenUV" || _node.type == "SceneColor" || _node.type == "SceneDepthDifference")
             {
                 if (_context.stage != ShaderGraphBuildStage::Fragment)
-                    throw std::runtime_error(_node.type + " is only available in the fragment stage.");
+                    throw std::runtime_error("Node #" + std::to_string(_node.id) + " " + _node.type + " is only available in the fragment stage.");
                 if (_node.type == "ScreenUV")
                     result = {ShaderGraphValueType::VEC2, "sgScreenUV()"};
                 else if (_node.type == "SceneDepthDifference")
@@ -656,14 +658,16 @@ namespace Canis
             else if (_node.type == "ObjectToWorldPosition")
             {
                 if (_context.stage != ShaderGraphBuildStage::Vertex)
-                    throw std::runtime_error("ObjectToWorldPosition is only available in the vertex stage.");
+                    throw std::runtime_error("Node #" + std::to_string(_node.id) + " ObjectToWorldPosition is only available in the vertex stage.");
                 auto p = BuildLinkExpression(_context, _node.inputA, {ShaderGraphValueType::VEC3, "sgPosition"});
                 result = {ShaderGraphValueType::VEC3, "(sgModel * vec4(" + ConvertExpression(p, ShaderGraphValueType::VEC3) + ", 1.0)).xyz"};
             }
-            else if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus")
+            else if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus" || _node.type == "Reroute")
             {
                 auto input = BuildLinkExpression(_context, _node.inputA, {ShaderGraphValueType::FLOAT, "0.0"});
-                if (_node.type == "Length")
+                if (_node.type == "Reroute")
+                    result = input;
+                else if (_node.type == "Length")
                     result = {ShaderGraphValueType::FLOAT, "length(" + input.expression + ")"};
                 else if (_node.type == "Saturate")
                     result = {input.type, "clamp(" + input.expression + ", 0.0, 1.0)"};
@@ -1173,7 +1177,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             if (_existingNode && _existingNode.IsMap())
             {
                 const std::string existingType = _existingNode["type"].as<std::string>("");
-                keepExistingValue = existingType == materialType && _existingNode["value"];
+                keepExistingValue = _property.exposed && existingType == materialType && _existingNode["value"];
             }
 
             uniformNode["value"] = keepExistingValue ? _existingNode["value"] : MakePropertyDefaultValueNode(_property);
@@ -1238,6 +1242,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         else if (_type == "Preview")
         {
             node.title = "Preview";
+            node.previewExpanded = true;
             node.previewMesh = "sphere";
         }
         else if (_type == "Position")
@@ -1298,7 +1303,14 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                     continue;
 
                 ShaderGraphProperty property;
-                property.id = propertyEntry["id"].as<int>(document.nextPropertyId++);
+                property.id = propertyEntry["id"].as<int>(document.nextPropertyId);
+                property.category = propertyEntry["category"].as<std::string>(property.category);
+                property.tooltip = propertyEntry["tooltip"].as<std::string>(property.tooltip);
+                property.exposed = propertyEntry["exposed"].as<bool>(property.exposed);
+                property.ranged = propertyEntry["ranged"].as<bool>(property.ranged);
+                property.hdr = propertyEntry["hdr"].as<bool>(property.hdr);
+                property.minimum = propertyEntry["minimum"].as<float>(property.minimum);
+                property.maximum = propertyEntry["maximum"].as<float>(property.maximum);
                 property.name = propertyEntry["name"].as<std::string>("Property");
                 property.type = StringToPropertyType(propertyEntry["type"].as<std::string>("float"));
                 property.floatValue = propertyEntry["floatValue"].as<float>(1.0f);
@@ -1321,7 +1333,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                     continue;
 
                 ShaderGraphNode node;
-                node.id = nodeEntry["id"].as<int>(document.nextNodeId++);
+                node.id = nodeEntry["id"].as<int>(document.nextNodeId);
                 node.type = nodeEntry["type"].as<std::string>("Color");
                 node.position = nodeEntry["position"].as<Vector2>(Vector2(0.0f));
                 node.floatValue = nodeEntry["floatValue"].as<float>(1.0f);
@@ -1336,6 +1348,9 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                 node.title = nodeEntry["title"].as<std::string>("");
                 node.text = nodeEntry["text"].as<std::string>("");
                 node.previewMesh = nodeEntry["previewMesh"].as<std::string>("sphere");
+                node.previewExpanded = nodeEntry["previewExpanded"].as<bool>(node.type == "Preview");
+                node.group = nodeEntry["group"].as<std::string>(node.group);
+                node.groupColor = nodeEntry["groupColor"].as<Vector3>(node.groupColor);
                 node.previewModelPath = nodeEntry["previewModelPath"].as<std::string>("");
                 node.inputA = DecodeLink(nodeEntry["inputA"]);
                 node.inputB = DecodeLink(nodeEntry["inputB"]);
@@ -1346,8 +1361,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             }
         }
 
-        if (document.nodes.empty())
-            document = MakeDefaultShaderGraphDocument();
+        if (!nodesNode || !nodesNode.IsSequence()) return false;
 
         _document = document;
         return true;
@@ -1368,6 +1382,13 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         {
             YAML::Node propertyEntry(YAML::NodeType::Map);
             propertyEntry["id"] = property.id;
+            propertyEntry["category"] = property.category;
+            propertyEntry["tooltip"] = property.tooltip;
+            propertyEntry["exposed"] = property.exposed;
+            propertyEntry["ranged"] = property.ranged;
+            propertyEntry["hdr"] = property.hdr;
+            propertyEntry["minimum"] = property.minimum;
+            propertyEntry["maximum"] = property.maximum;
             propertyEntry["name"] = property.name;
             propertyEntry["type"] = PropertyTypeToString(property.type);
             propertyEntry["floatValue"] = property.floatValue;
@@ -1399,6 +1420,9 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             nodeEntry["title"] = node.title;
             nodeEntry["text"] = node.text;
             nodeEntry["previewMesh"] = node.previewMesh;
+            nodeEntry["previewExpanded"] = node.previewExpanded;
+            nodeEntry["group"] = node.group;
+            nodeEntry["groupColor"] = node.groupColor;
             nodeEntry["previewModelPath"] = node.previewModelPath;
             nodeEntry["inputA"] = EncodeLink(node.inputA);
             nodeEntry["inputB"] = EncodeLink(node.inputB);
@@ -1419,10 +1443,17 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             return false;
 
         output << root;
-        return true;
+        output.close();
+        return !output.fail();
     }
 
     YAML::Node ResolveShaderGraphMaterial(const YAML::Node &material)
+    {
+        ShaderGraphDocument document;
+        return ResolveGraphInspector(material, document);
+    }
+
+    YAML::Node ResolveGraphInspector(const YAML::Node &material, ShaderGraphDocument &document)
     {
         auto root=YAML::Clone(material);
         auto ref=root["shader"];
@@ -1433,7 +1464,6 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             if(!resolved.empty() && resolved!="Path was not found in AssetLibrary")path=resolved;
         }
         if(std::filesystem::path(path).extension()!=".shadergraph")return root;
-        ShaderGraphDocument document;
         if(!LoadShaderGraphDocument(path,document))return root;
         for(const auto& property:document.properties) {
             auto name=GetShaderGraphPropertyUniformName(property);
@@ -1473,96 +1503,110 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         return WriteTextFile(path+".meta",YAML::Dump(metadata));
     } catch(const std::exception&) { return false; }
 
-    bool GenerateShaderGraphAssets(const std::string &_graphPath, const ShaderGraphDocument &_document, std::string *_errorMessage) try
+    PreparedGraph PrepareGraphSources(const std::string &_graphPath, const ShaderGraphDocument &_document)
     {
+        const auto start = std::chrono::steady_clock::now();
         std::vector<TextureUniformInfo> vertexTextureUniforms = {};
         std::vector<PropertyUniformInfo> vertexPropertyUniforms = {};
         std::vector<TextureUniformInfo> fragmentTextureUniforms = {};
         std::vector<PropertyUniformInfo> fragmentPropertyUniforms = {};
         std::vector<TextureUniformInfo> textureUniforms = {};
         std::vector<PropertyUniformInfo> propertyUniforms = {};
-        const std::string vertexPath = GetShaderGraphGeneratedVertexPath(_graphPath);
-        const std::string fragmentPath = GetShaderGraphGeneratedFragmentPath(_graphPath);
         const std::string materialPath = GetShaderGraphGeneratedMaterialPath(_graphPath);
 
-        const std::string vertexSource = BuildVertexShaderSource(_document, vertexTextureUniforms, vertexPropertyUniforms);
-        const std::string fragmentSource = BuildFragmentShaderSource(_document, fragmentTextureUniforms, fragmentPropertyUniforms);
+        std::string vertexSource = BuildVertexShaderSource(_document, vertexTextureUniforms, vertexPropertyUniforms);
+        std::string fragmentSource = BuildFragmentShaderSource(_document, fragmentTextureUniforms, fragmentPropertyUniforms);
         AppendTextureUniforms(textureUniforms, vertexTextureUniforms);
         AppendTextureUniforms(textureUniforms, fragmentTextureUniforms);
         AppendPropertyUniforms(propertyUniforms, vertexPropertyUniforms);
         AppendPropertyUniforms(propertyUniforms, fragmentPropertyUniforms);
 
-        // Generated sources are derived metadata, never independent authored shader assets.
-        if(!CacheShaderGraphSources(_graphPath,vertexSource,fragmentSource)) {
-            if(_errorMessage)*_errorMessage="Failed to write shader graph metadata.";
-            return false;
-        }
+        PreparedGraph result;
+        result.vertex = std::move(vertexSource);
+        result.fragment = std::move(fragmentSource);
+        result.publish = [_graphPath, materialPath, textureUniforms = std::move(textureUniforms),
+                          propertyUniforms = std::move(propertyUniforms)](const std::string &vertexSource,
+                          const std::string &fragmentSource, std::string *_errorMessage) {
+            // Generated sources are derived metadata, never independent authored shader assets.
+            if(!CacheShaderGraphSources(_graphPath,vertexSource,fragmentSource)) {
+                if(_errorMessage)*_errorMessage="Failed to write shader graph metadata.";
+                return false;
+            }
 
-        YAML::Node materialRoot(YAML::NodeType::Map);
-        if (std::filesystem::exists(materialPath))
-        {
-            YAML::Node loaded = YAML::LoadFile(materialPath);
-            if (loaded && loaded.IsMap())
-                materialRoot = loaded;
-        }
+            YAML::Node materialRoot(YAML::NodeType::Map);
+            if (std::filesystem::exists(materialPath))
+            {
+                YAML::Node loaded = YAML::LoadFile(materialPath);
+                if (loaded && loaded.IsMap())
+                    materialRoot = loaded;
+            }
 
-        YAML::Node shaderNode(YAML::NodeType::Map);
-        shaderNode["path"] = _graphPath;
-        materialRoot["shader"] = shaderNode;
+            YAML::Node shaderNode(YAML::NodeType::Map);
+            shaderNode["path"] = _graphPath;
+            materialRoot["shader"] = shaderNode;
 
-        if (!materialRoot["color"])
-            materialRoot["color"] = Color(1.0f);
-        if (!materialRoot["backFaceCulling"])
-            materialRoot["backFaceCulling"] = true;
+            if (!materialRoot["color"])
+                materialRoot["color"] = Color(1.0f);
+            if (!materialRoot["backFaceCulling"])
+                materialRoot["backFaceCulling"] = true;
 
-        YAML::Node uniformsNode = materialRoot["uniforms"];
-        if (!uniformsNode || !uniformsNode.IsMap())
-            uniformsNode = YAML::Node(YAML::NodeType::Map);
+            YAML::Node uniformsNode = materialRoot["uniforms"];
+            if (!uniformsNode || !uniformsNode.IsMap())
+                uniformsNode = YAML::Node(YAML::NodeType::Map);
 
-        RemoveGeneratedTextureUniforms(uniformsNode);
+            RemoveGeneratedTextureUniforms(uniformsNode);
 
-        std::unordered_set<std::string> activePropertyUniformNames = {};
-        for (const PropertyUniformInfo &uniform : propertyUniforms)
-            activePropertyUniformNames.insert(uniform.uniformName);
-        RemoveStaleGeneratedPropertyUniforms(uniformsNode, activePropertyUniformNames);
+            std::unordered_set<std::string> activePropertyUniformNames = {};
+            for (const PropertyUniformInfo &uniform : propertyUniforms)
+                activePropertyUniformNames.insert(uniform.uniformName);
+            RemoveStaleGeneratedPropertyUniforms(uniformsNode, activePropertyUniformNames);
 
-        for (const TextureUniformInfo &uniform : textureUniforms)
-        {
-            YAML::Node uniformNode(YAML::NodeType::Map);
-            uniformNode["type"] = "texture";
+            for (const TextureUniformInfo &uniform : textureUniforms)
+            {
+                YAML::Node uniformNode(YAML::NodeType::Map);
+                uniformNode["type"] = "texture";
 
-            YAML::Node valueNode(YAML::NodeType::Map);
-            valueNode["path"] = uniform.texturePath;
-            uniformNode["value"] = valueNode;
-            uniformsNode[uniform.uniformName] = uniformNode;
-        }
+                YAML::Node valueNode(YAML::NodeType::Map);
+                valueNode["path"] = uniform.texturePath;
+                uniformNode["value"] = valueNode;
+                uniformsNode[uniform.uniformName] = uniformNode;
+            }
 
-        for (const PropertyUniformInfo &uniform : propertyUniforms)
-        {
-            const YAML::Node existingUniform = uniformsNode[uniform.uniformName];
-            // Unset values inherit graph defaults on load; only authored overrides persist.
-            if(existingUniform)
-                uniformsNode[uniform.uniformName] = MakePropertyUniformNode(uniform.property, existingUniform);
-        }
+            for (const PropertyUniformInfo &uniform : propertyUniforms)
+            {
+                const YAML::Node existingUniform = uniformsNode[uniform.uniformName];
+                // Unset values inherit graph defaults on load; only authored overrides persist.
+                if(existingUniform)
+                    uniformsNode[uniform.uniformName] = MakePropertyUniformNode(uniform.property, existingUniform);
+            }
 
-        if (uniformsNode.size() > 0u)
-            materialRoot["uniforms"] = uniformsNode;
-        else
-            materialRoot.remove("uniforms");
+            if (uniformsNode.size() > 0u)
+                materialRoot["uniforms"] = uniformsNode;
+            else
+                materialRoot.remove("uniforms");
 
-        std::ofstream materialFile(materialPath);
-        if (!materialFile.is_open())
-        {
+            std::ofstream materialFile(materialPath);
+            if (!materialFile.is_open())
+            {
+                if (_errorMessage != nullptr)
+                    *_errorMessage = "Failed to write generated companion material.";
+                return false;
+            }
+
+            materialFile << materialRoot;
+
             if (_errorMessage != nullptr)
-                *_errorMessage = "Failed to write generated companion material.";
-            return false;
-        }
+                _errorMessage->clear();
+            return true;
+        };
+        result.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        return result;
+    }
 
-        materialFile << materialRoot;
-
-        if (_errorMessage != nullptr)
-            _errorMessage->clear();
-        return true;
+    bool GenerateShaderGraphAssets(const std::string &_graphPath, const ShaderGraphDocument &_document, std::string *_errorMessage) try
+    {
+        auto prepared = PrepareGraphSources(_graphPath, _document);
+        return prepared.publish(prepared.vertex, prepared.fragment, _errorMessage);
     }
     catch(const std::exception& error) {
         if(_errorMessage)*_errorMessage=error.what();
@@ -1625,6 +1669,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_type == "Panner") return "Panner";
         if (_type == "Property") return "Property";
         if (_type == "StickyNote") return "Sticky Note";
+        if (_type == "Reroute") return "Reroute";
         if (_type == "Preview") return "Preview";
         return "Node";
     }
@@ -1673,7 +1718,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_node.type == "ObjectToWorldPosition") return {{"input", ShaderGraphValueType::VEC3}};
         if (_node.type == "Dot") return {{"a", ShaderGraphValueType::UNKNOWN}, {"b", ShaderGraphValueType::UNKNOWN}};
         if (_node.type == "SceneColor") return {{"uv", ShaderGraphValueType::VEC2}};
-        if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus")
+        if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus" || _node.type == "Reroute")
             return {{"input", ShaderGraphValueType::UNKNOWN}};
         if (_node.type == "Divide" || _node.type == "Step")
             return {{"a", ShaderGraphValueType::UNKNOWN}, {"b", ShaderGraphValueType::UNKNOWN}};

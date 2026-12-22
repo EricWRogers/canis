@@ -1074,6 +1074,15 @@ namespace Canis
         return true;
     }
 
+    void ShaderAsset::LoadGraphSources(const std::string &path, const std::string &vertex,
+                                        const std::string &fragment, bool instancing, bool deformation)
+    {
+        m_shader->CompileSource(vertex, fragment, path);
+        m_shaderGraph = true;
+        m_graphInstancing = instancing;
+        m_vertexDeformation = deformation;
+    }
+
     bool ShaderAsset::Load(std::string _path)
     {
         m_graphInstancing=false;m_vertexDeformation=true;
@@ -1083,9 +1092,7 @@ namespace Canis
             if(!LoadShaderGraphDocument(_path,document))return false;
             std::string vertex,fragment;
             BuildShaderGraphSources(document,vertex,fragment);
-            m_graphInstancing=document.outputAlpha.nodeId<=0;
-            m_vertexDeformation=document.vertexPosition.nodeId>0;
-            m_shader->CompileSource(vertex,fragment,_path);
+            LoadGraphSources(_path, vertex, fragment, document.outputAlpha.nodeId<=0, document.vertexPosition.nodeId>0);
 #if CANIS_EDITOR
             (void)CacheShaderGraphSources(_path,vertex,fragment);
 #endif

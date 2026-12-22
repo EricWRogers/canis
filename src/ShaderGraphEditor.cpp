@@ -1,4 +1,9 @@
+#include "ShaderGraphPreparation.hpp"
+#include <future>
 #include <Canis/Editor.hpp>
+#include "EditorToolbar.hpp"
+#include "ShaderGraphEditing.hpp"
+#include <cctype>
 
 #include <Canis/AssetManager.hpp>
 #include <Canis/Debug.hpp>
@@ -43,9 +48,41 @@ namespace Canis
             Vector2 graphPosition = Vector2(0.0f);
         };
 
+        struct ShaderGraphResolvedLink
+        {
+            GraphEditor::Link graphLink = {};
+            bool targetsOutput = false;
+            GraphEditor::NodeIndex targetNodeIndex = kInvalidGraphNodeIndex;
+            std::string targetPinName = {};
+        };
+
         struct ShaderGraphEditorViewState
         {
             bool fitted = false;
+            bool blackboard = true, minimap = true, live = true, snap = false;
+            bool loaded = false, dirty = false, generate = false, restoring = false, gesture = false;
+            int inspected = -1, mesh = 0;
+            float yaw = 0, pitch = 0, scale = 1;
+            bool complexity = false;
+            std::string snippet;
+            bool error = false;
+            int contextId = -1;
+            int revision = 0, preparing = -1;
+            bool force = false, pending = false;
+            std::future<PreparedGraph> job;
+            std::string lastVertex, lastFragment;
+            double prepareMs = -1;
+            std::string status, query, filter, find, vertex, fragment, sourceError;
+            double lastEdit = -1;
+            std::filesystem::file_time_type stamp{};
+            GraphEditing::History history;
+            GraphEditing::Selection selected;
+            std::vector<ShaderGraphNode> clipboard;
+            ShaderGraphDocument cached;
+            ImVec2 previousSize{};
+            std::vector<ShaderGraphResolvedLink> links;
+            bool linksDirty = true;
+
             GraphEditor::Options options = {};
             GraphEditor::ViewState viewState = {};
             ImVec2 contextMousePos = ImVec2(0.0f, 0.0f);
@@ -57,7 +94,11 @@ namespace Canis
         struct ShaderGraphRenderedPreviewCacheEntry
         {
             RenderTarget renderTarget = {};
-            std::filesystem::file_time_type graphTimestamp = std::filesystem::file_time_type::min();
+            int revision = -1;
+            double lastDraw = -1;
+            bool failed = false;
+            std::string vertex, fragment, message;
+            int requested = -1;
         };
 
         std::unordered_map<std::string, ShaderGraphRenderedPreviewCacheEntry> g_shaderGraphRenderedPreviewCache = {};
@@ -291,6 +332,7 @@ namespace Canis
 
         ShaderGraphDocument BuildShaderGraphPreviewDocument(const ShaderGraphDocument &_document, const ShaderGraphNode &_previewNode)
         {
+            if (_previewNode.id == -2) return GraphEditing::previewBranch(_document);
             ShaderGraphDocument previewDocument = _document;
             const ShaderGraphLink previewLink = GetShaderGraphNodeInputLink(_previewNode, "input");
             const ShaderGraphValueType previewType = ResolveShaderGraphLinkOutputType(_document, previewLink);
@@ -310,7 +352,7 @@ namespace Canis
 
             previewDocument.outputColor = colorLink;
             previewDocument.outputAlpha = ShaderGraphLink{ .nodeId = alphaNode.id, .slot = "value" };
-            return previewDocument;
+            return GraphEditing::previewBranch(previewDocument);
         }
 
         std::string GetShaderGraphPreviewTempGraphPath(const std::string &_graphPath, const int _nodeId)
@@ -397,55 +439,48 @@ namespace Canis
             if (!previewLink.IsValid())
                 return false;
 
-            std::error_code timeError = {};
-            const std::filesystem::file_time_type graphTimestamp =
-                std::filesystem::exists(_graphPath)
-                    ? std::filesystem::last_write_time(_graphPath, timeError)
-                    : std::filesystem::file_time_type::min();
+            const auto &state = g_shaderGraphEditorViewStates.at(_graphPath);
             const std::string previewGraphPath = GetShaderGraphPreviewTempGraphPath(_graphPath, _previewNode.id);
             ShaderGraphRenderedPreviewCacheEntry &cacheEntry = g_shaderGraphRenderedPreviewCache[previewGraphPath];
 
-            if (cacheEntry.graphTimestamp == graphTimestamp &&
-                std::filesystem::exists(GetShaderGraphGeneratedMaterialPath(previewGraphPath)))
+            if (cacheEntry.revision == state.revision) return !cacheEntry.failed;
+            // Only one cold shader per frame, even after expanding a whole graph.
+            static int preparedFrame = -1;
+            if (preparedFrame == ImGui::GetFrameCount() || state.generate || state.job.valid()) return false;
+            preparedFrame = ImGui::GetFrameCount();
+            cacheEntry.revision = state.revision;
+            cacheEntry.failed = true;
+            cacheEntry.message.clear();
+            try
             {
-                return true;
-            }
+                const auto preview = BuildShaderGraphPreviewDocument(_document, _previewNode);
+                auto output = PrepareGraphSources(previewGraphPath, preview);
+                if (!SaveShaderGraphDocument(previewGraphPath, preview) ||
+                    !output.publish(output.vertex, output.fragment, &cacheEntry.message)) return false;
 
-            std::string errorMessage = {};
-            if(!SaveShaderGraphDocument(previewGraphPath,BuildShaderGraphPreviewDocument(_document,_previewNode)))return false;
-            if (!GenerateShaderGraphAssets(previewGraphPath, BuildShaderGraphPreviewDocument(_document, _previewNode), &errorMessage))
+                const int id = AssetManager::GetID(previewGraphPath);
+                if (id < 0)
+                {
+                    if (AssetManager::LoadShader(previewGraphPath) < 0) return false;
+                }
+                else if (output.vertex != cacheEntry.vertex || output.fragment != cacheEntry.fragment)
+                {
+                    auto *shader = AssetManager::Get<ShaderAsset>(id);
+                    if (!shader) return false;
+                    shader->LoadGraphSources(previewGraphPath, output.vertex, output.fragment,
+                                             preview.outputAlpha.nodeId <= 0, preview.vertexPosition.nodeId > 0);
+                }
+                cacheEntry.vertex = std::move(output.vertex);
+                cacheEntry.fragment = std::move(output.fragment);
+                (void)AssetManager::ReloadMaterial(GetShaderGraphGeneratedMaterialPath(previewGraphPath));
+            }
+            catch (const std::exception &e)
             {
-                if (!errorMessage.empty())
-                    Debug::Warning("%s", errorMessage.c_str());
+                cacheEntry.message = e.what();
                 return false;
             }
-
-            std::filesystem::path shaderBasePath(previewGraphPath);
-
-            if (const int shaderId = AssetManager::GetID(shaderBasePath.string()); shaderId >= 0)
-            {
-                if (ShaderAsset *shaderAsset = AssetManager::Get<ShaderAsset>(shaderId))
-                {
-                    shaderAsset->Load(shaderBasePath.string());
-                    if (!shaderAsset->GetShader()->IsLinked())
-                        shaderAsset->GetShader()->Link();
-                }
-            }
-            else
-            {
-                const int loadedShaderId = AssetManager::LoadShader(shaderBasePath.string());
-                if (loadedShaderId >= 0)
-                {
-                    if (ShaderAsset *shaderAsset = AssetManager::Get<ShaderAsset>(loadedShaderId))
-                    {
-                        if (!shaderAsset->GetShader()->IsLinked())
-                            shaderAsset->GetShader()->Link();
-                    }
-                }
-            }
-
-            (void)AssetManager::ReloadMaterial(GetShaderGraphGeneratedMaterialPath(previewGraphPath));
-            cacheEntry.graphTimestamp = graphTimestamp;
+            cacheEntry.failed = false;
+            cacheEntry.lastDraw = -1;
             return true;
         }
 
@@ -464,6 +499,33 @@ namespace Canis
             if (!EnsureShaderGraphPreviewAssetsCurrent(_graphPath, _document, _previewNode))
                 return false;
 
+            auto &cached = g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_graphPath, _previewNode.id)];
+            if (cached.lastDraw >= 0 && cached.renderTarget.colorTexture &&
+                (!g_shaderGraphEditorViewStates.at(_graphPath).live || ImGui::GetTime() - cached.lastDraw < 1.0 / 24.0))
+            {
+                _outTextureId = cached.renderTarget.colorTexture;
+                return true;
+            }
+            // Give overdue visible nodes priority even at frame rates below the preview rate.
+            static int frame = -1, draws = 0;
+            static double deadline = 0;
+            if (frame != ImGui::GetFrameCount())
+            {
+                frame = ImGui::GetFrameCount();
+                draws = 0;
+                std::vector<double> due;
+                for (auto &[key, entry] : g_shaderGraphRenderedPreviewCache)
+                    if (entry.requested == frame-1) due.push_back(entry.lastDraw);
+                std::sort(due.begin(),due.end());
+                deadline = due.size() > 4 ? due[3] : ImGui::GetTime();
+            }
+            cached.requested = frame;
+            if (draws >= 4 || cached.lastDraw > deadline)
+            {
+                _outTextureId = cached.lastDraw < 0 ? 0 : cached.renderTarget.colorTexture;
+                return _outTextureId != 0;
+            }
+            ++draws;
             ModelAsset *model = ResolveShaderGraphPreviewModel(_previewNode);
             if (model == nullptr)
                 return false;
@@ -523,7 +585,14 @@ namespace Canis
                 ? Vector3(0.0f, 0.0f, 2.1f)
                 : Vector3(0.0f, 0.15f, 2.7f);
             const Matrix4 view = glm::lookAt(cameraPosition, Vector3(0.0f), Vector3(0.0f, 1.0f, 0.0f));
-            const Matrix4 modelMatrix = BuildShaderGraphPreviewModelMatrix(*model, _previewNode);
+            Matrix4 modelMatrix = BuildShaderGraphPreviewModelMatrix(*model, _previewNode);
+            if (_previewNode.id == -2)
+            {
+                auto &state = g_shaderGraphEditorViewStates.at(_graphPath);
+                Matrix4 orbit = glm::rotate(Matrix4(1.f), state.pitch, Vector3(1,0,0));
+                orbit = glm::rotate(orbit, state.yaw, Vector3(0,1,0));
+                modelMatrix = glm::scale(orbit, Vector3(state.scale)) * modelMatrix;
+            }
 
             shader->Use();
             shader->SetMat4("P", projection);
@@ -547,6 +616,7 @@ namespace Canis
             glDisable(GL_CULL_FACE);
             glDisable(GL_DEPTH_TEST);
 
+            cacheEntry.lastDraw = ImGui::GetTime();
             _outTextureId = cacheEntry.renderTarget.colorTexture;
             return _outTextureId != 0;
         }
@@ -558,8 +628,8 @@ namespace Canis
             const ShaderGraphDocument &_document,
             const ShaderGraphNode &_previewNode)
         {
-            const int previewWidth = std::max(32, static_cast<int>(std::round(_previewRect.GetWidth())));
-            const int previewHeight = std::max(32, static_cast<int>(std::round(_previewRect.GetHeight())));
+            const int previewWidth = 256;
+            const int previewHeight = 256;
             unsigned int textureId = 0;
             if (!RenderShaderGraphPreviewToTexture(_graphPath, _document, _previewNode, previewWidth, previewHeight, textureId))
                 return false;
@@ -1327,7 +1397,7 @@ shader_graph_preview_footer:
             if (_node.type == "SceneDepthDifference") return ShaderGraphTemplate_SceneDepthDifference;
             if (_node.type == "Length") return ShaderGraphTemplate_Length;
             if (_node.type == "Saturate") return ShaderGraphTemplate_Saturate;
-            if (_node.type == "OneMinus") return ShaderGraphTemplate_OneMinus;
+            if (_node.type == "OneMinus" || _node.type == "Reroute") return ShaderGraphTemplate_OneMinus;
             if (_node.type == "Divide") return ShaderGraphTemplate_Divide;
             if (_node.type == "Step") return ShaderGraphTemplate_Step;
             if(_node.type=="ToonLighting")return ShaderGraphTemplate_ToonLighting;
@@ -1373,10 +1443,18 @@ shader_graph_preview_footer:
             return ShaderGraphTemplate_Color;
         }
 
+        bool HasInlinePreview(const ShaderGraphNode &node)
+        {
+            return node.type != "StickyNote" && node.type != "Reroute" &&
+                   node.type != "ObjectToWorldPosition" && node.type != "LocalPosition";
+        }
+
         ImVec2 GetShaderGraphNodeSize(const ShaderGraphNode &_node)
         {
             const float baseWidth = std::max(240.0f, ImGui::GetFontSize() * 12.0f);
-            const float baseHeight = std::max(132.0f, ImGui::GetFontSize() * 6.2f);
+            const float baseHeight = std::max(132.0f, ImGui::GetFontSize() * 6.2f) +
+                                     (HasInlinePreview(_node) && _node.previewExpanded ? 46.f : 0.f);
+            if (_node.type == "Reroute") return ImVec2(134, 72);
 
             if (_node.type == "Texture2D")
                 return ImVec2(baseWidth + 38.0f, baseHeight + 34.0f);
@@ -1394,6 +1472,7 @@ shader_graph_preview_footer:
                 return ImVec2(baseWidth + 12.0f, baseHeight + 10.0f);
             if (_node.type == "StickyNote")
                 return ImVec2(std::max(280.0f, ImGui::GetFontSize() * 14.0f), std::max(176.0f, ImGui::GetFontSize() * 8.0f));
+            if (_node.type == "Preview" && !_node.previewExpanded) return ImVec2(260, 94);
             if (_node.type == "Preview")
                 return ImVec2(std::max(260.0f, ImGui::GetFontSize() * 12.5f), std::max(248.0f, ImGui::GetFontSize() * 12.0f));
 
@@ -1480,14 +1559,6 @@ shader_graph_preview_footer:
             return _graphPath;
         }
 
-        struct ShaderGraphResolvedLink
-        {
-            GraphEditor::Link graphLink = {};
-            bool targetsOutput = false;
-            GraphEditor::NodeIndex targetNodeIndex = kInvalidGraphNodeIndex;
-            std::string targetPinName = {};
-        };
-
         class ShaderGraphGraphDelegate final : public GraphEditor::Delegate
         {
         public:
@@ -1499,6 +1570,7 @@ shader_graph_preview_footer:
                 bool &_semanticChanged)
                 : m_graphPath(_graphPath)
                 , m_document(_document)
+                , m_state(g_shaderGraphEditorViewStates.at(_graphPath))
                 , m_selectedNodeId(_selectedNodeId)
                 , m_documentChanged(_documentChanged)
                 , m_semanticChanged(_semanticChanged)
@@ -1512,41 +1584,106 @@ shader_graph_preview_footer:
 
             void SelectNode(GraphEditor::NodeIndex _nodeIndex, bool _selected) override
             {
-                if (!_selected)
+                auto *node = GetNodeByIndex(_nodeIndex);
+                int id = node                                  ? node->id
+                         : IsVertexOutputNodeIndex(_nodeIndex) ? kShaderGraphVertexOutputSelectionId
+                                                               : kShaderGraphFragmentOutputSelectionId;
+                if (_selected)
                 {
-                    if (IsFragmentOutputNodeIndex(_nodeIndex) && m_selectedNodeId == kShaderGraphFragmentOutputSelectionId)
-                        m_selectedNodeId = -1;
-                    else if (IsVertexOutputNodeIndex(_nodeIndex) && m_selectedNodeId == kShaderGraphVertexOutputSelectionId)
-                        m_selectedNodeId = -1;
-
-                    ShaderGraphNode *node = GetNodeByIndex(_nodeIndex);
-                    if (node != nullptr && m_selectedNodeId == node->id)
-                        m_selectedNodeId = -1;
-                    return;
+                    if (id < 0)
+                        m_state.selected.clear();
+                    else
+                        m_state.selected.insert(id);
+                    m_selectedNodeId = id;
                 }
-
-                if (IsFragmentOutputNodeIndex(_nodeIndex))
-                    m_selectedNodeId = kShaderGraphFragmentOutputSelectionId;
-                else if (IsVertexOutputNodeIndex(_nodeIndex))
-                    m_selectedNodeId = kShaderGraphVertexOutputSelectionId;
-                else if (ShaderGraphNode *node = GetNodeByIndex(_nodeIndex))
-                    m_selectedNodeId = node->id;
+                else
+                {
+                    m_state.selected.erase(id);
+                    if (m_selectedNodeId == id)
+                        m_selectedNodeId = m_state.selected.empty() ? -1 : *m_state.selected.begin();
+                }
             }
 
-            void MoveSelectedNodes(const ImVec2 _delta) override
+            void MoveSelectedNodes(const ImVec2 delta) override
             {
-                if (m_selectedNodeId < 0)
-                    return;
+                for (auto &node : m_document.nodes)
+                    if (m_state.selected.contains(node.id))
+                    {
+                        node.position += Vector2(delta.x, delta.y);
+                        m_documentChanged = true;
+                    }
+            }
 
-                if (ShaderGraphNode *node = FindShaderGraphNode(m_document, m_selectedNodeId))
+            void SelectLink(GraphEditor::LinkIndex index) override
+            {
+                if (!ImGui::IsMouseDoubleClicked(0)) return;
+                const auto wire = GetLink(index);
+                auto source = GetNodeByIndex(wire.mInputNodeIndex);
+                if (!source) return;
+                auto pins = GetShaderGraphNodeOutputPins(*source);
+                if (wire.mInputSlotIndex >= pins.size()) return;
+                auto route = CreateShaderGraphNode("Reroute", m_document.nextNodeId++, Vector2(0));
+                route.inputA = {source->id, pins[wire.mInputSlotIndex].name};
+                const auto mouse = ImGui::GetMousePos();
+                route.position = Vector2(mouse.x-origin.x, mouse.y-origin.y) / m_state.viewState.mFactor - Vector2(67,36);
+                const auto idx = m_document.nodes.size();
+                m_document.nodes.push_back(route);
+                // The two stage outputs follow the document nodes in the delegate.
+                AddLink(idx, 0, wire.mOutputNodeIndex + (wire.mOutputNodeIndex >= idx), wire.mOutputSlotIndex);
+                m_state.selected = {route.id};
+                m_selectedNodeId = route.id;
+            }
+
+            ImVec2 origin;
+            void DrawBackground(ImDrawList *list, ImVec2 offset, float zoom) override
+            {
+                origin = offset;
+                struct Frame { ImRect rect; Vector3 tint; };
+                std::map<std::string, Frame> frames;
+                for (const auto &n : m_document.nodes)
                 {
-                    node->position.x += _delta.x;
-                    node->position.y += _delta.y;
-                    m_documentChanged = true;
+                    if (n.group.empty() && !m_state.complexity && !m_state.error) continue;
+                    ImVec2 min(offset.x + n.position.x*zoom, offset.y + n.position.y*zoom);
+                    auto size = GetShaderGraphNodeSize(n);
+                    ImRect bounds(min, ImVec2(min.x+size.x*zoom,min.y+size.y*zoom));
+                    if (!n.group.empty())
+                    {
+                        auto [it, inserted] = frames.try_emplace(n.group, Frame{bounds,n.groupColor});
+                        if (!inserted) it->second.rect.Add(bounds);
+                    }
+                    if (m_state.complexity)
+                    {
+                        bool expensive = n.type.find("Noise") != std::string::npos || n.type.find("Lighting") != std::string::npos;
+                        bool sample = n.type == "Texture2D" || n.type == "SceneColor" || n.type == "ProbeReflection" ||
+                                      (n.type == "Property" && n.propertyType == ShaderGraphPropertyType::TEXTURE);
+                        bounds.Expand(3);
+                        list->AddRect(bounds.Min,bounds.Max, expensive ? IM_COL32(255,147,65,245) :
+                                      sample ? IM_COL32(74,172,255,245) : IM_COL32(100,201,151,190),6,0,3);
+                    }
+                    if (m_state.error && m_state.status.starts_with("Node #" + std::to_string(n.id) + " "))
+                    {
+                        bounds.Expand(5);
+                        list->AddRect(bounds.Min,bounds.Max,IM_COL32(255,84,87,255),6,0,4);
+                        list->AddText(ImVec2(min.x,min.y-25),IM_COL32(255,140,139,255),m_state.status.c_str());
+                    }
+                }
+                for (const auto &[name,frame] : frames)
+                {
+                    auto rect = frame.rect;
+                    rect.Expand(12*zoom);
+                    rect.Min.y -= 25*zoom;
+                    auto color = [&](float alpha) { return ImGui::ColorConvertFloat4ToU32(
+                        ImVec4(frame.tint.x,frame.tint.y,frame.tint.z,alpha)); };
+                    list->AddRectFilled(rect.Min,rect.Max,color(.14f),8);
+                    list->AddRect(rect.Min,rect.Max,color(.8f),8,0,2);
+                    list->AddText(ImGui::GetFont(),std::max(10.f,16*zoom),ImVec2(rect.Min.x+6,rect.Min.y+3),
+                                  color(1),name.c_str());
                 }
             }
 
-            void AddLink(GraphEditor::NodeIndex _sourceNodeIndex, GraphEditor::SlotIndex _sourceOutputSlotIndex, GraphEditor::NodeIndex _targetNodeIndex, GraphEditor::SlotIndex _targetInputSlotIndex) override
+            void AddLink(GraphEditor::NodeIndex _sourceNodeIndex, GraphEditor::SlotIndex _sourceOutputSlotIndex,
+                         GraphEditor::NodeIndex _targetNodeIndex,
+                         GraphEditor::SlotIndex _targetInputSlotIndex) override
             {
                 // ImGuizmo's GraphEditor stores the source/output-side node in the
                 // fields named "input" and the target/input-side node in the fields
@@ -1600,12 +1737,13 @@ shader_graph_preview_footer:
                 }
 
                 m_documentChanged = true;
+                m_state.linksDirty = true;
                 m_semanticChanged = true;
             }
 
             void DelLink(GraphEditor::LinkIndex _linkIndex) override
             {
-                const std::vector<ShaderGraphResolvedLink> links = BuildLinks();
+                const auto &links = Links();
                 if (_linkIndex >= links.size())
                     return;
 
@@ -1635,6 +1773,7 @@ shader_graph_preview_footer:
                 }
 
                 m_documentChanged = true;
+                m_state.linksDirty = true;
                 m_semanticChanged = true;
             }
 
@@ -1682,10 +1821,60 @@ shader_graph_preview_footer:
                     return;
                 }
 
-                const ShaderGraphNode *node = GetNodeByIndex(_nodeIndex);
+                ShaderGraphNode *node = GetNodeByIndex(_nodeIndex);
                 if (node == nullptr)
                     return;
 
+                if (HasInlinePreview(*node) && _zoom >= .45f)
+                {
+                    const float h = 22.f * _zoom;
+                    ImRect bar(ImVec2(_rectangle.Min.x, _rectangle.Max.y - h), _rectangle.Max);
+                    bool hover = ImGui::IsItemHovered() && bar.Contains(ImGui::GetMousePos());
+                    _drawList->AddRectFilled(bar.Min, bar.Max, hover ? IM_COL32(74,106,140,255) : IM_COL32(22,29,40,185), 4);
+                    const float size = 14.f * _zoom;
+                    _drawList->AddText(ImGui::GetFont(), size, ImVec2(bar.GetCenter().x - 35*_zoom, bar.Min.y + 3*_zoom),
+                                       IM_COL32(227,235,248,255), node->previewExpanded ? "-  Preview" : "+  Preview");
+                    if (node->previewExpanded && node->type != "Preview")
+                    {
+                        const float side = std::min(bar.GetWidth(), 88.f * _zoom);
+                        ImRect box(ImVec2(bar.GetCenter().x-side/2, bar.Min.y-side-3), ImVec2(bar.GetCenter().x+side/2, bar.Min.y-3));
+                        if (ImGui::IsRectVisible(box.Min, box.Max))
+                        {
+                            auto preview = CreateShaderGraphNode("Preview", node->id, node->position);
+                            preview.previewMesh = "plane";
+                            auto pins = GetShaderGraphNodeOutputPins(*node);
+                            if (!pins.empty()) preview.inputA = {node->id, pins.front().name};
+                            _drawList->AddRectFilled(box.Min, box.Max, IM_COL32(23,28,36,255), 3);
+                            if (!DrawShaderGraphRenderedPreview(_drawList, box, m_graphPath, m_document, preview))
+                            {
+                                const auto &entry = g_shaderGraphRenderedPreviewCache.at(GetShaderGraphPreviewTempGraphPath(m_graphPath,node->id));
+                                _drawList->AddText(ImGui::GetFont(), size, box.Min, IM_COL32(220,225,234,255),
+                                                   entry.failed ? "Unavailable" : "Queued...");
+                                if (entry.failed && box.Contains(ImGui::GetMousePos()) && !entry.message.empty())
+                                    ImGui::SetTooltip("%s", entry.message.c_str());
+                            }
+                        }
+                    }
+                    if (node->type == "Preview") _rectangle.Max.y = bar.Min.y - 2;
+                    else if (node->previewExpanded) _rectangle.Max.y = bar.Min.y - 92.f * _zoom;
+                    else _rectangle.Max.y = bar.Min.y;
+                    if (hover && ImGui::IsMouseClicked(0))
+                    {
+                        node->previewExpanded = !node->previewExpanded;
+                        m_documentChanged = true;
+                    }
+                }
+
+                if (node->type == "Preview" && (!node->previewExpanded || _zoom < .45f)) return;
+                if (node->type != "Preview" && node->previewExpanded && HasInlinePreview(*node) && _zoom >= .45f)
+                {
+                    const auto *prop = FindShaderGraphProperty(m_document, node->propertyId);
+                    auto pins = GetShaderGraphNodeOutputPins(*node);
+                    DrawShaderGraphNodeText(_drawList, _rectangle, cursor,
+                                            prop ? prop->name : pins.empty() ? "Output" : pins.front().name,
+                                            IM_COL32(223,232,245,255), _zoom);
+                    return;
+                }
                 auto drawLine = [&](const std::string &_text, ImU32 _color) -> void
                 {
                     (void)DrawShaderGraphNodeText(_drawList, _rectangle, cursor, _text, _color, _zoom);
@@ -1889,18 +2078,18 @@ shader_graph_preview_footer:
                     GetShaderGraphNodeDisplayName(node->type),
                     GetShaderGraphTemplateIndex(*node),
                     ImRect(ImVec2(node->position.x, node->position.y), ImVec2(node->position.x + size.x, node->position.y + size.y)),
-                    m_selectedNodeId == node->id
+                    m_state.selected.contains(node->id)
                 };
             }
 
             const size_t GetLinkCount() override
             {
-                return BuildLinks().size();
+                return Links().size();
             }
 
             const GraphEditor::Link GetLink(GraphEditor::LinkIndex _index) override
             {
-                return BuildLinks()[_index].graphLink;
+                return Links().at(_index).graphLink;
             }
 
             GraphEditor::NodeIndex GetContextNodeIndex() const
@@ -2185,6 +2374,16 @@ shader_graph_preview_footer:
 
             const std::string &m_graphPath;
             ShaderGraphDocument &m_document;
+            ShaderGraphEditorViewState &m_state;
+            const std::vector<ShaderGraphResolvedLink> &Links()
+            {
+                if (m_state.linksDirty)
+                {
+                    m_state.links = BuildLinks();
+                    m_state.linksDirty = false;
+                }
+                return m_state.links;
+            }
             int &m_selectedNodeId;
             bool &m_documentChanged;
             bool &m_semanticChanged;
@@ -2346,10 +2545,49 @@ shader_graph_preview_footer:
         bool DrawShaderGraphPropertyValueEditor(ShaderGraphProperty &_property)
         {
             bool changed = false;
+            changed |= ImGui::InputText("Category", &_property.category);
+            changed |= ImGui::InputText("Tooltip", &_property.tooltip);
+            changed |= ImGui::Checkbox("Exposed", &_property.exposed);
+            ImGui::SetItemTooltip("Allow materials to override the graph default");
+            if (_property.type == ShaderGraphPropertyType::COLOR)
+                changed |= ImGui::Checkbox("HDR", &_property.hdr);
+            if (_property.type == ShaderGraphPropertyType::FLOAT)
+            {
+                if (ImGui::Checkbox("Range", &_property.ranged))
+                {
+                    changed = true;
+                    _property.minimum = std::min(_property.minimum, _property.floatValue);
+                    _property.maximum = std::max(_property.maximum, _property.floatValue);
+                }
+                if (_property.ranged)
+                {
+                    changed |= ImGui::DragFloat("Min", &_property.minimum, .01f);
+                    changed |= ImGui::DragFloat("Max", &_property.maximum, .01f);
+                    _property.maximum = std::max(_property.minimum + .001f, _property.maximum);
+                    _property.floatValue = std::clamp(_property.floatValue, _property.minimum, _property.maximum);
+                }
+            }
+            if (ImGui::SmallButton("Reset default"))
+            {
+                _property.floatValue = _property.ranged ? std::clamp(1.f, _property.minimum, _property.maximum) : 1.f;
+                _property.vec2Value = Vector2(1.f);
+                _property.vec3Value = Vector3(1.f);
+                _property.vec4Value = Vector4(1.f);
+                _property.colorValue = Color(1.f);
+                _property.texturePath.clear();
+                changed = true;
+            }
+            if (_property.type == ShaderGraphPropertyType::VEC4 || _property.type == ShaderGraphPropertyType::VEC3)
+            {
+                ImGui::TextDisabled("Default");
+                ImGui::SetNextItemWidth(-1.f);
+            }
             if (_property.type == ShaderGraphPropertyType::FLOAT)
             {
                 float value = _property.floatValue;
-                if (ImGui::DragFloat("Default", &value, 0.01f))
+                if (_property.ranged ? ImGui::SliderFloat("Default", &value, _property.minimum, _property.maximum,
+                                                          "%.3f", ImGuiSliderFlags_AlwaysClamp)
+                                     : ImGui::DragFloat("Default", &value, 0.01f))
                 {
                     _property.floatValue = value;
                     changed = true;
@@ -2367,7 +2605,7 @@ shader_graph_preview_footer:
             else if (_property.type == ShaderGraphPropertyType::VEC3)
             {
                 Vector3 value = _property.vec3Value;
-                if (ImGui::DragFloat3("Default", &value[0], 0.01f))
+                if (ImGui::DragFloat3("##Default", &value[0], 0.01f, 0.f, 0.f, "%.2f"))
                 {
                     _property.vec3Value = value;
                     changed = true;
@@ -2376,7 +2614,7 @@ shader_graph_preview_footer:
             else if (_property.type == ShaderGraphPropertyType::VEC4)
             {
                 Vector4 value = _property.vec4Value;
-                if (ImGui::DragFloat4("Default", &value[0], 0.01f))
+                if (ImGui::DragFloat4("##Default", &value[0], 0.01f, 0.f, 0.f, "%.2f"))
                 {
                     _property.vec4Value = value;
                     changed = true;
@@ -2385,7 +2623,8 @@ shader_graph_preview_footer:
             else if (_property.type == ShaderGraphPropertyType::COLOR)
             {
                 Color value = _property.colorValue;
-                if (ImGui::ColorEdit4("Default", &value[0], ImGuiColorEditFlags_Float))
+                const auto flags = ImGui::CalcItemWidth() < 208.f ? ImGuiColorEditFlags_NoInputs : ImGuiColorEditFlags_Float;
+                if (ImGui::ColorEdit4("Default", &value[0], flags | (_property.hdr ? ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float : 0)))
                 {
                     _property.colorValue = value;
                     changed = true;
@@ -2394,7 +2633,7 @@ shader_graph_preview_footer:
             else if (_property.type == ShaderGraphPropertyType::TEXTURE)
             {
                 const std::string textureLabel = GetTexturePathLabel(_property.texturePath);
-                (void)ImGui::Button(textureLabel.c_str(), ImVec2(180.0f, 0.0f));
+                (void)ImGui::Button(textureLabel.c_str(), ImVec2(std::max(60.f,ImGui::GetContentRegionAvail().x-61.f), 0.0f));
                 if (AcceptShaderGraphTextureDrop(_property.texturePath))
                     changed = true;
 
@@ -2416,42 +2655,57 @@ shader_graph_preview_footer:
             return Vector2(graphX, graphY);
         }
 
-        void DrawShaderGraphBlackboard(
-            ShaderGraphDocument &_document,
-            const ImVec2 &_canvasSize,
-            const GraphEditor::ViewState &_viewState,
-            int &_selectedNodeId,
-            bool &_documentChanged,
-            bool &_semanticChanged)
+        bool MatchesGraphQuery(std::string label, std::string query)
         {
-            ImGui::TextUnformatted("Blackboard");
-            ImGui::TextDisabled("Custom uniforms");
-            ImGui::Separator();
-
-            auto addPropertyButton = [&](ShaderGraphPropertyType _type, const char *_label) -> void
-            {
-                if (ImGui::SmallButton(_label))
-                {
-                    ShaderGraphProperty property = CreateShaderGraphProperty(
-                        _type,
-                        _document.nextPropertyId++,
-                        std::string("New ") + GetShaderGraphPropertyTypeDisplayName(_type));
-                    _document.properties.push_back(property);
-                    _documentChanged = true;
-                    _semanticChanged = true;
-                }
+            auto normalize = [](std::string &s) {
+                for (char &c : s)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                std::erase(s, ' ');
             };
+            normalize(label);
+            normalize(query);
+            return label.find(query) != std::string::npos;
+        }
 
-            addPropertyButton(ShaderGraphPropertyType::FLOAT, "+ Float");
-            ImGui::SameLine();
-            addPropertyButton(ShaderGraphPropertyType::VEC2, "+ Vec2");
-            addPropertyButton(ShaderGraphPropertyType::VEC3, "+ Vec3");
-            ImGui::SameLine();
-            addPropertyButton(ShaderGraphPropertyType::VEC4, "+ Vec4");
-            addPropertyButton(ShaderGraphPropertyType::COLOR, "+ Color");
-            ImGui::SameLine();
-            addPropertyButton(ShaderGraphPropertyType::TEXTURE, "+ Texture");
+        std::string NodeLabel(const ShaderGraphDocument &doc, const ShaderGraphNode &node)
+        {
+            std::string result = GetShaderGraphNodeDisplayName(node.type);
+            if (node.type == "Property")
+                if (auto *p = FindShaderGraphProperty(doc, node.propertyId)) result += " / " + p->name;
+            if (!node.title.empty()) result += " / " + node.title;
+            return result;
+        }
 
+        void DrawShaderGraphBlackboard(ShaderGraphDocument &_document, const ImVec2 &_canvasSize,
+                                       const GraphEditor::ViewState &_viewState, int &_selectedNodeId,
+                                       bool &_documentChanged, bool &_semanticChanged, std::string &filter, bool &expanded)
+        {
+            ImGui::AlignTextToFramePadding();
+            if (ImGui::ArrowButton("##collapseParameters", ImGuiDir_Left)) expanded = false;
+            ImGui::SetItemTooltip("Collapse parameters  (B)");
+            ImGui::SameLine();
+            ImGui::Text("Parameters  %zu", _document.properties.size());
+            ImGui::SameLine();
+            if (ImGui::Button("+ Add")) ImGui::OpenPopup("New property");
+            if (ImGui::BeginPopup("New property"))
+            {
+                for (auto type : {ShaderGraphPropertyType::FLOAT, ShaderGraphPropertyType::VEC2,
+                                  ShaderGraphPropertyType::VEC3, ShaderGraphPropertyType::VEC4,
+                                  ShaderGraphPropertyType::COLOR, ShaderGraphPropertyType::TEXTURE})
+                {
+                    auto label = GetShaderGraphPropertyTypeDisplayName(type);
+                    if (ImGui::MenuItem(label))
+                    {
+                        _document.properties.push_back(CreateShaderGraphProperty(type, _document.nextPropertyId++,
+                                                                                 std::string("New ") + label));
+                        filter.clear();
+                        _documentChanged = _semanticChanged = true;
+                    }
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##properties", "Filter properties...", &filter);
             ImGui::Separator();
 
             if (_document.properties.empty())
@@ -2460,151 +2714,261 @@ shader_graph_preview_footer:
                 return;
             }
 
-            for (std::size_t i = 0; i < _document.properties.size(); ++i)
+            std::vector<std::string> categories;
+            for (auto &p : _document.properties)
+                if (std::find(categories.begin(), categories.end(), p.category) == categories.end())
+                    categories.push_back(p.category);
+            for (const auto &category : categories)
             {
-                ShaderGraphProperty &property = _document.properties[i];
-                ImGui::PushID(property.id);
-
-                bool open = ImGui::TreeNodeEx(
-                    property.name.c_str(),
-                    ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth,
-                    "%s", property.name.c_str());
-
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Node"))
+                if (filter.empty() && !ImGui::CollapsingHeader(category.empty() ? "General" : category.c_str(),
+                                                               ImGuiTreeNodeFlags_DefaultOpen)) continue;
+                for (std::size_t i = 0; i < _document.properties.size(); ++i)
                 {
-                    Vector2 position = GetShaderGraphViewCenterPosition(_canvasSize, _viewState);
-                    position.x += static_cast<float>(_document.nodes.size() % 4) * 28.0f;
-                    position.y += static_cast<float>(_document.nodes.size() % 4) * 24.0f;
-
-                    ShaderGraphNode node = CreateShaderGraphPropertyNode(property, _document.nextNodeId++, position);
-                    _document.nodes.push_back(node);
-                    _selectedNodeId = node.id;
-                    _documentChanged = true;
-                }
-
-                ImGui::SameLine();
-                if (ImGui::SmallButton("X"))
-                {
-                    const int propertyId = property.id;
-                    if (RemoveShaderGraphProperty(_document, propertyId))
+                    ShaderGraphProperty &property = _document.properties[i];
+                    if (property.category != category || !MatchesGraphQuery(property.name+" "+category, filter)) continue;
+                    ImGui::PushID(property.id);
+                    const float buttonStart = ImGui::GetWindowContentRegionMax().x - 56;
+                    ImGui::SetNextItemAllowOverlap();
+                    ImGui::PushClipRect(ImGui::GetCursorScreenPos(),
+                                        ImVec2(ImGui::GetWindowPos().x + buttonStart - 3,
+                                               ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight()),
+                                        true);
+                    bool open =
+                        ImGui::TreeNodeEx("##prop", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", property.name.c_str());
+                    ImGui::PopClipRect();
+                    ImGui::SetItemTooltip("%s  /  %s", property.name.c_str(),
+                                          GetShaderGraphPropertyTypeDisplayName(property.type));
+                    if (!property.tooltip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", property.tooltip.c_str());
+                    if (ImGui::BeginDragDropSource())
                     {
-                        _documentChanged = true;
-                        _semanticChanged = true;
+                        ImGui::SetDragDropPayload("CANIS_GRAPH_PARAM", &property.id, sizeof(int));
+                        ImGui::TextUnformatted(property.name.c_str());
+                        ImGui::EndDragDropSource();
                     }
-                    if (open)
-                        ImGui::TreePop();
-                    ImGui::PopID();
-                    break;
-                }
-
-                if (open)
-                {
-                    std::string name = property.name;
-                    if (ImGui::InputText("Name", &name))
+                    if (ImGui::BeginDragDropTarget())
                     {
-                        property.name = name;
-                        _documentChanged = true;
-                        _semanticChanged = true;
-                    }
-
-                    ShaderGraphPropertyType type = property.type;
-                    if (DrawShaderGraphPropertyTypeCombo("Type", type))
-                    {
-                        property.type = type;
-                        for (ShaderGraphNode &node : _document.nodes)
+                        auto payload = ImGui::AcceptDragDropPayload("CANIS_GRAPH_PARAM");
+                        ImGui::EndDragDropTarget();
+                        if (payload)
                         {
-                            if (node.type == "Property" && node.propertyId == property.id)
-                                node.propertyType = property.type;
+                            auto from = FindShaderGraphProperty(_document, *static_cast<const int *>(payload->Data));
+                            if (from && from != &property)
+                            {
+                                from->category = category;
+                                if (from < &property) std::rotate(from, from+1, &property+1);
+                                else std::rotate(&property, from, from+1);
+                                _documentChanged = true;
+                                if (open) ImGui::TreePop();
+                                ImGui::PopID();
+                                return;
+                            }
                         }
-                        _documentChanged = true;
-                        _semanticChanged = true;
                     }
-
-                    if (DrawShaderGraphPropertyValueEditor(property))
+                    ImGui::SameLine(buttonStart);
+                    if (ImGui::SmallButton("+"))
                     {
+                        Vector2 position = GetShaderGraphViewCenterPosition(_canvasSize, _viewState);
+                        position.x += static_cast<float>(_document.nodes.size() % 4) * 28.0f;
+                        position.y += static_cast<float>(_document.nodes.size() % 4) * 24.0f;
+
+                        ShaderGraphNode node =
+                            CreateShaderGraphPropertyNode(property, _document.nextNodeId++, position);
+                        _document.nodes.push_back(node);
+                        _selectedNodeId = node.id;
                         _documentChanged = true;
-                        _semanticChanged = true;
                     }
 
-                    ImGui::TextDisabled("%s", GetShaderGraphPropertyUniformName(property).c_str());
-                    ImGui::TreePop();
-                }
+                    ImGui::SetItemTooltip("Add a node for this property");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("x"))
+                    {
+                        const int propertyId = property.id;
+                        if (RemoveShaderGraphProperty(_document, propertyId))
+                        {
+                            _documentChanged = true;
+                            _semanticChanged = true;
+                        }
+                        if (open) ImGui::TreePop();
+                        ImGui::PopID();
+                        return;
+                    }
 
-                ImGui::PopID();
+                    if (open)
+                    {
+                        ImGui::PushItemWidth(std::max(58.f, ImGui::GetContentRegionAvail().x - 65));
+                        std::string name = property.name;
+                        if (ImGui::InputText("Name", &name))
+                        {
+                            property.name = name;
+                            _documentChanged = true;
+                            _semanticChanged = true;
+                        }
+
+                        ShaderGraphPropertyType type = property.type;
+                        if (DrawShaderGraphPropertyTypeCombo("Type", type))
+                        {
+                            property.type = type;
+                            for (ShaderGraphNode &node : _document.nodes)
+                            {
+                                if (node.type == "Property" && node.propertyId == property.id)
+                                    node.propertyType = property.type;
+                            }
+                            _documentChanged = true;
+                            _semanticChanged = true;
+                        }
+
+                        if (DrawShaderGraphPropertyValueEditor(property))
+                        {
+                            _documentChanged = true;
+                            _semanticChanged = true;
+                        }
+
+                        ImGui::PopItemWidth();
+                        ImGui::TextWrapped("%s", GetShaderGraphPropertyUniformName(property).c_str());
+                        ImGui::TreePop();
+                    }
+
+                    ImGui::PopID();
+                }
             }
         }
 
-        Vector2 ScreenToShaderGraphPosition(const ImVec2 &_screenPos, const ImVec2 &_canvasScreenPos, const GraphEditor::ViewState &_viewState)
+        Vector2 ScreenToShaderGraphPosition(const ImVec2 &_screenPos, const ImVec2 &_canvasScreenPos,
+                                            const GraphEditor::ViewState &_viewState)
         {
             const float localX = (_screenPos.x - _canvasScreenPos.x) / _viewState.mFactor;
             const float localY = (_screenPos.y - _canvasScreenPos.y) / _viewState.mFactor;
             return Vector2(localX - _viewState.mPosition.x, localY - _viewState.mPosition.y);
         }
 
-        void RefreshGeneratedShaderGraphAssets(const std::string &_graphPath)
+        void RefreshGeneratedShaderGraphAssets(const std::string &path, const ShaderGraphDocument &doc,
+                                               const PreparedGraph &output, bool reloadShader)
         {
-            (void)AssetManager::ReloadAsset(_graphPath);
-            const std::string materialPath = GetShaderGraphGeneratedMaterialPath(_graphPath);
-            (void)AssetManager::GetMetaFile(materialPath);
-            (void)AssetManager::ReloadMaterial(materialPath);
+            const int id = AssetManager::GetID(path);
+            if (reloadShader && id >= 0)
+            {
+                auto *shader = AssetManager::Get<ShaderAsset>(id);
+                if (!shader) throw std::runtime_error("Graph shader unavailable");
+                shader->LoadGraphSources(path, output.vertex, output.fragment, doc.outputAlpha.nodeId <= 0,
+                                         doc.vertexPosition.nodeId > 0);
+                shader->GetShader()->Link();
+                if (!shader->GetShader()->IsLinked()) throw std::runtime_error("Shader link failed. See Console.");
+            }
+            (void)AssetManager::GetMetaFile(GetShaderGraphGeneratedMaterialPath(path));
+            AssetManager::ReloadGraphMaterials(path);
         }
 
         bool IsShaderGraphAssetPath(const std::string &_path, MetaFileAsset **_outMeta = nullptr)
         {
+            if (_path.empty()) return false;
             MetaFileAsset *meta = AssetManager::GetMetaFile(_path);
-            if (_outMeta != nullptr)
-                *_outMeta = meta;
+            if (_outMeta != nullptr) *_outMeta = meta;
 
             return meta != nullptr && meta->type == MetaFileAsset::FileType::SHADERGRAPH;
         }
 
-        void PrepareShaderGraphDocument(
-            const std::string &_shaderGraphPath,
-            std::string &_statePath,
-            int &_selectedNodeId,
-            ShaderGraphDocument &_document)
+        bool PrepareShaderGraphDocument(const std::string &path, std::string &active, int &selected,
+                                        ShaderGraphDocument &document)
         {
-            if (_statePath != _shaderGraphPath)
+            auto &state = g_shaderGraphEditorViewStates[path];
+            if (active != path)
             {
-                _statePath = _shaderGraphPath;
-                _selectedNodeId = -1;
+                active = path;
+                selected = -1;
+                state.selected.clear();
+                GraphEditor::GraphEditorClear();
             }
-
-            if (!LoadShaderGraphDocument(_shaderGraphPath, _document))
+            std::error_code ec;
+            auto stamp = std::filesystem::last_write_time(path, ec);
+            if (!state.loaded || (!state.dirty && stamp != state.stamp))
             {
-                _document = MakeDefaultShaderGraphDocument();
-                (void)SaveShaderGraphDocument(_shaderGraphPath, _document);
+                try
+                {
+                    if (ec || !LoadShaderGraphDocument(path, state.cached))
+                        throw std::runtime_error("Unable to read graph");
+                }
+                catch (const std::exception &e)
+                {
+                    ImGui::TextWrapped("Cannot open %s. %s", path.c_str(), e.what());
+                    return false;
+                }
+                state.history = {};
+                state.pending = state.force = false;
+                state.lastVertex.clear();
+                state.prepareMs = -1;
+                state.linksDirty = true;
+                state.selected.clear();
+                state.loaded = true;
+                state.stamp = stamp;
+                state.fitted = false;
+                state.status.clear();
+                state.error = false;
+                ++state.revision;
             }
-
-            if (_selectedNodeId >= 0 && FindShaderGraphNode(_document, _selectedNodeId) == nullptr)
-                _selectedNodeId = -1;
+            document = state.cached;
+            if (selected >= 0 && !FindShaderGraphNode(document, selected)) selected = -1;
+            std::erase_if(state.selected, [&](int id) { return !FindShaderGraphNode(document, id); });
+            if (selected < 0)
+                state.selected.clear();
+            else if (!state.selected.contains(selected))
+                state.selected = {selected};
+            if (!ImGui::IsMouseDown(0) && !ImGui::GetIO().WantTextInput) state.gesture = false;
+            return true;
         }
 
-        void CommitShaderGraphDocument(
-            const std::string &_shaderGraphPath,
-            const ShaderGraphDocument &_document,
-            bool _documentChanged,
-            bool _semanticChanged,
-            bool _manualGenerate)
+        void CommitShaderGraphDocument(const std::string &path, const ShaderGraphDocument &document, bool changed,
+                                       bool semantic, bool rebuild)
         {
-            if (_documentChanged && !SaveShaderGraphDocument(_shaderGraphPath, _document))
-                Debug::Warning("Failed to save shader graph document: %s", _shaderGraphPath.c_str());
-
-            if (_manualGenerate || _semanticChanged)
+            auto &state = g_shaderGraphEditorViewStates.at(path);
+            const bool editing = ImGui::IsMouseDown(0) || ImGui::GetIO().WantTextInput;
+            if (changed)
             {
-                std::string errorMessage = {};
-                if (!GenerateShaderGraphAssets(_shaderGraphPath, _document, &errorMessage))
+                state.lastEdit = ImGui::GetTime();
+                if (!state.restoring && !state.gesture) state.history.remember(state.cached);
+                state.gesture = editing;
+                state.restoring = false;
+                state.linksDirty |= semantic || state.cached.nodes.size() != document.nodes.size();
+                state.cached = document;
+                state.dirty = true;
+                state.generate |= semantic;
+            }
+            if (!rebuild &&
+                (!state.dirty || ImGui::IsMouseDown(0) || (editing && ImGui::GetTime() - state.lastEdit < .35)))
+                return;
+            if (state.dirty)
+            {
+                std::error_code ec;
+                if (std::filesystem::last_write_time(path, ec) != state.stamp || ec)
                 {
-                    if (errorMessage.empty())
-                        errorMessage = "Failed to generate shader graph assets.";
-                    Debug::Warning("%s", errorMessage.c_str());
+                    state.error = true;
+                    state.status = "File changed externally. Use View to reload or save a copy.";
+                    return;
                 }
-                else
+                if (!SaveShaderGraphDocument(path, document))
                 {
-                    RefreshGeneratedShaderGraphAssets(_shaderGraphPath);
+                    state.error = true;
+                    state.status = "Save failed. Check file permissions and retry.";
+                    return;
+                }
+                state.stamp = std::filesystem::last_write_time(path, ec);
+                state.dirty = false;
+            }
+            if (state.generate || rebuild)
+            {
+                ++state.revision;
+                state.generate = false;
+                state.force |= rebuild;
+                state.status = "Preparing...";
+                state.error = false;
+                state.pending = state.job.valid();
+                if (!state.pending)
+                {
+                    state.preparing = state.revision;
+                    state.job = std::async(std::launch::async, PrepareGraphSources, path, document);
                 }
             }
+            else if (!state.error)
+                state.status = "Saved";
         }
 
         void DrawShaderGraphNodeProperties(
@@ -2947,7 +3311,7 @@ shader_graph_preview_footer:
                         if (!DrawShaderGraphRenderedPreview(drawList, previewRect, _graphPath, _document, *selectedNode))
                         {
                             ImVec2 previewCursor(previewRect.Min.x + 12.0f, previewRect.Min.y + 12.0f);
-                            DrawShaderGraphNodeText(drawList, previewRect, previewCursor, "Preview shader is building.", IM_COL32(210, 216, 226, 255), 1.0f);
+                            DrawShaderGraphNodeText(drawList, previewRect, previewCursor, "Preview unavailable. Check the Console.", IM_COL32(210, 216, 226, 255), 1.0f);
                         }
 
                         drawList->AddRect(previewRect.Min, previewRect.Max, IM_COL32(84, 96, 112, 255), 8.0f, 0, 1.0f);
@@ -2987,10 +3351,52 @@ shader_graph_preview_footer:
         }
     }
 
+    // Finish gestures and publish completed jobs even while the graph tab is hidden.
+    void FlushPendingShaderGraphEdits()
+    {
+        for (auto &[path, state] : g_shaderGraphEditorViewStates)
+        {
+            if (state.dirty && !state.error) CommitShaderGraphDocument(path, state.cached, false, false, false);
+            if (!state.job.valid() || state.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                continue;
+            if (state.preparing != state.revision)
+            {
+                state.job = {};
+                if (state.pending)
+                {
+                    state.pending = false;
+                    state.preparing = state.revision;
+                    state.job = std::async(std::launch::async, PrepareGraphSources, path, state.cached);
+                }
+                continue;
+            }
+            try
+            {
+                auto output = state.job.get();
+                std::error_code ec;
+                if (std::filesystem::last_write_time(path, ec) != state.stamp || ec) continue;
+                state.prepareMs = output.milliseconds;
+                std::string error;
+                if (!output.publish(output.vertex, output.fragment, &error)) throw std::runtime_error(error);
+                bool reload = state.force || state.lastVertex != output.vertex || state.lastFragment != output.fragment;
+                RefreshGeneratedShaderGraphAssets(path, state.cached, output, reload);
+                state.lastVertex = std::move(output.vertex);
+                state.lastFragment = std::move(output.fragment);
+                state.force = false;
+                state.status = reload ? "Generated" : "Defaults updated";
+            }
+            catch (const std::exception &e)
+            {
+                state.error = true;
+                state.status = e.what();
+                Debug::Warning("%s", e.what());
+            }
+        }
+    }
+
     void Editor::DrawShaderGraphWindow()
     {
-        if (m_mainDockspaceID != 0u)
-            ImGui::SetNextWindowDockID(m_mainDockspaceID, ImGuiCond_FirstUseEver);
+        if (m_mainDockspaceID != 0u) ImGui::SetNextWindowDockID(m_mainDockspaceID, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f), ImGuiCond_FirstUseEver);
 
         const bool shaderGraphVisible = m_panelMaximizer.Begin("ShaderGraph", &m_showShaderGraphPanel);
@@ -3003,12 +3409,23 @@ shader_graph_preview_footer:
         std::string activeShaderGraphPath = m_selectedAssetPath;
         MetaFileAsset *meta = nullptr;
         if (!IsShaderGraphAssetPath(activeShaderGraphPath, &meta))
-            activeShaderGraphPath = ResolveRememberedShaderGraphPath();
-
-        if (!IsShaderGraphAssetPath(activeShaderGraphPath, &meta))
         {
-            ImGui::TextUnformatted("Select a .shadergraph asset in Assets to edit it here.");
-            ImGui::TextDisabled("The Inspector will show node properties for the active shader graph.");
+            activeShaderGraphPath = ResolveRememberedShaderGraphPath();
+            if (!activeShaderGraphPath.empty()) IsShaderGraphAssetPath(activeShaderGraphPath, &meta);
+        }
+
+        if (activeShaderGraphPath.empty() || !meta || meta->type != MetaFileAsset::FileType::SHADERGRAPH)
+        {
+            ImGui::TextUnformatted("Shader Graph");
+            ImGui::TextWrapped("Choose a graph to edit, or use Create > Shader Graph in Assets.");
+            if (ImGui::Button("Browse graphs"))
+            {
+                m_showAssetsPanel = m_focusAssetsPanel = true;
+                m_assetSearch = ".shadergraph";
+            }
+            for (const auto &path : m_assetPaths)
+                if (path.ends_with(".shadergraph") && ImGui::Selectable(path.c_str()))
+                    SelectAsset(path, false, false);
             ImGui::End();
             return;
         }
@@ -3016,7 +3433,12 @@ shader_graph_preview_footer:
         RememberLastShaderGraphAssetPath(activeShaderGraphPath);
 
         ShaderGraphDocument document = {};
-        PrepareShaderGraphDocument(activeShaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId, document);
+        if (!PrepareShaderGraphDocument(activeShaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId,
+                                        document))
+        {
+            ImGui::End();
+            return;
+        }
 
         ShaderGraphEditorViewState &viewState = g_shaderGraphEditorViewStates[activeShaderGraphPath];
         viewState.options.mDrawIONameOnHover = false;
@@ -3026,46 +3448,63 @@ shader_graph_preview_footer:
         bool documentChanged = false;
         bool semanticChanged = false;
         bool manualGenerate = false;
-        GraphEditor::FitOnScreen fitRequest = viewState.fitted?GraphEditor::Fit_None:GraphEditor::Fit_AllNodes;
-        viewState.fitted=true;
+        GraphEditor::FitOnScreen fitRequest = viewState.fitted ? GraphEditor::Fit_None : GraphEditor::Fit_AllNodes;
+        viewState.fitted = true;
 
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(meta->name.c_str());
-        ImGui::SetItemTooltip("%s", meta->path.c_str());
-        ImGui::SameLine();
-        if (ImGui::Button("Rebuild"))
-            manualGenerate = true;
-        ImGui::SameLine();
-        if (ImGui::Button("Fit Graph"))
-            fitRequest = GraphEditor::Fit_AllNodes;
-
-        ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        ImGui::SetItemTooltip("Right-click to add nodes. Drop a link on empty space to create the next node.");
-        ImGui::Separator();
-
-        const ImGuiStyle &style = ImGui::GetStyle();
-        const float blackboardWidth = std::max(260.0f, ImGui::GetFontSize() * 13.0f);
-        ImVec2 availableSize = ImGui::GetContentRegionAvail();
-        ImVec2 graphAreaSize(
-            std::max(320.0f, availableSize.x - blackboardWidth - style.ItemSpacing.x),
-            availableSize.y);
-
-        ImGui::BeginChild("##shader_graph_blackboard", ImVec2(blackboardWidth, 0.0f), true);
-        DrawShaderGraphBlackboard(document, graphAreaSize, viewState.viewState, m_shaderGraphSelectedNodeId, documentChanged, semanticChanged);
-        ImGui::EndChild();
-
-        ImGui::SameLine();
+#include "ShaderGraphToolbar.inl"
         ImGui::BeginGroup();
 
         const ImVec2 canvasScreenPos = ImGui::GetCursorScreenPos();
         const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
-        const ImRect canvasRect(canvasScreenPos, ImVec2(canvasScreenPos.x + canvasSize.x, canvasScreenPos.y + canvasSize.y));
-        ShaderGraphGraphDelegate delegate(activeShaderGraphPath, document, m_shaderGraphSelectedNodeId, documentChanged, semanticChanged);
+        const ImRect canvasRect(canvasScreenPos,
+                                ImVec2(canvasScreenPos.x + canvasSize.x, canvasScreenPos.y + canvasSize.y));
+        // Preserve the graph point under the canvas center when a panel changes width.
+        if (state.previousSize.x > 0 && fitRequest == GraphEditor::Fit_None)
+        {
+            const float factor = 2.f * state.viewState.mFactor;
+            state.viewState.mPosition.x += (canvasSize.x - state.previousSize.x) / factor;
+            state.viewState.mPosition.y += (canvasSize.y - state.previousSize.y) / factor;
+        }
+        state.previousSize = canvasSize;
+        if (io.KeyCtrl && key(ImGuiKey_V) && !state.clipboard.empty())
+        {
+            auto point = canvasRect.Contains(io.MousePos) ? io.MousePos : canvasRect.GetCenter();
+            paste(state.clipboard, ScreenToShaderGraphPosition(point, canvasScreenPos, state.viewState) -
+                                       state.clipboard.front().position);
+        }
+        if (state.snap && state.dirty && ImGui::IsMouseReleased(0))
+            for (auto &node : document.nodes)
+                if (selection.contains(node.id))
+                {
+                    node.position = glm::round(node.position / options.mGridSize) * options.mGridSize;
+                    documentChanged = true;
+                }
+        // Toolbar edits precede drawing. Inspector and context-menu edits invalidate on commit.
+        state.linksDirty |= semanticChanged || state.cached.nodes.size() != document.nodes.size();
+        int beforeSelection = m_shaderGraphSelectedNodeId;
+        ShaderGraphGraphDelegate delegate(activeShaderGraphPath, document, m_shaderGraphSelectedNodeId,
+                                          documentChanged, semanticChanged);
+        const bool framingSelection = fitRequest == GraphEditor::Fit_SelectedNodes;
+        viewState.options.mLinksSelectable = true;
         GraphEditor::Show(delegate, viewState.options, viewState.viewState, true, &fitRequest);
 
-        bool openContextMenu = false;
-        ImVec2 popupScreenPos = viewState.contextMousePos;
+        if (ImGui::BeginDragDropTargetCustom(canvasRect, ImGui::GetID("##parameterDrop")))
+        {
+            if (auto payload = ImGui::AcceptDragDropPayload("CANIS_GRAPH_PARAM"))
+                if (auto p = FindShaderGraphProperty(document, *static_cast<const int *>(payload->Data)))
+                {
+                    auto pos = ScreenToShaderGraphPosition(io.MousePos, canvasScreenPos, state.viewState);
+                    document.nodes.push_back(CreateShaderGraphPropertyNode(*p, document.nextNodeId++, pos));
+                    selectOne(document.nodes.back().id);
+                    documentChanged = true;
+                }
+            ImGui::EndDragDropTarget();
+        }
+        if ((beforeSelection != m_shaderGraphSelectedNodeId || framingSelection) &&
+            m_shaderGraphSelectedNodeId != -1)
+            SelectAsset(activeShaderGraphPath, false, false);
+        bool openContextMenu = addRequested;
+        ImVec2 popupScreenPos = canvasRect.Contains(io.MousePos) ? io.MousePos : canvasRect.GetCenter();
 
         ShaderGraphPendingLinkCreate pendingLinkCreate = {};
         if (delegate.ConsumePendingLinkCreate(pendingLinkCreate))
@@ -3082,15 +3521,12 @@ shader_graph_preview_footer:
             openContextMenu = true;
         }
 
-        if (!openContextMenu && canvasRect.Contains(ImGui::GetMousePos()) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-        {
-            viewState.pendingLinkCreate = {};
-            popupScreenPos = ImGui::GetMousePos();
-            openContextMenu = true;
-        }
-
         if (openContextMenu)
         {
+            auto index = delegate.GetContextNodeIndex();
+            state.contextId = index < document.nodes.size() ? document.nodes[index].id : -1;
+            if (state.contextId >= 0 && !selection.contains(state.contextId)) selectOne(state.contextId);
+            state.query.clear();
             viewState.contextMousePos = popupScreenPos;
             ImGui::SetNextWindowPos(viewState.contextMousePos, ImGuiCond_Appearing);
             ImGui::OpenPopup("ShaderGraphContextMenu");
@@ -3098,170 +3534,85 @@ shader_graph_preview_footer:
 
         if (ImGui::BeginPopup("ShaderGraphContextMenu"))
         {
-            const GraphEditor::NodeIndex contextNodeIndex = delegate.GetContextNodeIndex();
-
-            if (contextNodeIndex != kInvalidGraphNodeIndex && contextNodeIndex < document.nodes.size())
+            if (state.contextId >= 0)
             {
-                if (ImGui::MenuItem("Delete Node"))
-                {
-                    const int nodeId = document.nodes[contextNodeIndex].id;
-                    if (RemoveShaderGraphNode(document, nodeId))
-                    {
-                        if (m_shaderGraphSelectedNodeId == nodeId)
-                            m_shaderGraphSelectedNodeId = -1;
-                        documentChanged = true;
-                        semanticChanged = true;
-                    }
-                    ImGui::CloseCurrentPopup();
-                }
-
+                if (ImGui::MenuItem("Duplicate", "Ctrl+D")) duplicate();
+                if (ImGui::MenuItem("Copy", "Ctrl+C")) state.clipboard = GraphEditing::copy(document, selection);
+                if (ImGui::MenuItem("Delete", "Del")) eraseSelected();
                 ImGui::Separator();
             }
 
-            auto getNodeCreatePosition = [&]() -> Vector2
-            {
+            auto getNodeCreatePosition = [&]() -> Vector2 {
                 return viewState.pendingLinkCreate.valid
-                    ? viewState.pendingLinkCreate.graphPosition
-                    : ScreenToShaderGraphPosition(viewState.contextMousePos, canvasScreenPos, viewState.viewState);
+                           ? viewState.pendingLinkCreate.graphPosition
+                           : ScreenToShaderGraphPosition(viewState.contextMousePos, canvasScreenPos,
+                                                         viewState.viewState);
             };
 
-            auto addNode = [&](ShaderGraphNode node) -> void
-            {
-                if (ApplyPendingLinkCreate(document, viewState.pendingLinkCreate, node))
-                    semanticChanged = true;
+            auto addNode = [&](ShaderGraphNode node) -> void {
+                node.previewExpanded = HasInlinePreview(node);
+                if (ApplyPendingLinkCreate(document, viewState.pendingLinkCreate, node)) semanticChanged = true;
 
                 document.nodes.push_back(node);
-                m_shaderGraphSelectedNodeId = node.id;
+                selectOne(node.id);
+                SelectAsset(activeShaderGraphPath, false, false);
                 documentChanged = true;
                 semanticChanged = true;
                 viewState.pendingLinkCreate = {};
                 ImGui::CloseCurrentPopup();
             };
 
-            auto addNodeMenuItem = [&](const char *_label, const char *_type) -> void
-            {
-                if (ImGui::MenuItem(_label))
-                    addNode(CreateShaderGraphNode(_type, document.nextNodeId++, getNodeCreatePosition()));
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(256);
+            ImGui::InputTextWithHint("##search", "Search nodes and properties...", &state.query);
+            ImGui::BeginChild("##nodePalette", ImVec2(256, 280));
+            bool first = true;
+            auto choose = [&](const std::string &label) {
+                bool clicked = ImGui::Selectable(label.c_str()) || (first && ImGui::IsKeyPressed(ImGuiKey_Enter));
+                first = false;
+                return clicked;
             };
-
-            auto addPropertyNodeMenuItem = [&](const ShaderGraphProperty &_property) -> void
+            auto category = [&](const char *name, std::initializer_list<const char *> types) {
+                bool heading = false;
+                for (auto type : types)
+                {
+                    auto label = GetShaderGraphNodeDisplayName(type);
+                    if (!MatchesGraphQuery(label, state.query) && !MatchesGraphQuery(name, state.query)) continue;
+                    if (!heading)
+                    {
+                        ImGui::SeparatorText(name);
+                        heading = true;
+                    }
+                    if (choose(label))
+                        addNode(CreateShaderGraphNode(type, document.nextNodeId++, getNodeCreatePosition()));
+                }
+            };
+            category("Values", {"Float", "Vector2", "Vector3", "Vector4", "Color", "Texture2D", "Time"});
+            category("Math", {"Add", "Multiply", "Divide", "Subtract", "Difference", "Dot", "Length", "Saturate",
+                              "OneMinus", "Step", "Sine", "Lerp"});
+            category("Coordinates",
+                     {"UV", "Panner", "ScreenUV", "Position", "LocalPosition", "Normal", "ObjectToWorldPosition"});
+            category("Lighting", {"AmbientLight", "ToonLighting", "SpecularLighting", "ProbeReflection", "Fresnel",
+                                  "SceneColor", "SceneDepthDifference"});
+            category("Effects", {"ValueNoise", "VoronoiNoise", "Posterize", "Grayscale"});
+            category("Utility", {"StickyNote", "Preview", "Reroute"});
+            bool heading = false;
+            for (auto &property : document.properties)
             {
-                ImGui::PushID(_property.id);
-                if (ImGui::MenuItem(_property.name.c_str(), GetShaderGraphPropertyTypeDisplayName(_property.type)))
-                    addNode(CreateShaderGraphPropertyNode(_property, document.nextNodeId++, getNodeCreatePosition()));
+                if (!MatchesGraphQuery(property.name, state.query)) continue;
+                if (!heading)
+                {
+                    ImGui::SeparatorText("Properties");
+                    heading = true;
+                }
+                ImGui::PushID(property.id);
+                if (choose(property.name))
+                    addNode(
+                        CreateShaderGraphPropertyNode(property, document.nextNodeId++, getNodeCreatePosition()));
                 ImGui::PopID();
-            };
-
-            if (ImGui::BeginMenu("Vertex"))
-            {
-                addNodeMenuItem("Position (World)", "Position");
-                addNodeMenuItem("Normal (World)", "Normal");
-                addNodeMenuItem("Dot Product", "Dot");
-                addNodeMenuItem("Object To World Position", "ObjectToWorldPosition");
-                addNodeMenuItem("Local Position", "LocalPosition");
-                addNodeMenuItem("Screen UV", "ScreenUV");
-                addNodeMenuItem("Scene Color", "SceneColor");
-                addNodeMenuItem("Scene Depth Difference", "SceneDepthDifference");
-                addNodeMenuItem("Length", "Length");
-                addNodeMenuItem("Saturate", "Saturate");
-                addNodeMenuItem("One Minus", "OneMinus");
-                addNodeMenuItem("Divide", "Divide");
-                addNodeMenuItem("Step", "Step");
-                addNodeMenuItem("Toon Lighting", "ToonLighting");
-                addNodeMenuItem("Specular Lighting", "SpecularLighting");
-                addNodeMenuItem("Probe Reflection", "ProbeReflection");
-                addNodeMenuItem("Posterize", "Posterize");
-                addNodeMenuItem("Fresnel", "Fresnel");
-                addNodeMenuItem("UV", "UV");
-                ImGui::EndMenu();
             }
-
-            if (ImGui::BeginMenu("Input"))
-            {
-                addNodeMenuItem("Time", "Time");
-                addNodeMenuItem("Ambient Light", "AmbientLight");
-                addNodeMenuItem("Texture2D", "Texture2D");
-                ImGui::EndMenu();
-            }
-
-            if (ImGui::BeginMenu("Values"))
-            {
-                addNodeMenuItem("Float", "Float");
-                addNodeMenuItem("Vector2", "Vector2");
-                addNodeMenuItem("Vector3", "Vector3");
-                addNodeMenuItem("Vector4", "Vector4");
-                addNodeMenuItem("Color", "Color");
-                ImGui::EndMenu();
-            }
-
-            if (ImGui::BeginMenu("Properties"))
-            {
-                if (document.properties.empty())
-                    ImGui::TextDisabled("Add uniforms in the Blackboard.");
-                else
-                {
-                    for (const ShaderGraphProperty &property : document.properties)
-                        addPropertyNodeMenuItem(property);
-                }
-
-                ImGui::Separator();
-                if (ImGui::MenuItem("New Float Property"))
-                {
-                    ShaderGraphProperty property = CreateShaderGraphProperty(
-                        ShaderGraphPropertyType::FLOAT,
-                        document.nextPropertyId++,
-                        "New Float");
-                    document.properties.push_back(property);
-                    addNode(CreateShaderGraphPropertyNode(document.properties.back(), document.nextNodeId++, getNodeCreatePosition()));
-                }
-                if (ImGui::MenuItem("New Color Property"))
-                {
-                    ShaderGraphProperty property = CreateShaderGraphProperty(
-                        ShaderGraphPropertyType::COLOR,
-                        document.nextPropertyId++,
-                        "New Color");
-                    document.properties.push_back(property);
-                    addNode(CreateShaderGraphPropertyNode(document.properties.back(), document.nextNodeId++, getNodeCreatePosition()));
-                }
-                if (ImGui::MenuItem("New Texture Property"))
-                {
-                    ShaderGraphProperty property = CreateShaderGraphProperty(
-                        ShaderGraphPropertyType::TEXTURE,
-                        document.nextPropertyId++,
-                        "New Texture");
-                    document.properties.push_back(property);
-                    addNode(CreateShaderGraphPropertyNode(document.properties.back(), document.nextNodeId++, getNodeCreatePosition()));
-                }
-                ImGui::EndMenu();
-            }
-
-            if (ImGui::BeginMenu("Math"))
-            {
-                addNodeMenuItem("Add", "Add");
-                addNodeMenuItem("Multiply", "Multiply");
-                addNodeMenuItem("Subtract", "Subtract");
-                addNodeMenuItem("Difference", "Difference");
-                addNodeMenuItem("Sine", "Sine");
-                addNodeMenuItem("Lerp", "Lerp");
-                ImGui::EndMenu();
-            }
-
-            if (ImGui::BeginMenu("UV"))
-            {
-                addNodeMenuItem("Panner", "Panner");
-                addNodeMenuItem("Value Noise", "ValueNoise");
-                addNodeMenuItem("Voronoi Noise", "VoronoiNoise");
-                ImGui::EndMenu();
-            }
-
-            if (ImGui::BeginMenu("Visual"))
-            {
-                addNodeMenuItem("Grayscale", "Grayscale");
-                addNodeMenuItem("Sticky Note", "StickyNote");
-                addNodeMenuItem("Preview", "Preview");
-                ImGui::EndMenu();
-            }
-
+            if (first) ImGui::TextDisabled("No matching nodes");
+            ImGui::EndChild();
             ImGui::EndPopup();
         }
         else if (!ImGui::IsPopupOpen("ShaderGraphContextMenu"))
@@ -3271,39 +3622,125 @@ shader_graph_preview_footer:
 
         ImGui::EndGroup();
 
-        CommitShaderGraphDocument(activeShaderGraphPath, document, documentChanged, semanticChanged, manualGenerate);
+        CommitShaderGraphDocument(activeShaderGraphPath, document, documentChanged, semanticChanged,
+                                  manualGenerate);
         ImGui::End();
     }
 
     bool Editor::DrawShaderGraphAssetInspector(const std::string &_shaderGraphPath)
     {
         MetaFileAsset *meta = nullptr;
-        if (!IsShaderGraphAssetPath(_shaderGraphPath, &meta))
-            return false;
+        if (!IsShaderGraphAssetPath(_shaderGraphPath, &meta)) return false;
 
         ShaderGraphDocument document = {};
-        PrepareShaderGraphDocument(_shaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId, document);
+        if (!PrepareShaderGraphDocument(_shaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId,
+                                        document))
+            return true;
 
         bool documentChanged = false;
         bool semanticChanged = false;
         bool manualGenerate = false;
 
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(meta->name.c_str());
-        ImGui::SetItemTooltip("%s", meta->path.c_str());
-        ImGui::Text("Path: %s", meta->path.c_str());
-
-        if (ImGui::Button("Rebuild"))
-            manualGenerate = true;
-        ImGui::SameLine();
-        ImGui::TextDisabled("Canvas: ShaderGraph window");
-
-        ImGui::Text("Generated Material: %s", GetShaderGraphGeneratedMaterialPath(_shaderGraphPath).c_str());
-        ImGui::Separator();
-        ImGui::TextUnformatted("Node Properties");
-
-        DrawShaderGraphNodeProperties(_shaderGraphPath, document, m_shaderGraphSelectedNodeId, documentChanged, semanticChanged);
+        auto &state = g_shaderGraphEditorViewStates.at(_shaderGraphPath);
+        const bool selected = m_shaderGraphSelectedNodeId != -1;
+        ImGui::PushID(_shaderGraphPath.c_str());
+        if (state.error) ImGui::TextWrapped("%s", state.status.c_str());
+        bool changedSelection = state.inspected != m_shaderGraphSelectedNodeId;
+        state.inspected = m_shaderGraphSelectedNodeId;
+        if (ImGui::BeginTabBar("##graphInspector"))
+        {
+            if (ImGui::BeginTabItem("Graph Settings", nullptr, changedSelection && !selected ? ImGuiTabItemFlags_SetSelected : 0))
+            {
+                ImGui::TextWrapped("%s", meta->path.c_str());
+                ImGui::TextDisabled("%zu nodes    %zu parameters    %zu wires", document.nodes.size(),
+                                    document.properties.size(), state.links.size());
+                if (ImGui::Button("Open graph"))
+                {
+                    m_showShaderGraphPanel = true;
+                    ImGui::SetWindowFocus("ShaderGraph");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Rebuild")) manualGenerate = true;
+                ImGui::SameLine();
+                ImGui::Checkbox("Live", &state.live);
+                if (!state.error && !state.status.empty()) ImGui::TextDisabled("%s", state.status.c_str());
+                if (state.prepareMs >= 0)
+                    ImGui::TextDisabled("CPU prep %.3f ms    GLSL %.1f KiB", state.prepareMs,
+                                        (state.lastVertex.size()+state.lastFragment.size()) / 1024.);
+                ImGui::Checkbox("Show node cost", &state.complexity);
+                ImGui::SetItemTooltip("Estimated from operations. Orange marks noise and lighting, blue marks samples.");
+                if (ImGui::CollapsingHeader("Material preview", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    ImGui::SetNextItemWidth(113);
+                    bool reset = ImGui::Combo("##mesh", &state.mesh, "Sphere\0Cube\0Plane\0");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Reset view")) { state.yaw = state.pitch = 0; state.scale = 1; reset = true; }
+                    auto preview = CreateShaderGraphNode("Preview", -2, Vector2(0));
+                    preview.inputA = document.outputColor;
+                    preview.previewMesh = state.mesh == 0 ? "sphere" : state.mesh == 1 ? "cube" : "plane";
+                    float side = std::clamp(ImGui::GetContentRegionAvail().x, 1.f, 288.f);
+                    ImGui::InvisibleButton("##orbit", ImVec2(side,side));
+                    auto &io = ImGui::GetIO();
+                    if (ImGui::IsItemActive())
+                    {
+                        state.yaw += io.MouseDelta.x * .015f;
+                        state.pitch += io.MouseDelta.y * .015f;
+                        reset = true;
+                    }
+                    if (ImGui::IsItemHovered() && io.MouseWheel)
+                    {
+                        state.scale = std::clamp(state.scale + io.MouseWheel*.1f, .4f, 2.f);
+                        reset = true;
+                    }
+                    if (reset) g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_shaderGraphPath,-2)].lastDraw = -1;
+                    ImRect box(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                    if (!DrawShaderGraphRenderedPreview(ImGui::GetWindowDrawList(),box,_shaderGraphPath,document,preview))
+                        ImGui::GetWindowDrawList()->AddText(box.Min,ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                                                           preview.inputA.IsValid() ? "Preparing preview..." : "Connect Color to Output");
+                    ImGui::SetItemTooltip("Drag to orbit. Scroll to zoom.");
+                }
+                ImGui::TextWrapped("Material  %s", GetShaderGraphGeneratedMaterialPath(_shaderGraphPath).c_str());
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Node Settings", nullptr, changedSelection && selected ? ImGuiTabItemFlags_SetSelected : 0))
+            {
+                if (!selected) ImGui::TextDisabled("Select a node on the canvas.");
+                if (auto node = FindShaderGraphNode(document, state.inspected))
+                {
+                    if (HasInlinePreview(*node) && ImGui::Checkbox("Show preview", &node->previewExpanded))
+                        documentChanged = true;
+                    if (state.selected.size() > 1 || !node->group.empty())
+                    {
+                        std::string group = node->group;
+                        Vector3 tint = node->groupColor;
+                        ImGui::SetNextItemWidth(-65);
+                        bool edit = ImGui::InputText("Group", &group);
+                        edit |= ImGui::ColorEdit3("Tint", &tint.x, ImGuiColorEditFlags_NoInputs);
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Ungroup")) { group.clear(); edit = true; }
+                        if (edit)
+                        {
+                            const auto previous = node->group;
+                            for (auto &n : document.nodes)
+                                if (state.selected.contains(n.id) || (!previous.empty() && n.group == previous))
+                                {
+                                    n.group = group;
+                                    n.groupColor = tint;
+                                }
+                            documentChanged = true;
+                        }
+                    }
+                }
+                if (state.selected.size() > 1)
+                    ImGui::TextDisabled("%zu selected. Editing the active node.", state.selected.size());
+                if (selected) DrawShaderGraphNodeProperties(_shaderGraphPath, document, m_shaderGraphSelectedNodeId,
+                                                            documentChanged, semanticChanged);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        ImGui::PopID();
         CommitShaderGraphDocument(_shaderGraphPath, document, documentChanged, semanticChanged, manualGenerate);
         return true;
     }
-}
+} // namespace Canis

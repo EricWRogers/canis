@@ -44,7 +44,7 @@ void Editor::UpdateAssetBrowser()
                 if (changed.insert(owner).second) work.push_back(owner);
         bool shaderChanged = false;
         for (auto &p : changed)
-            if (p.ends_with(".vs") || p.ends_with(".fs") || p.ends_with(".shadergraph")) shaderChanged = true;
+            if (p.ends_with(".vs") || p.ends_with(".fs")) shaderChanged = true;
         for (auto &[p, f] : next->files)
         {
             if (f.type != "MODEL" && f.type != "MATERIAL") continue;

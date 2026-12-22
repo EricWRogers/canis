@@ -551,6 +551,62 @@ selected texture; choosing a preset changes all import settings. Apply saves and
 reloads changed textures, and Revert discards unapplied edits. Selection alone
 does not change files, and texture UUIDs and sprite regions are preserved.
 
+### ShaderGraph
+
+Double-click a `.shadergraph` in **Assets** or choose **Create → Shader Graph**.
+The editor remembers the last graph when you select another asset. Click the
+graph name above the canvas to locate it in Assets.
+
+- **Space** or **+ Node** opens a searchable palette. Type a node type,
+  category or property name. Enter adds the first match. Dragging a wire into
+  empty space opens the same palette and tries to connect a compatible pin.
+- **Ctrl+F** locates an existing node by title, property name or ID. **F**
+  frames the selection and **Home** fits the graph. Use the wheel to zoom,
+  middle drag to pan and the minimap to navigate large graphs.
+- Shift-click or drag a box to select nodes. Move the group together, use
+  Ctrl+D to duplicate it or Ctrl+C and Ctrl+V to paste it within this graph.
+  Internal wires follow the copies. Delete removes the selected nodes.
+- **View** controls the Parameters panel, grid, snapping, minimap, wires and live
+  previews. **Arrange by dependency** lays out nodes from inputs to outputs.
+  Use graph undo to restore your previous layout.
+- Use the left arrow in **Parameters** to collapse the panel and the toolbar
+  button to restore it. **B** toggles it while the graph has focus. The canvas
+  keeps its zoom and center point. A narrow dock hides the panel automatically.
+- Click **+ Preview** at the foot of a node to see its first output. Click
+  **− Preview** to fold it again. The graph remembers each choice. Existing
+  graphs start with ordinary previews folded. New palette nodes open expanded.
+  Use **View → Expand node previews** or **Collapse node previews** for the
+  whole graph. Zoom in to see previews. A dedicated Preview node lets you
+  choose a different output or mesh. Vertex-only operations need a vertex wire.
+- Drag a parameter onto the canvas or click **+** to place a reference. Drop
+  it on another row to reorder it and adopt the destination category. Type a
+  category name in the expanded row to create a collapsible section. Search
+  matches categories and names, even inside collapsed sections.
+- **Node Settings** edits the selection. Float ranges add sliders. Enable
+  **HDR** for colors above 1. Disable **Exposed** to always use the graph
+  default. **Reset default** restores the type's initial value. **Reset** in
+  the material inspector removes a material override.
+- **Graph Settings** shows the final material. Drag the preview to orbit,
+  scroll to zoom, and switch between sphere, plane and cube. Rebuild shows CPU
+  source preparation time and source size. **Show node cost** marks noise and
+  lighting in orange, samples in blue and other nodes in green. These colors
+  are estimates and do not measure GPU time.
+- Double-click a wire to insert a reroute. Shift-select nodes and enter a
+  **Group** name and tint in Node Settings. **View → Subgraph library** saves
+  selections under `user_settings/subgraphs`. Insertions are independent copies.
+  Internal wires and parameters are copied. Reconnect inputs from outside the
+  selection after insertion.
+- The canvas autosaves edits and regenerates shader assets after semantic
+  changes. Ctrl+S requests a rebuild. A generation error appears in the graph.
+  **View → Inspect generated GLSL** shows vertex and fragment source and
+  offers a copy button for each stage.
+- **Ctrl+Z** and **Ctrl+Y** operate on this graph while its canvas has focus.
+  History is local to the current editor session. If another application
+  changes the file during an edit, use **View → Save a recovery copy** before
+  discarding local edits and reloading.
+
+### Editor typography
+
 The desktop editor uses Fira Sans at 16 px for controls and tabs, 15 px for
 properties and trees, 14 px for secondary text and 20 px for titles. Adjust
 the font and scale under **Project Settings → Editor**. Code keeps a separate

@@ -104,6 +104,8 @@ namespace Canis
         bool Free() override;
 
         Canis::Shader *GetShader() { return m_shader; }
+        void LoadGraphSources(const std::string &path, const std::string &vertex, const std::string &fragment,
+                              bool instancing, bool deformation);
         bool SupportsGraphInstancing() const { return m_graphInstancing; }
         bool IsShaderGraph() const { return m_shaderGraph; }
         bool HasVertexDeformation() const { return m_vertexDeformation; }

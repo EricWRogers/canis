@@ -38,6 +38,7 @@
 #include <Canis/Audio.hpp>
 #include <Canis/AnimationRuntime.hpp>
 #include <Canis/ShaderGraph.hpp>
+#include "ShaderGraphPreparation.hpp"
 #include <Canis/ShaderGraphGraphEditor.hpp>
 #include <Canis/Yaml.hpp>
 #include <Canis/PostProcessPipeline.hpp>
@@ -94,6 +95,7 @@
 
 namespace Canis
 {
+    void FlushPendingShaderGraphEdits();
     // UI picking and gizmos run after viewport rendering has restored Game state.
     // Resolve their rects with the same 2D canvas preview dimensions and camera.
     class ScopedSceneCanvasLayout
@@ -6414,6 +6416,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         DrawSpriteEditor();
         if (m_showShaderGraphPanel)
             DrawShaderGraphWindow();
+        FlushPendingShaderGraphEdits();
         if (m_showScriptsPanel)
             DrawScriptsPanel();
 #if CANIS_CSHARP
@@ -12653,7 +12656,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             return false;
         }
 
-        root=ResolveShaderGraphMaterial(root);
+        ShaderGraphDocument graphDefaults;
+        root = ResolveGraphInspector(root, graphDefaults);
+        std::unordered_map<std::string, const ShaderGraphProperty *> graphParameters;
+        for (const auto &p : graphDefaults.properties) graphParameters.emplace(GetShaderGraphPropertyUniformName(p), &p);
 
         if (EditorSectionHeader("Studio preview", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -13011,18 +13017,24 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::FloatUniformData &uniform : floatUniforms)
         {
             float value = uniform.value;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("float_" + uniform.name).c_str());
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             setMaterialNumberFieldWidth();
-            if (ImGui::DragFloat("##value", &value, 0.01f))
+            if (prop && prop->ranged ? ImGui::SliderFloat("##value", &value, prop->minimum, prop->maximum,
+                                                         "%.3f", ImGuiSliderFlags_AlwaysClamp)
+                                     : ImGui::DragFloat("##value", &value, 0.01f))
             {
                 customUniforms.SetFloat(uniform.name, value);
                 uniformsDirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -13037,10 +13049,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::Vec2UniformData &uniform : vec2Uniforms)
         {
             Vector2 value = uniform.value;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("vec2_" + uniform.name).c_str());
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             setMaterialNumberFieldWidth();
             if (ImGui::DragFloat2("##value", &value.x, 0.01f))
             {
@@ -13048,7 +13064,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 uniformsDirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -13063,10 +13079,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::Vec3UniformData &uniform : vec3Uniforms)
         {
             Vector3 value = uniform.value;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("vec3_" + uniform.name).c_str());
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             setMaterialNumberFieldWidth();
             if (ImGui::DragFloat3("##value", &value.x, 0.01f))
             {
@@ -13074,7 +13094,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 uniformsDirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -13089,10 +13109,14 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::Vec4UniformData &uniform : vec4Uniforms)
         {
             Vector4 value = uniform.value;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("vec4_" + uniform.name).c_str());
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             setMaterialNumberFieldWidth();
             if (ImGui::DragFloat4("##value", &value.x, 0.01f))
             {
@@ -13100,7 +13124,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 uniformsDirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -13115,18 +13139,22 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::ColorUniformData &uniform : colorUniforms)
         {
             Color value = uniform.value;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("color_" + uniform.name).c_str());
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             setMaterialNumberFieldWidth();
-            if (ImGui::ColorEdit4("##value", &value.r))
+            if (ImGui::ColorEdit4("##value", &value.r, prop && prop->hdr ? ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float : 0))
             {
                 customUniforms.SetColor(uniform.name, value);
                 uniformsDirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -13141,11 +13169,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         for (const MaterialFields::TextureUniformData &uniform : textureUniforms)
         {
             i32 textureId = uniform.textureId;
+            const auto parameter = graphParameters.find(uniform.name);
+            const auto *prop = parameter == graphParameters.end() ? nullptr : parameter->second;
+            if (prop && !prop->exposed) continue;
             bool removeUniform = false;
 
             ImGui::PushID(("texture_" + uniform.name).c_str());
 
-            EditorUI::PropertyLabel(uniform.name.c_str());
+            EditorUI::PropertyLabel(prop ? prop->name.c_str() : uniform.name.c_str());
+            if (prop && !prop->tooltip.empty()) ImGui::SetItemTooltip("%s", prop->tooltip.c_str());
             const std::string buttonLabel = getTextureDisplayName(textureId) + "##texture_value";
             ImGui::Button(buttonLabel.c_str(), ImVec2(EditorUI::ControlWidth(EditorUI::TrailingButtonWidth("X")), 0));
             NavigateAssetReference(textureId >= 0 ? AssetManager::GetPath(textureId) : std::string{});
@@ -13176,7 +13208,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
 
             ImGui::SameLine();
-            if (ImGui::SmallButton("X"))
+            if (ImGui::SmallButton(prop ? "Reset" : "X"))
                 removeUniform = true;
             ImGui::PopID();
 
@@ -16849,6 +16881,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
                 m_selectedAssetPath = targetPath.string();
                 RememberLastShaderGraphAssetPath(m_selectedAssetPath);
+                m_showShaderGraphPanel = true;
+                ImGui::SetWindowFocus("ShaderGraph");
                 m_shaderGraphStatePath.clear();
                 m_shaderGraphSelectedNodeId = -1;
             }
@@ -19112,7 +19146,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         if (m_mode == EditorMode::EDIT)
         {
-            (void)HandleSceneHistoryShortcuts(hotKeyCoolDown, HOTKEYRESET);
+            const auto *focused = ImGui::GetCurrentContext()->NavWindow;
+            const bool graphFocus = focused && focused->RootWindow == ImGui::FindWindowByName("ShaderGraph");
+            if (!graphFocus) (void)HandleSceneHistoryShortcuts(hotKeyCoolDown, HOTKEYRESET);
 
             const bool canUndo = CanUndoSceneEdit();
             if (!canUndo)
@@ -19138,7 +19174,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 ImGui::EndDisabled();
 
             ToolDivider();
-            if (Tool(Icon::Save, "Save", "Save scene (Ctrl+S)", compact) || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyDown(ImGuiKey_S) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
+            if (Tool(Icon::Save, "Save", "Save scene (Ctrl+S)", compact) || (!graphFocus && !ImGui::GetIO().WantTextInput && ImGui::IsKeyDown(ImGuiKey_S) && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && hotKeyCoolDown < 0.0f))
             {
                 hotKeyCoolDown = HOTKEYRESET;
                 SaveActiveSceneTab();

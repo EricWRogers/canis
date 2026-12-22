@@ -91,7 +91,7 @@ static float GetNodeIOFontSize(float factor)
 
 static float GetNodeHeaderHeight(float factor)
 {
-    return ImMax(14.0f, (ImGui::GetFontSize() + 10.0f) * factor);
+    return factor < 0.22f ? 36.0f * factor : ImMax(12.0f, (ImGui::GetFontSize() + 10.0f) * factor);
 }
 
 static float GetNodeSidePadding(float factor)
@@ -106,7 +106,7 @@ static float GetNodeBottomPadding(float factor)
 
 static float GetNodeSlotRadius(const Options& options, float factor)
 {
-    return ImMax(3.0f, options.mNodeSlotRadius * factor);
+    return ImMax(1.25f, options.mNodeSlotRadius * factor);
 }
 
 static float GetNodeInnerLabelPadding(float factor)
@@ -127,8 +127,8 @@ static ImVec2 CalcTextSizeScaled(const char* text, float fontSize)
 static ImRect GetNodeContentRect(const Node& node, float factor)
 {
     const ImRect nodeRect = GetNodeRect(node, factor);
-    const float sidePadding = GetNodeSidePadding(factor);
-    const float bottomPadding = GetNodeBottomPadding(factor);
+    const float sidePadding = factor < 0.22f ? 0.f : GetNodeSidePadding(factor);
+    const float bottomPadding = factor < 0.22f ? 0.f : GetNodeBottomPadding(factor);
     const float headerHeight = GetNodeHeaderHeight(factor);
     return ImRect(
         nodeRect.Min + ImVec2(sidePadding, headerHeight + sidePadding),
@@ -603,7 +603,7 @@ static bool HandleConnections(ImDrawList* drawList,
 
             const ImVec2 textSize = CalcTextSizeScaled(conText, ioFontSize);
             ImVec2 textPos;
-            if (options.mDrawIONameInsideNode)
+            if (options.mDrawIONameInsideNode && factor >= .3f)
             {
                 const float x = i
                     ? (nodeScreenMax.x - sidePadding - labelPadding - textSize.x)
@@ -641,7 +641,7 @@ static bool HandleConnections(ImDrawList* drawList,
                const ImU32 slotColor = slotColorSource ? slotColorSource[slotIndex] : options.mDefaultSlotColor;
                drawList->AddCircleFilled(p, slotRadius, IM_COL32(0, 0, 0, 200));
                drawList->AddCircleFilled(p, slotRadius * 0.75f, slotColor);
-               if (!options.mDrawIONameOnHover)
+               if (!options.mDrawIONameOnHover && factor >= .3f)
                {
                     const ImVec4 clipRect(nodeScreenMin.x, nodeScreenMin.y, nodeScreenMax.x, nodeScreenMax.y);
                     drawList->AddText(io.FontDefault, ioFontSize, textPos + ImVec2(1.0f, 1.0f), IM_COL32(0, 0, 0, 255), conText, nullptr, 0.0f, &clipRect);
@@ -737,6 +737,7 @@ static bool HandleConnections(ImDrawList* drawList,
 
 static void DrawGrid(ImDrawList* drawList, ImVec2 windowPos, const ViewState& viewState, const ImVec2 canvasSize, ImU32 gridColor, ImU32 gridColor2, float gridSize)
 {
+    while (gridSize * viewState.mFactor < 14.f && gridSize > 0.f && viewState.mFactor > 0.f) gridSize *= 4.f;
     float gridSpace = gridSize * viewState.mFactor;
     int divx = static_cast<int>(-viewState.mPosition.x / gridSize);
     int divy = static_cast<int>(-viewState.mPosition.y / gridSize);
@@ -865,6 +866,13 @@ static bool DrawNode(ImDrawList* drawList,
     float imgSizeComp = std::min(imgSize.x, imgSize.y);
 
     drawList->AddRectFilled(nodeRectangleMin, nodeRectangleMax, node_bg_color, options.mRounding);
+    if (factor < 0.22f)
+    {
+        drawList->AddRectFilled(nodeRectangleMin, ImVec2(nodeRectangleMax.x, nodeRectangleMin.y + headerHeight),
+                                nodeTemplate.mHeaderColor, 1.f);
+        if (nodeHovered) ImGui::SetTooltip("%s", node.mName);
+        return nodeHovered;
+    }
     /*float progress = delegate->NodeProgress(nodeIndex);
     if (progress > FLT_EPSILON && progress < 1.f - FLT_EPSILON)
     {
@@ -905,7 +913,10 @@ static bool DrawNode(ImDrawList* drawList,
         nodeRectangleMin.x + sidePadding,
         nodeRectangleMin.y + ImMax(1.0f, (headerHeight - titleFontSize) * 0.5f - 1.0f));
     const ImVec4 titleClipRect(nodeRectangleMin.x, nodeRectangleMin.y, nodeRectangleMax.x, nodeRectangleMin.y + headerHeight);
-    drawList->AddText(ImGui::GetFont(), titleFontSize, titlePos, IM_COL32(8, 8, 8, 255), node.mName, nullptr, 0.0f, &titleClipRect);
+    const auto header = ImGui::ColorConvertU32ToFloat4(nodeTemplate.mHeaderColor);
+    const bool bright = header.x * .299f + header.y * .587f + header.z * .114f > .56f;
+    const auto ink = bright ? IM_COL32(12, 16, 23, 255) : IM_COL32(252, 252, 255, 255);
+    drawList->AddText(ImGui::GetFont(), titleFontSize, titlePos, ink, node.mName, nullptr, 0.0f, &titleClipRect);
     drawList->PopClipRect();
 
     const ImRect titleRect(nodeRectangleMin, ImVec2(nodeRectangleMax.x, nodeRectangleMin.y + headerHeight));
@@ -928,7 +939,7 @@ static bool DrawNode(ImDrawList* drawList,
     float leftLabelWidth = 0.0f;
     float rightLabelWidth = 0.0f;
     const float labelPadding = options.mDrawIONameInsideNode ? GetNodeInnerLabelPadding(factor) : 0.0f;
-    if (options.mDrawIONameInsideNode)
+    if (options.mDrawIONameInsideNode && factor >= .3f)
     {
         if (nodeTemplate.mInputNames != nullptr)
         {
@@ -1107,14 +1118,20 @@ void Show(Delegate& delegate, const Options& options, ViewState& viewState, bool
 
     ImRect regionRect(windowPos, windowPos + canvasSize);
 
-    HandleZoomScroll(regionRect, viewState, options);
+    if (fit && *fit != Fit_None)
+    {
+        FitNodes(delegate, viewState, canvasSize, *fit == Fit_SelectedNodes);
+        *fit = Fit_None;
+    }
+    else if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+        HandleZoomScroll(regionRect, viewState, options);
     ImVec2 offset = ImGui::GetCursorScreenPos() + viewState.mPosition * viewState.mFactor;
     captureOffset = viewState.mPosition * viewState.mFactor;
 
     //ImGui::InvisibleButton("GraphEditorButton", canvasSize);
     ImGui::BeginChild(71711, canvasSize, ImGuiChildFlags_FrameStyle);
 
-    ImGui::SetCursorPos(windowPos);
+    ImGui::SetCursorScreenPos(windowPos);
     ImGui::BeginGroup();
 
     ImGuiIO& io = ImGui::GetIO();
@@ -1134,12 +1151,6 @@ void Show(Delegate& delegate, const Options& options, ViewState& viewState, bool
         DrawGrid(drawList, windowPos, viewState, canvasSize, options.mGridColor, options.mGridColor2, options.mGridSize);
     }
     
-    // Fit view
-    if (fit && ((*fit == Fit_AllNodes) || (*fit == Fit_SelectedNodes)))
-    {
-        FitNodes(delegate, viewState, canvasSize, (*fit == Fit_SelectedNodes));
-    }
-
     if (enabled)
     {
         static NodeIndex hoveredNode = -1;
@@ -1158,6 +1169,7 @@ void Show(Delegate& delegate, const Options& options, ViewState& viewState, bool
 
         drawList->ChannelsSetCurrent(1); // Background
 
+        delegate.DrawBackground(drawList, offset, viewState.mFactor);
         // Links
         const LinkIndex hoveredLink = DisplayLinks(
             delegate,

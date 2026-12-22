@@ -567,6 +567,11 @@ void Editor::DrawAssetsPanel()
                 {
                     if (f.type == "SCENE" && m_mode == EditorMode::EDIT)
                         OpenSceneTab(p);
+                    else if (f.type == "SHADERGRAPH")
+                    {
+                        m_showShaderGraphPanel = true;
+                        ImGui::SetWindowFocus("ShaderGraph");
+                    }
                     else if (p.ends_with(".cs"))
                         OpenScriptDocument(p);
                     else if (f.type == "VERTEX" || f.type == "FRAGMENT")
