@@ -63,7 +63,8 @@ struct Row
     bool duplicate = false;
 };
 
-inline std::vector<Row> Evaluate(const AnimatorState &state, ModelAsset &target, Vector2 value)
+inline std::vector<Row> Evaluate(const AnimatorState &state, ModelAsset &target, Vector2 value,
+                                 const AnimatorControllerAsset *controller = nullptr)
 {
     const bool planar = !state.blendParameterY.empty();
     if (!std::isfinite(value.x))
@@ -91,7 +92,7 @@ inline std::vector<Row> Evaluate(const AnimatorState &state, ModelAsset &target,
         r.point = {motion.threshold, planar ? motion.thresholdY : 0.f};
         if (!r.source || !std::isfinite(r.point.x) || !std::isfinite(r.point.y))
             continue;
-        r.rig = Match(target,*r.source);
+        r.rig = Match(target, *r.source, controller);
         r.compatible = r.rig.compatible;
         if (!r.compatible || r.sample.index < 0 || r.sample.index >= r.source->GetAnimationCount())
             continue;
@@ -155,7 +156,8 @@ inline void Samples(const std::vector<Row> &rows, float phase, std::vector<Anima
 }
 
 inline bool Sample(const ModelAsset &target, ModelAsset::Pose3D &pose, int index, float time, Vector3 mask,
-                   const std::vector<AnimatorMotionSample> &samples)
+                   const std::vector<AnimatorMotionSample> &samples,
+                   const AnimatorControllerAsset *controller = nullptr)
 {
     float total = 0;
     ModelAsset::Pose3D scratch;
@@ -170,7 +172,7 @@ inline bool Sample(const ModelAsset &target, ModelAsset::Pose3D &pose, int index
                 total = sample.weight;
             continue;
         }
-        if (!SampleOnRig(target,scratch,*source,sample.index,sample.time,mask))
+        if (!SampleOnRig(target, scratch, *source, sample.index, sample.time, mask, controller))
             continue;
         if (!total)
             target.ResetPose(pose);

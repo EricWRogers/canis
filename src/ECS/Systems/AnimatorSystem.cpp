@@ -565,7 +565,7 @@ namespace Canis
                         if (!state->blendParameter.empty())
                         {
                             auto rows = AnimatorMotion::Evaluate(*state, *model,
-                                {animator.GetFloat(state->blendParameter), animator.GetFloat(state->blendParameterY)});
+                                {animator.GetFloat(state->blendParameter), animator.GetFloat(state->blendParameterY)},controller);
                             AnimatorMotion::Samples(rows, animator.normalizedTime, modelAnimation.blendMotions);
                         }
                     }

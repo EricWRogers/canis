@@ -203,17 +203,20 @@ namespace Canis
 
             auto* feet = _registry.try_get<FootPlacement>(entityHandle);
             if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
-                (animatorOwnsPlayback && !modelAnimation.blendMotions.empty()) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.baseLocalNodeMatrices.empty())
+                (animatorOwnsPlayback && !modelAnimation.blendMotions.empty()) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.footContacts.anchors.empty() ||
+                !modelAnimation.baseLocalNodeMatrices.empty())
             {
+                const Animator *animator=animatorOwnsPlayback?&entity->GetComponent<Animator>():nullptr;
+                const auto *controller=animator ? AssetManager::GetAnimatorController(AssetManager::ResolvePath(animator->controller)) : nullptr;
                 ModelAsset::Pose3D sourcePose;
                 auto &samplePose = source == model ? modelAnimation.pose : sourcePose;
                 bool sampled = animatorOwnsPlayback
                     ? AnimatorMotion::Sample(*source, samplePose, modelAnimation.animationIndex,
-                        modelAnimation.animationTime, modelAnimation.rootMotionMask, modelAnimation.blendMotions)
+                        modelAnimation.animationTime, modelAnimation.rootMotionMask, modelAnimation.blendMotions,controller)
                     : source->UpdateAnimation(samplePose, modelAnimation.animationIndex,
                         modelAnimation.animationTime, modelAnimation.rootMotionMask);
                 if (sampled && source != model)
-                    sampled = AnimatorMotion::Transfer(*model,modelAnimation.pose,*source,sourcePose);
+                    sampled = AnimatorMotion::Transfer(*model,modelAnimation.pose,*source,sourcePose,controller);
                 if (!sampled)
                     model->ResetPose(modelAnimation.pose);
 
@@ -252,7 +255,7 @@ namespace Canis
                     if (!AnimatorMotion::SampleOnRig(*model, layerPose, *layerModel,
                             layerAnimationIndex,
                             layer.animationTime,
-                            Vector3(1.0f)))
+                            Vector3(1.0f),controller))
                         continue;
                     if (layer.transitionSourceModelId >= 0 &&
                         layer.transitionAnimationIndex >= 0 &&
@@ -263,7 +266,7 @@ namespace Canis
                         if (previousModel != nullptr && AnimatorMotion::SampleOnRig(*model, previousPose, *previousModel,
                                 layer.transitionAnimationIndex,
                                 layer.transitionAnimationTime,
-                                Vector3(1.0f)))
+                                Vector3(1.0f),controller))
                         {
                             model->BlendPoseFromLocalMatrices(
                                 layerPose,
@@ -283,6 +286,8 @@ namespace Canis
                         layer.additive);
                 }
 
+                auto &contacts=modelAnimation.footContacts;
+                bool terrainApplied=false;
                 if (feet && feet->weight > 0 && _registry.valid(feet->terrain))
                 {
                     auto* ground = _registry.try_get<Terrain>(feet->terrain);
@@ -294,11 +299,29 @@ namespace Canis
                     {
                         if (modelAnimation.baseLocalNodeMatrices.empty())
                             modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
-                        feet->Apply(*model, modelRenderer.modelId, modelAnimation.pose,
+                        terrainApplied=feet->Apply(*model, modelRenderer.modelId, modelAnimation.pose,
                             transform->GetModelMatrix(), *surface, terrainTransform->GetModelMatrix());
                     }
                 }
 
+                if (terrainApplied || !controller || !sampled)
+                    contacts.anchors.clear();
+                else
+                {
+                    if (contacts.modelId!=modelRenderer.modelId || contacts.revision!=model->GetGeometryRevision() ||
+                        contacts.state!=animator->currentState || animator->time<contacts.time || sourceChanged)
+                        contacts.anchors.clear();
+                    contacts.state=animator->currentState;
+                    contacts.time=animator->time;
+                    contacts.modelId=modelRenderer.modelId;
+                    contacts.revision=model->GetGeometryRevision();
+                    auto config=controller->contacts.find(model->GetPath());
+                    static const AnimatorContactSettings defaults;
+                    auto *transform=_registry.try_get<Transform>(entityHandle);
+                    auto world=transform?transform->GetModelMatrix():Matrix4(1);
+                    AnimatorMotion::CorrectContacts(*model,modelAnimation.pose,world,
+                        config==controller->contacts.end()?defaults:config->second,contacts,&modelAnimation.baseLocalNodeMatrices);
+                }
                 modelAnimation.poseInitialized = true;
                 modelAnimation.lastEvaluatedSourceId = animationModelId;
                 modelAnimation.lastEvaluatedSourceRevision = source->GetGeometryRevision();

@@ -3536,7 +3536,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             float previewY = 0, pitch = -.12f, zoom = 1;
             int previewFrame = -1;
             ModelAsset::Pose3D previewPose;
-            std::string previewTarget;
+            std::string previewTarget, rigFilter, sourceFilter;
+            AnimatorContacts previewContacts;
             int boundModel = -1;
             int previewTrack = 0;
             GraphEditor::Options options = {};

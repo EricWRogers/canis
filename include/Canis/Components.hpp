@@ -1136,6 +1136,7 @@ namespace Canis
         float transitionDuration = 0.0f;
         float transitionElapsed = 0.0f;
         std::vector<AnimatorMotionSample> blendMotions;
+        AnimatorContacts footContacts;
 
         // Animator controllers may sample a compatible animation from another
         // imported model while the renderer keeps its original mesh/material.

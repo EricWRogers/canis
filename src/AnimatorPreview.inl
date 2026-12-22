@@ -1,6 +1,8 @@
+#include "AnimatorRigEditor.inl"
                     if (view.previewState != state.name)
                     {
                         view.previewState = state.name;
+                        view.previewContacts={};
                         view.previewTime = 0;
                         view.previewTrack = 0;
                         view.previewPlaying = false;
@@ -54,7 +56,7 @@
                                 ImGui::EndCombo();
                             }
                             const bool planar = !state.blendParameterY.empty();
-                            auto rows = AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY});
+                            auto rows = AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY},controller);
                             float lo = FLT_MAX, hi = -FLT_MAX;
                             for (auto &motion : state.motions)
                             {
@@ -163,6 +165,7 @@
                                     motion.animationIndex = 0;
                                     dirty = true;
                                 }
+                                if (source && source!=model) editRig(*model,*source);
                                 if (row.valid && row.rig.retarget)
                                 {
                                     ImGui::TextColored(ImVec4(.4f, .85f, .7f, 1), "Retargeted   %d / %d joints", row.rig.mapped,
@@ -267,9 +270,12 @@
                             DrawAnimatorModelMotionField(*this, "Preview target", "##previewRig", view.previewTarget,
                                                          bound && bound != model ? "Selected entity" : "State model");
                             auto *target = view.previewTarget.empty() ? bound : AssetManager::GetModel(view.previewTarget);
+                            ImGui::PushID("targetRig");
+                            editRig(target ? *target : *model,*model);
+                            ImGui::PopID();
                             if (target && target != model)
                             {
-                                auto match = AnimatorMotion::Match(*target, *model);
+                                auto match = AnimatorMotion::Match(*target, *model,controller);
                                 if (match.compatible)
                                 {
                                     previewModel = target;
@@ -312,17 +318,26 @@
                             ImGui::SetItemTooltip("Drag to orbit");
                             std::vector<AnimatorMotionSample> samples;
                             if (!state.blendParameter.empty())
-                                AnimatorMotion::Samples(AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY}),
+                                AnimatorMotion::Samples(AnimatorMotion::Evaluate(state, *model, {view.previewBlend, view.previewY},controller),
                                                         view.previewTime, samples);
                             auto &pose = view.previewPose;
                             ModelAsset::Pose3D sourcePose;
                             bool sampled =
                                 AnimatorMotion::Sample(*model, previewModel == model ? pose : sourcePose, state.modelAnimationIndex,
-                                                       view.previewTime * length, state.rootMotionMask, samples);
+                                                       view.previewTime * length, state.rootMotionMask, samples,controller);
                             if (sampled && previewModel != model)
-                                sampled = AnimatorMotion::Transfer(*previewModel, pose, *model, sourcePose);
+                                sampled = AnimatorMotion::Transfer(*previewModel, pose, *model, sourcePose,controller);
                             if (sampled)
                             {
+                                auto &history=view.previewContacts;
+                                if (!view.previewPlaying || view.previewTime<history.time ||
+                                    history.state!=previewModel->GetPath()) history.anchors.clear();
+                                history.time=view.previewTime;
+                                history.state=previewModel->GetPath();
+                                auto found=controller->contacts.find(history.state);
+                                static const AnimatorContactSettings defaults;
+                                AnimatorMotion::CorrectContacts(*previewModel,pose,Matrix4(1),
+                                    found==controller->contacts.end()?defaults:found->second,history);
                                 auto texture = view.skeleton ? 0u
                                                              : RenderAnimatorPreview(*previewModel, pose, view.previewAngle, view.pitch,
                                                                                      view.zoom, width / height);

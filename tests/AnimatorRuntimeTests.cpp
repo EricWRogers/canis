@@ -489,9 +489,97 @@ static void Retargeting()
           "reload invalidates rig match");
 }
 
+static void CreatureRigs()
+{
+    Fixture f;
+    auto write = [&](bool target) {
+        auto path = (f.root / (target ? "hound.gltf" : "cat.gltf")).string();
+        std::ofstream out(path);
+        out << R"({"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"scene":0,
+        "buffers":[{"uri":"motion.bin","byteLength":56}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[2]},
+          {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],
+        "animations":[{"name":"Travel","samplers":[{"input":0,"output":1}],
+        "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],
+        "nodes":[{"name":")"
+            << (target ? "Trunk" : "Body") << R"(","children":[1,4,7,10,13]})";
+        for (int i = 0; i < 4; ++i)
+        {
+            int leg = target ? 3 - i : i;
+            float size = target ? 1 : .5f;
+            auto name = (target ? "joint" : "bone") + std::to_string(i);
+            out << R"(,{"name":")" << name << R"(","translation":[)" << (leg % 2 ? size : -size) << "," << size << ","
+                << (leg < 2 ? size : -size) << R"(],"children":[)" << i * 3 + 2 << "]}";
+            out << R"(,{"name":")" << name << R"(_bend","translation":[0,)" << -.5f * size << "," << .3f * size
+                << R"(],"children":[)" << i * 3 + 3 << "]}";
+            out << R"(,{"name":")" << (target ? "Paw" : "Pad") << i << R"(","translation":[0,)" << -.5f * size << ","
+                << -.3f * size << "]}";
+        }
+        out << R"(,{"name":")" << (target ? "Brush" : "Tail") << R"(","translation":[0,0,-1],"children":[14]},
+          {"name":")"
+            << (target ? "EndBrush" : "Tip") << R"(","translation":[0,0,-1]}]})";
+        return path;
+    };
+    auto a = write(true), b = write(false);
+    auto *target = AssetManager::GetModel(a), *source = AssetManager::GetModel(b);
+    Check(target && source, "load creature rigs");
+    auto &controller = *f.controller;
+    auto match = AnimatorMotion::Match(*target, *source, &controller);
+    auto map = AnimatorMotion::Mapping(*target, *source, &controller);
+    Check(match.compatible && match.structural == 15 && map[1] == 10 && map[3] == 12 && map[13] == 13,
+          "map four reordered limbs and tail without humanoid names");
+    ModelAsset::Pose3D pose;
+    Check(AnimatorMotion::SampleOnRig(*target, pose, *source, 0, .5f, {}, &controller), "sample quadruped");
+    Near(pose.globalNodeMatrices[0][3].x, 1, "scale creature travel");
+    controller.rigProfiles.push_back({a, b, {{"joint0", "bone0"}, {"Brush", ""}}});
+    map = AnimatorMotion::Mapping(*target, *source, &controller);
+    Check(map[1] == 1 && map[13] == -1 && map[14] == -1, "override branch and ignore tail");
+    Check(AnimatorMotion::Match(*target, *source, &controller).compatible, "manual profile applied");
+    controller.rigProfiles[0].overrides["joint1"] = "bone0";
+    Check(AnimatorMotion::Match(*target, *source, &controller).conflict, "reject duplicate source overrides");
+    controller.rigProfiles[0].overrides.erase("joint1");
+    controller.contacts[a].feet["Paw0"] = false;
+    controller.contacts[a].strength = .7f;
+    auto path = (f.root / "creature.animator").string();
+    AnimatorControllerAsset loaded;
+    Check(controller.Save(path) && loaded.Load(path) && loaded.rigProfiles.size() == 1 &&
+              loaded.rigProfiles[0].overrides == controller.rigProfiles[0].overrides &&
+              loaded.contacts == controller.contacts,
+          "persist joint overrides and feet");
+    Check(AnimatorMotion::Mapping(*target, *source, &loaded)[1] == 1, "use reloaded mapping");
+    Check(AnimatorMotion::Mapping(*target, *source, nullptr)[1] == 10, "do not leak overrides across controllers");
+
+    AnimatorContacts history;
+    AnimatorContactSettings settings;
+    target->ResetPose(pose);
+    auto planted = Vector3(pose.globalNodeMatrices[3][3]);
+    AnimatorMotion::CorrectContacts(*target, pose, Matrix4(1), settings, history);
+    Check(history.anchors.size() == 4, "detect four grounded paws");
+    auto travel = glm::translate(Matrix4(1), Vector3(.08f, 0, 0));
+    Check(AnimatorMotion::CorrectContacts(*target, pose, travel, settings, history),
+          "counter sliding on moving entity");
+    Near(glm::distance(Vector3(travel * pose.globalNodeMatrices[3][3]), planted), 0, "plant paw in world space");
+    Near(glm::length(Vector3(pose.localNodeMatrices[2][3])), std::sqrt(.34f), "preserve leg length");
+    target->ResetPose(pose);
+    auto lift = pose.localNodeMatrices;
+    lift[1][3].y += .2f;
+    target->BlendPoseFromLocalMatrices(pose, lift, 0);
+    AnimatorMotion::CorrectContacts(*target, pose, travel, settings, history);
+    Check(!history.anchors[3].planted, "release on lift");
+    Near(pose.globalNodeMatrices[3][3].y, .2f, "swing stays unmodified");
+    target->ResetPose(pose);
+    settings.feet["Paw0"] = false;
+    AnimatorMotion::CorrectContacts(*target, pose, travel, settings, history);
+    Check(!history.anchors.contains(3), "disable individual foot");
+    settings.enabled = false;
+    Check(!AnimatorMotion::CorrectContacts(*target, pose, travel, settings, history) && history.anchors.empty(),
+          "turn correction off");
+}
+
 int main()
 {
-    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); MachinesAndProgress(); BlendTree(); Retargeting(); }
+    try { PublicAPI(); Playback(); ConditionsAndTransitions(); Layers(); Feet(); MachinesAndProgress(); BlendTree(); Retargeting(); CreatureRigs(); }
     catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Animator API, playback, conditions, transitions and layer runtime passed\n";
 }

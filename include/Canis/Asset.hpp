@@ -402,6 +402,36 @@ namespace Canis
         std::vector<AnimatorState> states = {};
     };
 
+    struct AnimatorRigProfile
+    {
+        std::string targetPath, sourcePath;
+        // Target joint to source joint. An empty value explicitly keeps the rest pose.
+        std::map<std::string,std::string> overrides;
+    };
+
+    struct AnimatorContactSettings
+    {
+        bool enabled = true;
+        float strength = 1;
+        float groundOffset = 0;
+        std::map<std::string,bool> feet;
+        bool operator==(const AnimatorContactSettings &) const = default;
+    };
+
+    struct AnimatorContacts
+    {
+        struct Anchor
+        {
+            Vector3 world{0};
+            bool planted = false;
+        };
+        std::map<int,Anchor> anchors;
+        int modelId = -1;
+        u64 revision = 0;
+        float time = -1;
+        std::string state;
+    };
+
     class AnimatorControllerAsset : public Asset
     {
     private:
@@ -420,6 +450,8 @@ namespace Canis
         // The legacy top-level state machine is the base layer. Additional
         // layers are evaluated independently and composed in list order.
         std::vector<AnimatorLayer> layers = {};
+        std::vector<AnimatorRigProfile> rigProfiles;
+        std::map<std::string,AnimatorContactSettings> contacts;
     };
 
     // Removes a state and every transition targeting it. If the removed state

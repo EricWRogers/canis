@@ -636,7 +636,36 @@ bone lengths. Animation layer masks use the **target** bone names.
 Ambiguous or unrelated hierarchies can fail to match. Check left/right labels,
 parent chains and rest poses on both exports. A rejected blend motion is
 skipped. An incompatible preview target displays the source with a warning.
-Retargeting does not solve foot contacts or infer arbitrary creature anatomy.
+#### Creatures and manual bone mapping
+
+For rigs such as quadrupeds, Canis also compares the shape of each joint's
+descendants and the directions of repeated branches. Joint order may differ.
+Indistinguishable branches can remain unmapped. Use similar rest poses and
+compatible parent chains. Canis cannot infer the purpose of an extra limb.
+
+1. Select a state and open **Bone mapping** beside its external motion or
+   different preview target. Check the source and target names at the top.
+2. Filter target joints. In **Source**, choose a joint, **Automatic** to
+   restore matching, or **Rest pose** to keep that joint's local rest transform.
+3. Fix duplicate assignments or conflicting parent chains before playback.
+   Close with **Done** and scrub the clip. **Reset mapping** clears overrides
+   for this model pair. Overrides are stored in the Animator controller.
+
+#### Plant feet during playback
+
+Open **Foot contacts** on the state model or use the contact controls in
+**Bone mapping**. Settings apply to all motions on that target in this
+controller. Canis recognizes common foot, ankle, paw and hoof names. Check
+**Foot** on the end of each two-bone leg if the names differ. Choose one
+joint per leg. **Reset feet** restores automatic detection and defaults.
+
+With **Plant feet** enabled, a foot near its rest height holds its world
+position until it lifts or moves too far. Adjust **Floor offset** in model
+units for clips with a different floor height. Reduce **Strength** to blend
+the correction with the clip. Play continuously to see planting. Scrubbing
+resets the anchors. The automatic solver assumes level ground and cannot
+reach past the leg length. A successful terrain **FootPlacement** solve
+takes priority.
 
 #### Nested machines
 

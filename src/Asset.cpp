@@ -4709,6 +4709,30 @@ namespace Canis
             return false;
         }
 
+        if (auto profiles=root["rigProfiles"]; profiles && profiles.IsSequence())
+            for (auto node:profiles)
+            {
+                AnimatorRigProfile profile;
+                profile.targetPath=node["target"].as<std::string>("");
+                profile.sourcePath=node["source"].as<std::string>("");
+                if (auto pairs=node["overrides"]; pairs && pairs.IsMap())
+                    for (auto pair:pairs)
+                        profile.overrides[pair.first.as<std::string>("")]=pair.second.as<std::string>("");
+                if (!profile.targetPath.empty() && !profile.sourcePath.empty())
+                    rigProfiles.push_back(std::move(profile));
+            }
+        if (auto settings=root["footContacts"]; settings && settings.IsMap())
+            for (auto entry:settings)
+            {
+                auto &config=contacts[entry.first.as<std::string>("")];
+                auto node=entry.second;
+                config.enabled=node["enabled"].as<bool>(true);
+                config.strength=std::clamp(node["strength"].as<float>(1),0.f,1.f);
+                config.groundOffset=node["groundOffset"].as<float>(0);
+                if (auto feet=node["feet"]; feet && feet.IsMap())
+                    for (auto foot:feet)
+                        config.feet[foot.first.as<std::string>("")]=foot.second.as<bool>(false);
+            }
         m_path = _path;
         entryState = root["entryState"].as<std::string>("");
         parameters.clear();
@@ -4780,6 +4804,8 @@ namespace Canis
     {
         m_path.clear();
         entryState.clear();
+        rigProfiles.clear();
+        contacts.clear();
         parameters.clear();
         states.clear();
         layers.clear();
@@ -4794,6 +4820,24 @@ namespace Canis
 
         YAML::Node root(YAML::NodeType::Map);
         root["entryState"] = entryState;
+        for (const auto &profile:rigProfiles)
+        {
+            if (profile.overrides.empty()) continue;
+            YAML::Node node;
+            node["target"]=profile.targetPath;
+            node["source"]=profile.sourcePath;
+            for (const auto &[target,source]:profile.overrides) node["overrides"][target]=source;
+            root["rigProfiles"].push_back(node);
+        }
+        for (const auto &[path,config]:contacts)
+        {
+            if (config==AnimatorContactSettings{}) continue;
+            auto node=root["footContacts"][path];
+            node["enabled"]=config.enabled;
+            node["strength"]=config.strength;
+            node["groundOffset"]=config.groundOffset;
+            for (const auto &[name,enabled]:config.feet) node["feet"][name]=enabled;
+        }
 
         YAML::Node parametersNode(YAML::NodeType::Sequence);
         for (const AnimatorParameterDefinition &parameter : parameters)
