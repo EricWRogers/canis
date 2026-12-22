@@ -304,7 +304,7 @@ void Editor::DrawAssetsPanel()
     }
     fs::path crumb;
     auto current = fs::path(b.folder);
-    for (auto &part : current)
+    for (const auto &part : current)
     {
         crumb /= part;
         if (crumb != "assets")
