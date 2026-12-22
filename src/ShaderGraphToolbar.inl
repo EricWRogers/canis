@@ -22,18 +22,18 @@ auto key = [&](ImGuiKey k) { return focused && ImGui::IsKeyPressed(k, false); };
 if (key(ImGuiKey_B) && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper) state.blackboard = !state.blackboard;
 auto selectOne = [&](int id) {
     selection = {id};
-    m_shaderGraphSelectedNodeId = id;
+    selectedNode = id;
 };
 auto eraseSelected = [&]() {
     for (int id : selection)
         if (RemoveShaderGraphNode(document, id)) documentChanged = semanticChanged = true;
     selection.clear();
-    m_shaderGraphSelectedNodeId = -1;
+    selectedNode = -1;
 };
 auto paste = [&](const std::vector<ShaderGraphNode> &nodes, Vector2 delta) {
     if (nodes.empty()) return;
     selection = GraphEditing::paste(document, nodes, delta);
-    m_shaderGraphSelectedNodeId = *selection.begin();
+    selectedNode = *selection.begin();
     documentChanged = semanticChanged = true;
 };
 auto duplicate = [&] { paste(GraphEditing::copy(document, selection), {36, 36}); };
@@ -41,7 +41,7 @@ auto restore = [&](bool redo) {
     if (!state.history.restore(document, redo)) return;
     state.restoring = documentChanged = semanticChanged = true;
     selection.clear();
-    m_shaderGraphSelectedNodeId = -1;
+    selectedNode = -1;
 };
 if (key(ImGuiKey_Delete) || key(ImGuiKey_Backspace)) eraseSelected();
 if (io.KeyCtrl)
@@ -50,7 +50,7 @@ if (io.KeyCtrl)
     {
         for (auto &n : document.nodes)
             selection.insert(n.id);
-        if (!selection.empty()) m_shaderGraphSelectedNodeId = *selection.begin();
+        if (!selection.empty()) selectedNode = *selection.begin();
     }
     if (key(ImGuiKey_C)) state.clipboard = GraphEditing::copy(document, selection);
     if (key(ImGuiKey_D)) duplicate();
@@ -70,7 +70,7 @@ if (width > 620)
 {
     auto name = meta->name;
     if (ImGui::CalcTextSize(name.c_str()).x > width * .19f) name = "Graph";
-    if (ImGui::Button(name.c_str())) RevealAsset(activeShaderGraphPath);
+    if (ImGui::Button(name.c_str())) reveal(activeShaderGraphPath);
     ImGui::SetItemTooltip("Show in Assets\n%s", activeShaderGraphPath.c_str());
     ImGui::SameLine();
 }
@@ -142,7 +142,7 @@ if (ImGui::BeginPopup("Graph view"))
                     documentChanged = true;
                 }
     ImGui::Separator();
-    if (ImGui::MenuItem("Frame selection", "F", false, m_shaderGraphSelectedNodeId != -1))
+    if (ImGui::MenuItem("Frame selection", "F", false, selectedNode != -1))
         fitRequest = GraphEditor::Fit_SelectedNodes;
     if (ImGui::MenuItem("Arrange by dependency"))
     {
@@ -157,7 +157,7 @@ if (ImGui::BeginPopup("Graph view"))
             state.status = "Cannot arrange a graph with a cycle.";
         }
     }
-    if (ImGui::MenuItem("Show in Assets")) RevealAsset(activeShaderGraphPath);
+    if (ImGui::MenuItem("Show in Assets")) reveal(activeShaderGraphPath);
     if (ImGui::BeginMenu("Subgraph library"))
     {
         namespace fs = std::filesystem;
@@ -170,7 +170,7 @@ if (ImGui::BeginPopup("Graph view"))
                      state.snippet.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-") ==
                          std::string::npos;
         auto projectFile = fs::path("assets/Shaders/Subgraphs") / (state.snippet + ".shadergraph");
-        auto *active = FindShaderGraphNode(document,m_shaderGraphSelectedNodeId);
+        auto *active = FindShaderGraphNode(document,selectedNode);
         bool canLink = valid && active && !GetShaderGraphNodeOutputPins(*active).empty() &&
                        !fs::exists(projectFile,ec) && !fs::exists(projectFile.string()+".meta",ec);
         if (ImGui::MenuItem("Create linked graph asset", nullptr, false, canLink))
@@ -181,8 +181,8 @@ if (ImGui::BeginPopup("Graph view"))
             if (SaveShaderGraphDocument(path,source))
             {
                 (void)AssetManager::GetMetaFile(path);
-                if (std::find(m_assetPaths.begin(),m_assetPaths.end(),path)==m_assetPaths.end())
-                    m_assetPaths.push_back(path);
+                if (std::find(assets.begin(),assets.end(),path)==assets.end())
+                    assets.push_back(path);
                 state.snippet.clear();
                 state.status = "Created " + path + ". Find it under + Node.";
             }
@@ -231,7 +231,7 @@ if (ImGui::BeginPopup("Graph view"))
                     const auto anchor = part.nodes.front().position - min +
                                         Vector2(-state.viewState.mPosition.x + 100, bottom + 90);
                     selection = GraphEditing::insert(document, std::move(part), anchor);
-                    m_shaderGraphSelectedNodeId = *selection.begin();
+                    selectedNode = *selection.begin();
                     fitRequest = GraphEditor::Fit_SelectedNodes;
                     documentChanged = semanticChanged = true;
                 }
@@ -341,7 +341,7 @@ if (showBoard)
 {
     ImVec2 graphAreaSize(available.x - boardWidth - ImGui::GetStyle().ItemSpacing.x, available.y);
     ImGui::BeginChild("##shader_graph_blackboard", ImVec2(boardWidth, 0), true);
-    DrawShaderGraphBlackboard(document, graphAreaSize, state.viewState, m_shaderGraphSelectedNodeId,
+    DrawShaderGraphBlackboard(document, graphAreaSize, state.viewState, selectedNode,
                               documentChanged, semanticChanged, state.filter, state.blackboard);
     ImGui::EndChild();
     ImGui::SameLine();

@@ -1,0 +1,552 @@
+#include <Canis/VfxGraph.hpp>
+#if CANIS_EDITOR
+#include <Canis/External/tinygltf/json.hpp>
+#include <Canis/OpenGL.hpp>
+#include <Canis/ShaderGraphGraphEditor.hpp>
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <glm/gtc/matrix_transform.hpp>
+#include <imgui.h>
+#include <imgui_stdlib.h>
+
+namespace Canis {
+namespace GE = CanisGraphEditor;
+namespace ui = ImGui;
+using J = nlohmann::json;
+using std::string;
+struct VfxEditor::State : GE::Delegate {
+    J doc, schema = J::parse(VfxControls());
+    VfxSystem sim;
+    GE::ViewState view;
+    GE::FitOnScreen fit = GE::Fit_AllNodes;
+    std::vector<GE::Link> links;
+    std::vector<J> undo, redo;
+    size_t selected = 0;
+    string error, param;
+    bool playing = true;
+    float yaw = .3f, pitch = .12f, distance = 7, speed = 1;
+    GLuint buffer = 0, texture = 0;
+    int width = 0, height = 0;
+    ~State() {
+        if (SDL_GL_GetCurrentContext()) {
+            glDeleteFramebuffers(1, &buffer);
+            glDeleteTextures(1, &texture);
+        }
+    }
+    string uniqueName() {
+        for (int i = 1;; i++) {
+            string name = "Layer " + std::to_string(i);
+            if (std::none_of(nodes().begin(), nodes().end(),
+                             [&](const J &n) { return n.at("name") == name; }))
+                return name;
+        }
+    }
+    J &nodes() { return doc["emitters"]; }
+    ImVec2 pos(size_t i) {
+        auto &n = nodes()[i];
+        if (!n.contains("editorPosition"))
+            return {float(i % 3) * 340, float(i / 3) * 310};
+        return {n["editorPosition"][0].get<float>(), n["editorPosition"][1].get<float>()};
+    }
+    bool AllowedLink(size_t to, size_t from) override { return from < to; }
+    void SelectNode(size_t i, bool on) override {
+        if (on)
+            selected = i;
+    }
+    void MoveSelectedNodes(ImVec2 delta) override {
+        auto p = pos(selected);
+        nodes()[selected]["editorPosition"] = {p.x + delta.x, p.y + delta.y};
+    }
+    const char *outputs[3] = {"birth", "death", "collision"};
+    const char *inputs[1] = {"spawn"};
+    void AddLink(size_t a, size_t slot, size_t b, size_t) override {
+        if (a < b && slot < 3) {
+            nodes()[b]["source"] = nodes()[a]["name"];
+            nodes()[b]["event"] = outputs[slot];
+        }
+    }
+    void disconnect(J &n) {
+        n.erase("source");
+        n.erase("event");
+    }
+    void DelLink(size_t i) override { disconnect(nodes()[links.at(i).mOutputNodeIndex]); }
+    void RightClick(size_t i, size_t, size_t) override {
+        if (i < nodes().size())
+            selected = i;
+    }
+    const size_t GetTemplateCount() override { return 1; }
+    const GE::Template GetTemplate(size_t) override {
+        return {0xff846027, 0xff39291e, 0xff473425, 1, inputs, nullptr, 3, outputs, nullptr};
+    }
+    const size_t GetNodeCount() override { return nodes().size(); }
+    const GE::Node GetNode(size_t i) override {
+        auto &n = nodes()[i];
+        auto p = pos(i);
+        return {n["name"].get_ref<const string &>().c_str(),
+                0,
+                {p, {p.x + 204, p.y + 151 + 21 * n.value("modules", J::array()).size()}},
+                selected == i};
+    }
+    const size_t GetLinkCount() override { return links.size(); }
+    const GE::Link GetLink(size_t i) override { return links.at(i); }
+    void CustomDraw(ImDrawList *d, ImRect r, size_t i, float z) override {
+        auto &n = nodes()[i];
+        float y = r.Min.y;
+        auto line = [&](string s, ImU32 c = 0xffefe6db) {
+            d->AddText(ui::GetFont(), 16 * z, {r.Min.x + 7 * z, y}, c, s.c_str());
+            y += 21 * z;
+        };
+        line("Spawn    " + n.value("event", "timeline"), 0xffb3e583);
+        line("Init         " + n.value("shape", "point"));
+        line("Update", 0xffebbd7b);
+        for (auto &m : n.value("modules", J::array()))
+            line("    " + m.at("op").get<string>(), m.value("enabled", true) ? 0xffefe6db : 0xff887766);
+        line("Output   " + n.value("renderer", "glow"), 0xffdaa6ed);
+    }
+    void canvas() {
+        links.clear();
+        for (size_t i = 0; i < nodes().size(); ++i)
+            for (size_t k = 0; k < i; ++k)
+                if (nodes()[i].value("source", "") == nodes()[k]["name"])
+                    for (size_t j = 0; j < 3; ++j)
+                        if (nodes()[i].value("event", "") == outputs[j])
+                            links.push_back({k, j, i, 0});
+        GE::Options options;
+        options.mAllowQuadSelection = false;
+        options.mDrawIONameInsideNode = false;
+        options.mDrawLinkArrows = true;
+        options.mLineThickness = 3;
+        options.mBackgroundColor = IM_COL32(23, 31, 44, 255);
+        options.mSelectedNodeBorderColor = IM_COL32(84, 222, 198, 255);
+        options.mDefaultSlotColor = IM_COL32(144, 195, 220, 255);
+        GE::Show(*this, options, view, true, &fit);
+    }
+    void preview() {
+        ImVec2 size = ui::GetContentRegionAvail();
+        int w = int(size.x), h = int(size.y);
+        if (w < 2 || h < 2)
+            return;
+        GLint prev, vp[4], tex;
+        float clear[4];
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        if (!buffer) {
+            glGenFramebuffers(1, &buffer);
+            glGenTextures(1, &texture);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, buffer);
+        if (w != width || h != height) {
+            width = w;
+            height = h;
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            glBindTexture(GL_TEXTURE_2D, tex);
+        }
+        glViewport(0, 0, w, h);
+        glClearColor(.025, .04, .08, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        Vector3 target(0, 1.5, 0),
+            eye = target + distance * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
+        sim.Draw(glm::perspective(.75f, float(w) / h, .01f, 200.f),
+                 glm::lookAt(eye, target, Vector3(0, 1, 0)));
+        glBindFramebuffer(GL_FRAMEBUFFER, prev);
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        ui::Image((ImTextureID)(uintptr_t)texture, size, {0, 1}, {1, 0});
+        if (ui::IsItemHovered()) {
+            auto &io = ui::GetIO();
+            if (ui::IsMouseDown(0)) {
+                yaw -= io.MouseDelta.x * .01f;
+                pitch = std::clamp(pitch + io.MouseDelta.y * .01f, -1.5f, 1.5f);
+            }
+            distance = std::clamp(distance * expf(-.13f * io.MouseWheel), .25f, 120.f);
+        }
+    }
+    void scalar(J &n, string key, const J &spec) {
+        ui::PushID(key.c_str());
+        auto v = n.value(key, J(spec.at("default")));
+        float lo = spec["min"], hi = spec["max"];
+        if (v.is_string()) {
+            if (ui::Button(v.get<string>().c_str()))
+                n[key] = doc["parameters"].at(v.get<string>().substr(1));
+            ui::SameLine();
+            ui::TextUnformatted(key.c_str());
+        } else {
+            float f = v;
+            if (ui::DragFloat(key.c_str(), &f, std::min(.2f, (hi - lo) * .003f), lo, hi, "%.3f",
+                              ImGuiSliderFlags_AlwaysClamp))
+                n[key] = f;
+            if (ui::BeginPopupContextItem()) {
+                ui::TextDisabled("Bind parameter");
+                for (auto &[k, val] : doc["parameters"].items())
+                    if (val >= lo && val <= hi && ui::MenuItem(k.c_str()))
+                        n[key] = "$" + k;
+                ui::EndPopup();
+            }
+        }
+        ui::PopID();
+    }
+    void inspector() {
+        auto &a = nodes();
+        auto &n = a[selected];
+        ui::PushItemWidth(-125);
+        if (ui::CollapsingHeader("System parameters")) {
+            for (auto k : {"seed", "capacity"}) {
+                int v = doc[k];
+                if (ui::DragInt(k, &v, 1, 1, k == string("seed") ? 10000000 : 32768, "%d",
+                                ImGuiSliderFlags_AlwaysClamp))
+                    doc[k] = v;
+            }
+            for (auto &[k, v] : doc["parameters"].items()) {
+                float f = v;
+                if (ui::DragFloat(k.c_str(), &f, .02f))
+                    v = f;
+            }
+            ui::InputTextWithHint("##param", "Parameter name", &param);
+            ui::SameLine();
+            if (ui::Button("Add") && !param.empty() && !doc["parameters"].contains(param)) {
+                doc["parameters"][param] = 1.;
+                param.clear();
+            }
+            ui::TextWrapped("Right-click a number to bind. Click a binding to detach.");
+        }
+        string name = n["name"];
+        if (ui::InputText("Emitter", &name, ImGuiInputTextFlags_EnterReturnsTrue) && !name.empty()) {
+            for (auto &other : a)
+                if (other.value("source", "") == n["name"])
+                    other["source"] = name;
+            n["name"] = name;
+        }
+        auto flag = [](J &j, const char *k) {
+            bool on = j.value(k, true);
+            if (ui::Checkbox(k, &on))
+                j[k] = on;
+        };
+        flag(n, "enabled");
+        ui::SameLine();
+        flag(n, "loop");
+        ui::SameLine();
+        if (ui::Button("Trigger"))
+            sim.Trigger(n["name"]);
+        if (ui::Button("Duplicate") && a.size() < 16) {
+            J copy = n;
+            copy.erase("editorPosition");
+            copy["name"] = uniqueName();
+            a.push_back(copy);
+            selected = a.size() - 1;
+            fit = GE::Fit_AllNodes;
+            ui::PopItemWidth();
+            return;
+        }
+        ui::SameLine();
+        if (ui::Button("Remove") && a.size() > 1) {
+            for (auto &other : a)
+                if (other.value("source", "") == n["name"])
+                    disconnect(other);
+            a.erase(a.begin() + selected);
+            selected = 0;
+            fit = GE::Fit_AllNodes;
+            ui::PopItemWidth();
+            return;
+        }
+        auto combo = [&](const char *k, const char *def, const char *list) {
+            if (ui::BeginCombo(k, n.value(k, def).c_str())) {
+                for (string s : schema[list])
+                    if (ui::Selectable(s.c_str()))
+                        n[k] = s;
+                ui::EndCombo();
+            }
+        };
+        auto fields = [&](std::initializer_list<const char *> keys) {
+            for (auto k : keys)
+                scalar(n, k, schema["fields"][k]);
+        };
+        if (ui::CollapsingHeader("Spawn", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ui::BeginCombo("Trigger",
+                               (n.value("source", "") + " " + n.value("event", "timeline")).c_str())) {
+                if (ui::Selectable("Timeline"))
+                    disconnect(n);
+                if (ui::Selectable("Manual")) {
+                    disconnect(n);
+                    n["event"] = "manual";
+                }
+                for (size_t i = 0; i < selected; i++)
+                    for (size_t k = 0; k < 3; k++)
+                        if (ui::Selectable((a[i]["name"].get<string>() + " / " + outputs[k]).c_str()))
+                            AddLink(i, k, selected, 0);
+                ui::EndCombo();
+            }
+            if (n.value("event", "").empty())
+                fields({"rate", "burst", "delay", "duration"});
+            fields({"eventCount", "inherit"});
+        }
+        if (ui::CollapsingHeader("Initialize", ImGuiTreeNodeFlags_DefaultOpen)) {
+            combo("shape", "point", "shapes");
+            for (auto k : {"offset", "direction"}) {
+                auto v = n.value(k, std::vector<float>{0, k == string("offset") ? 0.f : 1.f, 0});
+                if (ui::DragFloat3(k, v.data(), .01f))
+                    n[k] = v;
+            }
+            fields({"radius", "speed", "spread", "lifetime"});
+        }
+        if (ui::CollapsingHeader("Update stack", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (!n.contains("modules"))
+                n["modules"] = J::array();
+            auto &stack = n["modules"];
+            for (size_t i = 0; i < stack.size(); i++) {
+                auto &m = stack[i];
+                ui::PushID(int(i));
+                string op = m["op"];
+                bool open = ui::TreeNode(op.c_str());
+                ui::SameLine();
+                flag(m, "enabled");
+                ui::SameLine();
+                int move = 0;
+                if (ui::SmallButton("^") && i)
+                    move = -1;
+                ui::SameLine();
+                if (ui::SmallButton("v") && i + 1 < stack.size())
+                    move = 1;
+                ui::SameLine();
+                bool remove = ui::SmallButton("X");
+                if (open) {
+                    for (auto &[k, s] : schema["modules"][op].items())
+                        scalar(m, k, s);
+                    ui::TreePop();
+                }
+                ui::PopID();
+                if (remove) {
+                    stack.erase(stack.begin() + i);
+                    break;
+                }
+                if (move) {
+                    std::swap(stack[i], stack[i + move]);
+                    break;
+                }
+            }
+            if (stack.size() < 24 && ui::BeginCombo("##add", "Add module")) {
+                for (auto &[k, s] : schema["modules"].items())
+                    if (ui::Selectable(k.c_str()))
+                        stack.push_back({{"op", k}});
+                ui::EndCombo();
+            }
+        }
+        if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
+            combo("renderer", "glow", "renderers");
+            fields({"size", "midSize", "endSize", "softness", "stretch"});
+            for (auto k : {"startColor", "midColor", "endColor"}) {
+                auto v = n.value(k, k == string("startColor") ? std::vector<float>{1, .9, .32, 1}
+                                    : k == string("midColor") ? std::vector<float>{1, .27, .05, .86}
+                                                              : std::vector<float>{.7, .04, .01, 0});
+                if (ui::ColorEdit4(k, v.data(), ImGuiColorEditFlags_Float))
+                    n[k] = v;
+            }
+        }
+        ui::PopItemWidth();
+    }
+};
+VfxEditor::VfxEditor() : data(std::make_unique<State>()) { Open(VfxPreset("Aurora")); }
+VfxEditor::~VfxEditor() = default;
+void VfxEditor::Open(const string &text) {
+    auto &s = *data;
+    s.sim.Load(text);
+    s.doc = J::parse(text);
+    if (!s.doc.contains("parameters"))
+        s.doc["parameters"] = J::object();
+    s.selected = 0;
+    s.fit = GE::Fit_AllNodes;
+    s.undo.clear();
+    s.redo.clear();
+    s.error.clear();
+}
+string VfxEditor::Document() const { return data->doc.dump(2); }
+void VfxEditor::Draw() {
+    auto &s = *data;
+    J before = s.doc;
+    bool history = false;
+    if (ui::Button("Presets"))
+        ui::OpenPopup("Templates");
+    if (ui::BeginPopup("Templates")) {
+        for (string k : s.schema["presets"])
+            if (ui::Selectable(k.c_str())) {
+                s.doc = J::parse(VfxPreset(k));
+                s.selected = 0;
+                s.fit = GE::Fit_AllNodes;
+            }
+        ui::EndPopup();
+    }
+    auto restore = [&](const char *label, auto &a, auto &b) {
+        ui::SameLine();
+        ui::BeginDisabled(a.empty());
+        if (ui::Button(label)) {
+            b.push_back(s.doc);
+            s.doc = a.back();
+            a.pop_back();
+            s.selected = 0;
+            history = true;
+        }
+        ui::EndDisabled();
+    };
+    restore("Undo", s.undo, s.redo);
+    restore("Redo", s.redo, s.undo);
+    ui::SameLine();
+    if (ui::Button("Frame all"))
+        s.fit = GE::Fit_AllNodes;
+    ui::SameLine();
+    if (ui::Button(s.playing ? "Pause" : "Play"))
+        s.playing = !s.playing;
+    ui::SameLine();
+    if (ui::Button("Restart"))
+        s.sim.Restart();
+    ui::SameLine();
+    if (ui::Button("Step")) {
+        s.playing = false;
+        s.sim.Advance(1.f / 60);
+    }
+    ui::SameLine();
+    ui::SetNextItemWidth(90);
+    ui::SliderFloat("##speed", &s.speed, .05, 3, "%.2fx");
+    if (s.playing)
+        s.sim.Advance(std::min(.1f, ui::GetIO().DeltaTime) * s.speed);
+    auto stats = J::parse(s.sim.Stats());
+    ui::SameLine();
+    ui::Text("%d live   %d events   %d dropped", stats["live"].get<int>(), stats["events"].get<int>(),
+             stats["dropped"].get<int>());
+    if (!s.error.empty())
+        ui::TextWrapped("%s", s.error.c_str());
+    auto size = ui::GetContentRegionAvail();
+    ui::BeginChild("stage", {size.x * .34f, 0}, ImGuiChildFlags_Borders,
+                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ui::TextDisabled("LIVE   /   Drag to orbit, scroll to zoom");
+    float seconds = stats["ticks"].get<float>() / 60;
+    ui::SetNextItemWidth(-1);
+    if (ui::SliderFloat("##seek", &seconds, 0, 10, "%.2f s")) {
+        s.playing = false;
+        s.sim.Restart();
+        s.sim.Advance(seconds);
+    }
+    s.preview();
+    ui::EndChild();
+    ui::SameLine();
+    ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);
+    ui::TextDisabled("EVENTS   /   Connect to a later emitter");
+    if (ui::Button("+ Emitter") && s.nodes().size() < 16) {
+        s.nodes().push_back({{"name", s.uniqueName()}, {"modules", J::array()}});
+        s.selected = s.nodes().size() - 1;
+        s.fit = GE::Fit_AllNodes;
+    }
+    s.canvas();
+    ui::EndChild();
+    ui::SameLine();
+    ui::BeginChild("properties", {}, ImGuiChildFlags_Borders);
+    s.inspector();
+    ui::EndChild();
+    if (before != s.doc) {
+        auto isLayout = [](J a, J b) {
+            for (auto *j : {&a, &b})
+                for (auto &n : (*j)["emitters"])
+                    n.erase("editorPosition");
+            return a == b;
+        };
+
+        try {
+            if (!isLayout(before, s.doc)) {
+                s.sim.Load(s.doc.dump());
+                s.sim.Advance(std::min(1.25f, stats["ticks"].get<float>() / 60));
+            }
+            s.error.clear();
+            if (!history) {
+                if (s.undo.size() >= 100)
+                    s.undo.erase(s.undo.begin());
+                s.undo.push_back(before);
+                s.redo.clear();
+            }
+        } catch (std::exception &e) {
+            s.error = e.what();
+            s.doc = before;
+            s.selected = 0;
+        }
+    }
+}
+namespace {
+bool visible = false;
+VfxEditor &editor() {
+    static VfxEditor v;
+    return v;
+}
+string file, message;
+} // namespace
+void VfxGraphMenu() { ui::MenuItem("VFX Graph", nullptr, &visible); }
+void OpenVfxGraph(const string &path) {
+    visible = true;
+    try {
+        std::ifstream in(path);
+        editor().Open(string(std::istreambuf_iterator<char>(in), {}));
+        file = path;
+        message.clear();
+    } catch (std::exception &e) {
+        message = e.what();
+    }
+}
+void DrawVfxGraphWindow() {
+    static bool first = true;
+    if (first) {
+        first = false;
+        if (const char *path = std::getenv("CANIS_VFX_OPEN"))
+            OpenVfxGraph(path);
+    }
+    if (!visible)
+        return;
+    ui::SetNextWindowSize({std::min(1180.f, ui::GetIO().DisplaySize.x - 30),
+                           std::min(710.f, ui::GetIO().DisplaySize.y - 50)},
+                          ImGuiCond_FirstUseEver);
+    if (ui::Begin("VFX Graph", &visible)) {
+        static string name = "Effect";
+        ui::SetNextItemWidth(180);
+        ui::InputText("##name", &name);
+        ui::SameLine();
+        bool create = ui::Button("Save copy");
+        ui::SameLine();
+        if (create || (!file.empty() && ui::Button("Save"))) {
+            try {
+                string target = file;
+                if (create) {
+                    if (name.empty() ||
+                        name.find_first_not_of(
+                            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
+                            string::npos)
+                        throw std::runtime_error("Use a name with letters, digits, _ or -");
+                    std::filesystem::create_directories("assets/VFX");
+                    target = "assets/VFX/" + name + ".vfxgraph";
+                    if (std::filesystem::exists(target))
+                        throw std::runtime_error("Name already exists");
+                }
+                auto tmp = target + ".tmp";
+                if (std::filesystem::exists(tmp))
+                    throw std::runtime_error("Temporary file exists");
+                std::ofstream out(tmp);
+                out << editor().Document();
+                out.close();
+                if (!out)
+                    throw std::runtime_error("Write failed");
+                std::filesystem::rename(tmp, target);
+                file = target;
+                message = "Saved";
+            } catch (std::exception &e) {
+                message = e.what();
+            }
+        }
+        ui::SameLine();
+        ui::Text("%s  %s", file.c_str(), message.c_str());
+        editor().Draw();
+    }
+    ui::End();
+}
+} // namespace Canis
+#endif

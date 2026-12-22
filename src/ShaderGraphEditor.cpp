@@ -3,6 +3,7 @@
 #include "ShaderGraphPreparation.hpp"
 #include <future>
 #include <Canis/Editor.hpp>
+#include <Canis/ShaderGraphPanel.hpp>
 #include "EditorToolbar.hpp"
 #include "ShaderGraphEditing.hpp"
 #include <cctype>
@@ -3354,11 +3355,38 @@ namespace Canis
 
         RememberLastShaderGraphAssetPath(activeShaderGraphPath);
 
+        ShaderGraphPanel panel{m_shaderGraphStatePath,m_shaderGraphSelectedNodeId,m_assetPaths,m_showShaderGraphPanel,
+            [this](const auto& path){ RevealAsset(path); },
+            [this](const auto& path){ SelectAsset(path,false,false); }};
+        panel.Canvas(activeShaderGraphPath);
+        ImGui::End();
+    }
+
+    bool Editor::DrawShaderGraphAssetInspector(const std::string &_shaderGraphPath)
+    {
+        ShaderGraphPanel panel{m_shaderGraphStatePath,m_shaderGraphSelectedNodeId,m_assetPaths,m_showShaderGraphPanel,
+            [this](const auto& path){ RevealAsset(path); },
+            [this](const auto& path){ SelectAsset(path,false,false); }};
+        return panel.Inspector(_shaderGraphPath);
+    }
+
+    bool ShaderGraphPanel::Snapshot(const std::string &path,ShaderGraphDocument &document,int &revision)
+    {
+        auto it=g_shaderGraphEditorViewStates.find(path);
+        if(it==g_shaderGraphEditorViewStates.end() || !it->second.loaded || it->second.revision==revision) return false;
+        document=it->second.cached;
+        revision=it->second.revision;
+        return true;
+    }
+
+    void ShaderGraphPanel::Canvas(const std::string &activeShaderGraphPath)
+    {
+        MetaFileAsset *meta = nullptr;
+        if (!IsShaderGraphAssetPath(activeShaderGraphPath,&meta)) return;
         ShaderGraphDocument document = {};
-        if (!PrepareShaderGraphDocument(activeShaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId,
+        if (!PrepareShaderGraphDocument(activeShaderGraphPath, active, selectedNode,
                                         document))
         {
-            ImGui::End();
             return;
         }
 
@@ -3403,8 +3431,8 @@ namespace Canis
                 }
         // Toolbar edits precede drawing. Inspector and context-menu edits invalidate on commit.
         state.linksDirty |= semanticChanged || state.cached.nodes.size() != document.nodes.size();
-        int beforeSelection = m_shaderGraphSelectedNodeId;
-        ShaderGraphGraphDelegate delegate(activeShaderGraphPath, document, m_shaderGraphSelectedNodeId,
+        int beforeSelection = selectedNode;
+        ShaderGraphGraphDelegate delegate(activeShaderGraphPath, document, selectedNode,
                                           documentChanged, semanticChanged);
         const bool framingSelection = fitRequest == GraphEditor::Fit_SelectedNodes;
         viewState.options.mLinksSelectable = true;
@@ -3422,9 +3450,9 @@ namespace Canis
                 }
             ImGui::EndDragDropTarget();
         }
-        if ((beforeSelection != m_shaderGraphSelectedNodeId || framingSelection) &&
-            m_shaderGraphSelectedNodeId != -1)
-            SelectAsset(activeShaderGraphPath, false, false);
+        if ((beforeSelection != selectedNode || framingSelection) &&
+            selectedNode != -1)
+            select(activeShaderGraphPath);
         bool openContextMenu = addRequested;
         ImVec2 popupScreenPos = canvasRect.Contains(io.MousePos) ? io.MousePos : canvasRect.GetCenter();
 
@@ -3477,7 +3505,7 @@ namespace Canis
 
                 document.nodes.push_back(node);
                 selectOne(node.id);
-                SelectAsset(activeShaderGraphPath, false, false);
+                select(activeShaderGraphPath);
                 documentChanged = true;
                 semanticChanged = true;
                 viewState.pendingLinkCreate = {};
@@ -3519,7 +3547,7 @@ namespace Canis
             category("Effects", {"ValueNoise", "VoronoiNoise", "Posterize", "Grayscale"});
             category("Utility", {"StickyNote", "Preview", "Reroute"});
             bool linkedHeading = false;
-            for (const auto &path : m_assetPaths)
+            for (const auto &path : assets)
             {
                 if (!path.ends_with(".shadergraph") || path == activeShaderGraphPath ||
                     !MatchesGraphQuery("Subgraph " + path,state.query)) continue;
@@ -3574,16 +3602,15 @@ namespace Canis
 
         CommitShaderGraphDocument(activeShaderGraphPath, document, documentChanged, semanticChanged,
                                   manualGenerate);
-        ImGui::End();
     }
 
-    bool Editor::DrawShaderGraphAssetInspector(const std::string &_shaderGraphPath)
+    bool ShaderGraphPanel::Inspector(const std::string &_shaderGraphPath)
     {
         MetaFileAsset *meta = nullptr;
         if (!IsShaderGraphAssetPath(_shaderGraphPath, &meta)) return false;
 
         ShaderGraphDocument document = {};
-        if (!PrepareShaderGraphDocument(_shaderGraphPath, m_shaderGraphStatePath, m_shaderGraphSelectedNodeId,
+        if (!PrepareShaderGraphDocument(_shaderGraphPath, active, selectedNode,
                                         document))
             return true;
 
@@ -3594,7 +3621,7 @@ namespace Canis
         std::string navigate;
         bool openingSource = false;
         auto &state = g_shaderGraphEditorViewStates.at(_shaderGraphPath);
-        const bool selected = m_shaderGraphSelectedNodeId != -1;
+        const bool selected = selectedNode != -1;
         ImGui::PushID(_shaderGraphPath.c_str());
         if (!state.parentGraph.empty())
         {
@@ -3602,8 +3629,8 @@ namespace Canis
             ImGui::SetItemTooltip("%s",state.parentGraph.c_str());
         }
         if (state.error) ImGui::TextWrapped("%s", state.status.c_str());
-        bool changedSelection = state.inspected != m_shaderGraphSelectedNodeId;
-        state.inspected = m_shaderGraphSelectedNodeId;
+        bool changedSelection = state.inspected != selectedNode;
+        state.inspected = selectedNode;
         if (ImGui::BeginTabBar("##graphInspector"))
         {
             if (ImGui::BeginTabItem("Graph Settings", nullptr, changedSelection && !selected ? ImGuiTabItemFlags_SetSelected : 0))
@@ -3615,7 +3642,7 @@ namespace Canis
                                     state.links.size(), state.links.size()==1 ? "" : "s");
                 if (ImGui::Button("Open graph"))
                 {
-                    m_showShaderGraphPanel = true;
+                    visible = true;
                     ImGui::SetWindowFocus("ShaderGraph");
                 }
                 ImGui::SameLine();
@@ -3698,7 +3725,7 @@ namespace Canis
                         ImGui::SetNextItemWidth(-68);
                         if (ImGui::BeginCombo("Source",node->title.c_str()))
                         {
-                            for (const auto &path : m_assetPaths)
+                            for (const auto &path : assets)
                             {
                                 if (!path.ends_with(".shadergraph") || path == _shaderGraphPath) continue;
                                 if (ImGui::Selectable(path.c_str(),path == node->subgraphPath))
@@ -3783,7 +3810,7 @@ namespace Canis
                 }
                 if (state.selected.size() > 1)
                     ImGui::TextDisabled("%zu selected. Editing the active node.", state.selected.size());
-                if (selected) DrawShaderGraphNodeProperties(_shaderGraphPath, document, m_shaderGraphSelectedNodeId,
+                if (selected) DrawShaderGraphNodeProperties(_shaderGraphPath, document, selectedNode,
                                                             documentChanged, semanticChanged);
                 ImGui::EndTabItem();
             }
@@ -3796,8 +3823,8 @@ namespace Canis
         {
             if (openingSource) g_shaderGraphEditorViewStates[navigate].parentGraph = _shaderGraphPath;
             else state.parentGraph.clear();
-            SelectAsset(navigate,false,false);
-            m_showShaderGraphPanel = true;
+            select(navigate);
+            visible = true;
             ImGui::SetWindowFocus("ShaderGraph");
         }
         return true;

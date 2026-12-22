@@ -1,3 +1,5 @@
+#include <Canis/VfxPlayer.hpp>
+#include <fstream>
 #include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 
 #include <Canis/App.hpp>
@@ -402,6 +404,14 @@ namespace Canis
 
     void RegisterParticleEmitterComponent(App &_app)
     {
+        static ComponentConf vfxConf{};
+        REGISTER_PROPERTY(vfxConf, Canis::VfxPlayer, graphPath);
+        REGISTER_PROPERTY(vfxConf, Canis::VfxPlayer, simulationSpeed);
+        REGISTER_PROPERTY(vfxConf, Canis::VfxPlayer, playing);
+        RegisterSignalAction(vfxConf,"Play",&VfxPlayer::Play);
+        RegisterSignalAction(vfxConf,"Stop",&VfxPlayer::Stop);
+        DEFAULT_COMPONENT_CONFIG_AND_REQUIRED(vfxConf, Canis::VfxPlayer, Canis::Transform);
+        _app.RegisterComponent(vfxConf);
         REGISTER_PROPERTY(particleEmitterConf, Canis::ParticleEmitter, spriteBurst);
         REGISTER_PROPERTY(particleEmitterConf, Canis::ParticleEmitter, spriteTexturePath);
         REGISTER_PROPERTY(particleEmitterConf, Canis::ParticleEmitter, spriteColumns);
@@ -653,6 +663,26 @@ namespace Canis
     {
         if (!std::isfinite(_deltaTime) || _deltaTime < 0)
             _deltaTime = 0;
+        for (auto [handle,player,transform] : _registry.view<VfxPlayer,Transform>().each())
+        {
+            if (!player.playing || !transform.IsActiveInHierarchy()) continue;
+            if (player.graphPath != player.loadedPath)
+            {
+                player.simulation.reset();
+                player.loadedPath=player.graphPath;
+                if (player.graphPath.empty()) continue;
+                try
+                {
+                    std::ifstream input(player.graphPath);
+                    if (!input) throw std::runtime_error("Cannot open graph");
+                    auto instance=std::make_shared<VfxSystem>();
+                    instance->Load(std::string(std::istreambuf_iterator<char>(input),{}));
+                    player.simulation=std::move(instance);
+                }
+                catch (const std::exception& e) { Debug::Warning("VFX %s: %s",player.graphPath.c_str(),e.what()); }
+            }
+            if (player.simulation) player.simulation->Advance(std::clamp(_deltaTime*player.simulationSpeed,0.f,.25f));
+        }
         auto &expiredParticles = m_expiredParticles;
         expiredParticles.clear();
         m_impacts.clear();

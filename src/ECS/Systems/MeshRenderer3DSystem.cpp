@@ -1,3 +1,4 @@
+#include <Canis/VfxPlayer.hpp>
 #include <Canis/CameraFocus.hpp>
 #include <Canis/EnvironmentPreview.hpp>
 #include <Canis/WaterSurface.hpp>
@@ -3175,6 +3176,9 @@ void main()
 
         if (!m_capturingProbe && m_stereoPass != 1) {
         DrawTrails(_registry, projection, view, cameraPosition);
+        for (auto [handle,player,transform] : _registry.view<VfxPlayer,Transform>().each())
+            if (player.playing && player.simulation && transform.IsActiveInHierarchy())
+                player.simulation->Draw(projection,view,transform.GetModelMatrix());
         {
         RenderMetrics::Scope timing("Debug geometry");
         if (scene && scene->HasEditorCamera3DOverride())

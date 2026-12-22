@@ -1,3 +1,4 @@
+#include <Canis/VfxGraph.hpp>
 #include "SceneGrid.hpp"
 #include "AnimatorMotion.hpp"
 #include "AnimatorConnections.hpp"
@@ -6411,6 +6412,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (m_showShaderGraphPanel)
             DrawShaderGraphWindow();
         FlushPendingShaderGraphEdits();
+        DrawVfxGraphWindow();
         if (m_showScriptsPanel)
             DrawScriptsPanel();
 #if CANIS_CSHARP
@@ -17672,6 +17674,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     void Editor::SelectAsset(const std::string &path, bool toggle, bool range)
     {
+        if (path.ends_with(".vfxgraph")) OpenVfxGraph(path);
         SyncAssetSelection();
         const auto anchor = std::find(m_visibleAssetPaths.begin(), m_visibleAssetPaths.end(), m_assetSelectionAnchor);
         const auto target = std::find(m_visibleAssetPaths.begin(), m_visibleAssetPaths.end(), path);
@@ -19116,6 +19119,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::MenuItem("Animation", nullptr, &m_showAnimationPanel);
         ImGui::MenuItem("Animator", nullptr, &m_showAnimatorPanel);
         ImGui::MenuItem("ShaderGraph", nullptr, &m_showShaderGraphPanel);
+        VfxGraphMenu();
         ImGui::MenuItem("Project Settings", nullptr, &m_showProjectSettingsPanel);
         ImGui::MenuItem("Input Actions", nullptr, &m_showInputActionsPanel);
 
