@@ -1,7 +1,7 @@
 #pragma once
 #include <Canis/Math.hpp>
-#include <memory>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,11 +38,12 @@ class VfxEditor {
     VfxEditor();
     ~VfxEditor();
     void Open(const std::string &json);
+    void Replace(const std::string &json);
     std::string Document() const;
-    void Window(EditorPanelMaximizer& panels, bool& open, const std::function<void()>& commands);
+    void Window(EditorPanelMaximizer &panels, bool &open, const std::function<void()> &commands);
     void Draw();
 };
-void DrawVfxGraphWindow(EditorPanelMaximizer& panels);
+void DrawVfxGraphWindow(EditorPanelMaximizer &panels);
 void OpenVfxGraph(const std::string &path);
 void VfxGraphMenu();
 } // namespace Canis

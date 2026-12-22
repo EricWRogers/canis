@@ -3372,6 +3372,20 @@ namespace Canis
         return panel.Inspector(_shaderGraphPath);
     }
 
+    void ShaderGraphPanel::Replace(const std::string &path, ShaderGraphDocument document)
+    {
+        auto &state = g_shaderGraphEditorViewStates.at(path);
+        if (state.dirty || state.gesture || state.error)
+            throw std::runtime_error("Finish the active edit or resolve the graph error first");
+        std::error_code ec;
+        if (std::filesystem::last_write_time(path, ec) != state.stamp || ec)
+            throw std::runtime_error("Graph changed externally");
+        selectedNode = -1;
+        state.selected.clear();
+        CommitShaderGraphDocument(path, document, true, true, true);
+        if (state.error) throw std::runtime_error(state.status);
+    }
+
     bool ShaderGraphPanel::Snapshot(const std::string &path,ShaderGraphDocument &document,int &revision)
     {
         auto it=g_shaderGraphEditorViewStates.find(path);

@@ -18,6 +18,7 @@ namespace ui = ImGui;
 using J = nlohmann::json;
 using std::string;
 struct VfxEditor::State : GE::Delegate {
+    J clipboard = J::array();
     J doc, schema = J::parse(VfxControls());
     VfxSystem sim;
     GE::ViewState view;
@@ -193,11 +194,116 @@ struct VfxEditor::State : GE::Delegate {
         }
         ui::PopID();
     }
+    void curve(J &n, bool color) {
+        string key = color ? "gradient" : "sizeCurve";
+        ui::PushID(key.c_str());
+        if (!n.contains(key)) {
+            if (ui::Button(color ? "Add gradient" : "Add size curve")) {
+                n[key] = J::array();
+                for (int i = 0; i < 3; ++i) {
+                    J point = J::array({.5 * i});
+                    if (color) {
+                        const char *names[] = {"startColor", "midColor", "endColor"};
+                        J defaults = J::parse("[[1,0.9,0.32,1],[1,0.27,0.05,0.86],[0.7,0.04,0.01,0]]");
+                        for (auto &x : n.value(names[i], J(defaults[i])))
+                            point.push_back(x);
+                    } else {
+                        const char *names[] = {"size", "midSize", "endSize"};
+                        auto v = n.value(names[i], J(schema["fields"][names[i]]["default"]));
+                        if (v.is_string())
+                            v = doc["parameters"][v.get<string>().substr(1)];
+                        point.push_back(v);
+                    }
+                    n[key].push_back(point);
+                }
+            }
+            ui::PopID();
+            return;
+        }
+        auto &keys = n[key];
+        ui::SeparatorText(color ? "Color over life" : "Size over life");
+        auto dl = ui::GetWindowDrawList();
+        auto p = ui::GetCursorScreenPos();
+        float w = std::max(1.f, ui::GetContentRegionAvail().x), h = color ? 28 : 68;
+        float peak = .001f;
+        if (!color)
+            for (auto &k : keys)
+                peak = std::max(peak, k[1].get<float>());
+        dl->AddRectFilled(p, {p.x + w, p.y + h}, 0xff19120d);
+        for (size_t i = 1; i < keys.size(); ++i) {
+            auto &a = keys[i - 1];
+            auto &b = keys[i];
+            float x = p.x + w * a[0].get<float>(), y = p.x + w * b[0].get<float>();
+            if (color) {
+                auto col = [](const J &k) {
+                    return ui::ColorConvertFloat4ToU32({k[1], k[2], k[3], k[4]});
+                };
+                dl->AddRectFilledMultiColor({x, p.y}, {y, p.y + h}, col(a), col(b), col(b), col(a));
+            } else
+                dl->AddLine({x, p.y + h - h * a[1].get<float>() / peak},
+                            {y, p.y + h - h * b[1].get<float>() / peak}, 0xffffc276, 2);
+        }
+        ui::Dummy({w, h});
+        for (size_t i = 0; i < keys.size(); ++i) {
+            auto &k = keys[i];
+            ui::PushID(int(i));
+            if (i && i + 1 < keys.size()) {
+                float t = k[0];
+                ui::SetNextItemWidth(60);
+                if (ui::DragFloat("##t", &t, .002f, 0, 1, "%.3f") && t > keys[i - 1][0].get<float>() &&
+                    t < keys[i + 1][0].get<float>())
+                    k[0] = t;
+            } else
+                ui::Text("%.2f   ", k[0].get<float>());
+            ui::SameLine();
+            ui::SetNextItemWidth(-66);
+            if (color) {
+                float v[] = {k[1], k[2], k[3], k[4]};
+                if (ui::ColorEdit4("##rgba", v,
+                                   ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar))
+                    for (int j = 0; j < 4; ++j)
+                        k[j + 1] = v[j];
+            } else {
+                float v = k[1];
+                if (ui::DragFloat("##size", &v, .001f, 0, 5))
+                    k[1] = v;
+            }
+            bool add = false, remove = false;
+            if (i + 1 < keys.size() && keys.size() < 16) {
+                ui::SameLine();
+                add = ui::SmallButton("+");
+            }
+            if (i && i + 1 < keys.size()) {
+                ui::SameLine();
+                remove = ui::SmallButton("X");
+            }
+            ui::PopID();
+            if (add) {
+                J mid = k;
+                for (size_t j = 0; j < k.size(); ++j)
+                    mid[j] = (k[j].get<float>() + keys[i + 1][j].get<float>()) * .5f;
+                keys.insert(keys.begin() + i + 1, mid);
+                break;
+            }
+            if (remove) {
+                keys.erase(keys.begin() + i);
+                break;
+            }
+        }
+        if (ui::SmallButton("Use three defaults"))
+            n.erase(key);
+        ui::PopID();
+    }
     void inspector() {
         auto &a = nodes();
         auto &n = a[selected];
         ui::PushItemWidth(-125);
         if (ui::CollapsingHeader("System parameters")) {
+            bool compute = doc.value("compute", false);
+            if (ui::Checkbox("GPU motion", &compute))
+                doc["compute"] = compute;
+            ui::SetItemTooltip("OpenGL 4.3, one emitter, no ribbon, collision or kill modules. Other "
+                               "graphs run on CPU.");
             for (auto k : {"seed", "capacity"}) {
                 int v = doc[k];
                 if (ui::DragInt(k, &v, 1, 1, k == string("seed") ? 10000000 : 32768, "%d",
@@ -289,6 +395,11 @@ struct VfxEditor::State : GE::Delegate {
         }
         if (ui::CollapsingHeader("Initialize", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("shape", "point", "shapes");
+            if (n.value("shape", "") == "surface") {
+                if (!n.contains("surface"))
+                    n["surface"] = J::parse("[[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,-1],[1,0,1],[-1,0,1]]");
+                ui::Text("%zu surface triangles", n["surface"].size() / 3);
+            }
             for (auto k : {"offset", "direction"}) {
                 auto v = n.value(k, std::vector<float>{0, k == string("offset") ? 0.f : 1.f, 0});
                 if (ui::DragFloat3(k, v.data(), .01f))
@@ -300,6 +411,13 @@ struct VfxEditor::State : GE::Delegate {
             if (!n.contains("modules"))
                 n["modules"] = J::array();
             auto &stack = n["modules"];
+            if (ui::SmallButton("Copy stack"))
+                clipboard = stack;
+            if (!clipboard.empty()) {
+                ui::SameLine();
+                if (ui::SmallButton("Paste stack"))
+                    stack = clipboard;
+            }
             for (size_t i = 0; i < stack.size(); i++) {
                 auto &m = stack[i];
                 ui::PushID(int(i));
@@ -340,14 +458,24 @@ struct VfxEditor::State : GE::Delegate {
         }
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
-            fields({"size", "midSize", "endSize", "softness", "stretch"});
-            for (auto k : {"startColor", "midColor", "endColor"}) {
-                auto v = n.value(k, k == string("startColor") ? std::vector<float>{1, .9, .32, 1}
-                                    : k == string("midColor") ? std::vector<float>{1, .27, .05, .86}
-                                                              : std::vector<float>{.7, .04, .01, 0});
-                if (ui::ColorEdit4(k, v.data(), ImGuiColorEditFlags_Float))
-                    n[k] = v;
+            if (n.contains("sprite")) {
+                ui::TextDisabled("Embedded sprite   64 x 64   /   Quad");
+                if (ui::Button("Remove sprite"))
+                    n.erase("sprite");
             }
+            fields({"softness", "stretch"});
+            curve(n, false);
+            if (!n.contains("sizeCurve"))
+                fields({"size", "midSize", "endSize"});
+            curve(n, true);
+            if (!n.contains("gradient"))
+                for (auto k : {"startColor", "midColor", "endColor"}) {
+                    auto v = n.value(k, k == string("startColor") ? std::vector<float>{1, .9, .32, 1}
+                                        : k == string("midColor") ? std::vector<float>{1, .27, .05, .86}
+                                                                  : std::vector<float>{.7, .04, .01, 0});
+                    if (ui::ColorEdit4(k, v.data(), ImGuiColorEditFlags_Float))
+                        n[k] = v;
+                }
         }
         ui::PopItemWidth();
     }
@@ -364,6 +492,21 @@ void VfxEditor::Open(const string &text) {
     s.fit = GE::Fit_AllNodes;
     s.undo.clear();
     s.redo.clear();
+    s.error.clear();
+}
+void VfxEditor::Replace(const string &text) {
+    auto &s = *data;
+    auto next = J::parse(text);
+    if (!next.contains("parameters"))
+        next["parameters"] = J::object();
+    s.sim.Load(next.dump());
+    if (s.undo.size() >= 100)
+        s.undo.erase(s.undo.begin());
+    s.undo.push_back(s.doc);
+    s.redo.clear();
+    s.doc = std::move(next);
+    s.selected = 0;
+    s.fit = GE::Fit_AllNodes;
     s.error.clear();
 }
 string VfxEditor::Document() const { return data->doc.dump(2); }
@@ -413,12 +556,22 @@ void VfxEditor::Draw() {
     ui::SameLine();
     ui::SetNextItemWidth(90);
     ui::SliderFloat("##speed", &s.speed, .05, 3, "%.2fx");
+    double start = SDL_GetTicksNS();
     if (s.playing)
         s.sim.Advance(std::min(.1f, ui::GetIO().DeltaTime) * s.speed);
+    double ms = (SDL_GetTicksNS() - start) * 1e-6;
     auto stats = J::parse(s.sim.Stats());
     ui::SameLine();
     ui::Text("%d live   %d events   %d dropped", stats["live"].get<int>(), stats["events"].get<int>(),
              stats["dropped"].get<int>());
+    ui::SameLine();
+    ui::TextDisabled("%.2f ms %s", ms, stats["backend"].get<string>().c_str());
+    if (ui::IsItemHovered()) {
+        ui::BeginTooltip();
+        for (auto &[name, count] : stats["emitters"].items())
+            ui::Text("%s   %d", name.c_str(), count.get<int>());
+        ui::EndTooltip();
+    }
     if (!s.error.empty())
         ui::TextWrapped("%s", s.error.c_str());
     auto size = ui::GetContentRegionAvail();
@@ -495,7 +648,7 @@ void OpenVfxGraph(const string &path) {
         message = e.what();
     }
 }
-void DrawVfxGraphWindow(EditorPanelMaximizer& panels) {
+void DrawVfxGraphWindow(EditorPanelMaximizer &panels) {
     static bool first = true;
     if (first) {
         first = false;
@@ -504,7 +657,7 @@ void DrawVfxGraphWindow(EditorPanelMaximizer& panels) {
     }
     if (!visible)
         return;
-    editor().Window(panels,visible,[] {
+    editor().Window(panels, visible, [] {
         static string name = "Effect";
         ui::SetNextItemWidth(180);
         ui::InputText("##name", &name);
@@ -545,12 +698,13 @@ void DrawVfxGraphWindow(EditorPanelMaximizer& panels) {
     });
 }
 
-void VfxEditor::Window(EditorPanelMaximizer& panels, bool& open, const std::function<void()>& commands) {
+void VfxEditor::Window(EditorPanelMaximizer &panels, bool &open, const std::function<void()> &commands) {
     ui::SetNextWindowSize({std::min(1180.f, ui::GetIO().DisplaySize.x - 30),
                            std::min(710.f, ui::GetIO().DisplaySize.y - 50)},
                           ImGuiCond_FirstUseEver);
     if (panels.Begin("VFX Graph", &open)) {
-        if (commands) commands();
+        if (commands)
+            commands();
         Draw();
     }
     ui::End();

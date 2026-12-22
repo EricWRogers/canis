@@ -1,6 +1,7 @@
 #include <Canis/External/tinygltf/json.hpp>
 #include <Canis/OpenGL.hpp>
 #include <Canis/VfxGraph.hpp>
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +22,18 @@ struct Spec {
 using Specs = std::vector<Spec>;
 const std::map<std::string, Specs> modules = {
     {"gravity", {{"x", 0, -50, 50}, {"y", -4, -50, 50}, {"z", 0, -50, 50}}},
+    {"curl",
+     {{"strength", 4, -60, 60},
+      {"frequency", 1.5f, .01f, 20},
+      {"speed", 1, -8, 8},
+      {"octaves", 3, 1, 5}}},
+    {"sphereCollider",
+     {{"x", 0, -20, 20},
+      {"y", 1, -20, 20},
+      {"z", 0, -20, 20},
+      {"radius", 1, .001, 20},
+      {"restitution", .6f, 0, 1}}},
+    {"speedLimit", {{"speed", 5, .01f, 100}}},
     {"drag", {{"amount", .4f, 0, 20}}},
     {"vortex", {{"strength", 5, -40, 40}, {"lift", 1, -10, 10}}},
     {"turbulence", {{"strength", 3, 0, 30}, {"frequency", 2, .01f, 20}, {"speed", 1, -10, 10}}},
@@ -33,13 +46,15 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"speed", 3, 0, 40},       {"spread", .42f, 0, 3.142f},  {"size", .09f, .001f, 3},
                       {"endSize", .005f, 0, 3},  {"midSize", .058f, 0, 3},     {"inherit", 0, -2, 2},
                       {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 64},     {"softness", .8f, 0, 1}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind };
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit };
 const std::map<std::string, Op> opcodes = {
-    {"gravity", Gravity},     {"drag", Drag},     {"vortex", Vortex},  {"turbulence", Turbulence},
-    {"attractor", Attractor}, {"bounce", Bounce}, {"killBelow", Kill}, {"wind", Wind}};
+    {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
+    {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
+    {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
+    {"sphereCollider", Sphere}, {"speedLimit", Limit}};
 struct Block {
     Op op;
-    float p[4]{};
+    float p[5]{};
 };
 struct Emitter {
     std::string name, shape, renderer, event, source;
@@ -49,6 +64,11 @@ struct Emitter {
     V offset, direction;
     C startColor, midColor, endColor;
     std::vector<Block> blocks;
+    std::vector<std::pair<float, float>> sizes;
+    std::vector<std::pair<float, C>> colors;
+    std::vector<V> surface;
+    std::vector<float> weights;
+    int sprite = -1;
     float carry = 0;
 };
 struct Particle {
@@ -56,8 +76,9 @@ struct Particle {
     float age, life;
     int emitter;
     std::array<V, 10> history;
-    int samples = 1;
+    int samples = 1, pending = 0;
 };
+#include "VfxCompute.inl"
 void require(bool ok, const std::string &error) {
     if (!ok)
         throw std::runtime_error(error);
@@ -93,13 +114,19 @@ Json controls(const Specs &specs) {
 } // namespace
 std::string VfxControls() {
     Json schema = {{"version", 1},
+                   {"compute", "Optional bool. One emitter without ribbons, collision or kill modules. "
+                               "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
-                   {"shapes", {"point", "sphere", "ring", "box"}},
-                   {"renderers", {"glow", "streak", "ribbon", "quad"}},
+                   {"shapes", {"point", "sphere", "ring", "box", "surface"}},
+                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal"}},
                    {"events", {"birth", "death", "collision", "manual"}},
-                   {"presets", {"Aurora", "Fireworks", "Rain", "Orbit"}},
+                   {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
                    {"emitters", {1, 16}},
+                   {"sprite", "Optional 64x64 RGBA8 image as hex, top row first. Used by quad output."},
+                   {"sizeCurve", "2..16 sorted [normalizedAge,size] keys, endpoints 0 and 1"},
+                   {"gradient", "2..16 sorted [normalizedAge,r,g,b,a] keys, endpoints 0 and 1"},
+                   {"surface", "Array of 3..12288 XYZ positions grouped by triangles. Sampled by area."},
                    {"maxModules", 24}};
     for (auto &[name, specs] : modules)
         schema["modules"][name] = controls(specs);
@@ -112,7 +139,18 @@ std::string VfxPreset(const std::string &name) {
  {"name":"Stars","shape":"sphere","radius":0.4,"renderer":"glow","rate":56,"size":0.085,"midSize":0.055,"lifetime":1.8,"startColor":[1,0.94,0.6,1],"midColor":[0.45,0.93,1,0.9],"endColor":[0.3,0.4,1,0],"modules":[{"op":"turbulence"},{"op":"drag"}]}]})");
     auto &a = j["emitters"][0];
     auto &b = j["emitters"][1];
-    if (name == "Fireworks") {
+    if (name == "Plasma") {
+        a["renderer"] = "streak";
+        a["rate"] = 2800;
+        a["lifetime"] = 2.5;
+        a["size"] = .022;
+        a["midSize"] = .012;
+        a["stretch"] = .028;
+        a["modules"][2] = {{"op", "curl"}, {"strength", 4}};
+        j["compute"] = true;
+        j["capacity"] = 10000;
+        j["emitters"].erase(j["emitters"].begin() + 1);
+    } else if (name == "Fireworks") {
         a = {
             {"name", "Rocket"}, {"renderer", "streak"}, {"rate", 0},
             {"burst", 4},       {"duration", 1.4},      {"spread", .22},
@@ -151,6 +189,27 @@ std::string VfxPreset(const std::string &name) {
         b["lifetime"] = .32;
         b["radius"] = 0;
         b["modules"] = Json::array({{{"op", "gravity"}, {"y", -9}}});
+    } else if (name == "Cascade") {
+        a["name"] = "Cascade";
+        a["shape"] = "box";
+        a["renderer"] = "crystal";
+        a["radius"] = .48;
+        a["rate"] = 340;
+        a["direction"] = {0, -1, 0};
+        a["offset"] = {0, 3.9, 0};
+        a["lifetime"] = 2.8;
+        a["modules"] = Json::parse(
+            R"([{"op":"curl","strength":4},{"op":"gravity"},{"op":"sphereCollider","radius":1.1,"y":1.65},{"op":"killBelow","floor":-0.6}])");
+        a["sizeCurve"] = {{0., .01}, {.24, .09}, {.52, .065}, {1., 0.}};
+        a["gradient"] = {
+            {0., .2, .9, 1., 1.}, {.32, .05, .3, 1., .85}, {.68, .9, .2, 1., .8}, {1., 1., .3, .8, 0.}};
+        b["source"] = "Cascade";
+        b["event"] = "collision";
+        b["radius"] = 0;
+        b["eventCount"] = 3;
+        b["spread"] = 3.14;
+        b["speed"] = 1.2;
+        b["lifetime"] = .42;
     } else if (name == "Orbit") {
         a["shape"] = "sphere";
         a["direction"] = {1, 0, 0};
@@ -168,8 +227,10 @@ std::string VfxPreset(const std::string &name) {
     return j.dump();
 }
 struct VfxSystem::State {
+    std::vector<unsigned char> atlas;
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
+    bool compute = false, gpu = false;
     int capacity = 0;
     uint32_t seed = 1, rng = 1;
     unsigned long long ticks = 0, spawned = 0, dropped = 0, events = 0;
@@ -211,6 +272,14 @@ struct VfxSystem::State {
                 float a = unit() * 6.283185f;
                 p += V(std::cos(a), 0, std::sin(a)) * e.radius;
             }
+            if (e.shape == "surface") {
+                size_t k =
+                    std::lower_bound(e.weights.begin(), e.weights.end(), unit() * e.weights.back()) -
+                    e.weights.begin();
+                float r = std::sqrt(unit()), s = unit();
+                p += e.surface[k * 3] * (1 - r) + e.surface[k * 3 + 1] * (r * (1 - s)) +
+                     e.surface[k * 3 + 2] * (r * s);
+            }
             if (e.shape == "box")
                 p += V{unit() * 2 - 1, unit() * 2 - 1, unit() * 2 - 1} * e.radius;
             V dir = direction(e.spread, e.direction);
@@ -243,6 +312,14 @@ struct VfxSystem::State {
             auto &p = particles[i];
             auto &e = emitters[p.emitter];
             p.age += dt;
+            if (gpu) {
+                ++p.pending;
+                if (p.age >= p.life) {
+                    p = particles.back();
+                    particles.pop_back();
+                }
+                continue;
+            }
             for (int j = 9; j > 0; --j)
                 p.history[j] = p.history[j - 1];
             p.history[0] = p.p;
@@ -251,6 +328,38 @@ struct VfxSystem::State {
                 auto q = b.p;
                 V point(q[0], q[1], q[2]);
                 switch (b.op) {
+                case Curl: {
+                    // Curl of a periodic vector potential. Each component omits its own axis.
+                    auto x = p.p * q[1] + V(1, .73, .47) * float(now) * q[2];
+                    float amp = q[0] * dt;
+                    for (int octave = 0; octave < int(q[3]); ++octave) {
+                        p.v +=
+                            V(cosf(x.y) - sinf(x.z), cosf(x.z) - sinf(x.x), cosf(x.x) - sinf(x.y)) * amp;
+                        amp *= .5f;
+                        x = x * 2.03f + V(.27, 1.1, 3.7);
+                    }
+                    break;
+                }
+                case Limit: {
+                    float speed = glm::length(p.v);
+                    if (speed > q[0])
+                        p.v *= q[0] / speed;
+                    break;
+                }
+                case Sphere: {
+                    V d = p.p - point;
+                    float len = glm::length(d);
+                    if (len < q[3]) {
+                        V normal = len > 1e-6f ? d / len : V(0, 1, 0);
+                        p.p = point + normal * q[3];
+                        float vn = glm::dot(normal, p.v);
+                        if (vn < 0) {
+                            p.v -= normal * ((1 + q[4]) * vn);
+                            send(p.emitter, "collision", p.p, p.v);
+                        }
+                    }
+                    break;
+                }
                 case Gravity:
                     p.v += point * dt;
                     break;
@@ -307,7 +416,7 @@ void VfxSystem::Load(const std::string &text) {
     auto doc = Json::parse(text);
     auto next = std::make_unique<State>();
     auto &s = *next;
-    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters"});
+    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters", "compute"});
     require(doc.at("seed").is_number_integer() && doc.at("capacity").is_number_integer(),
             "Use integer seed and capacity");
     require(doc.at("version") == 1, "Expected VFX version 1");
@@ -332,7 +441,8 @@ void VfxSystem::Load(const std::string &text) {
     for (auto &j : list) {
         checkFields(j,
                     {"name", "source", "event", "enabled", "loop", "shape", "renderer", "offset",
-                     "direction", "startColor", "midColor", "endColor", "modules", "editorPosition"},
+                     "direction", "startColor", "midColor", "endColor", "modules", "editorPosition",
+                     "sizeCurve", "gradient", "surface", "sprite"},
                     fields);
         if (j.contains("editorPosition")) {
             auto &pos = j["editorPosition"];
@@ -355,11 +465,68 @@ void VfxSystem::Load(const std::string &text) {
         e.loop = j.value("loop", true);
         e.shape = j.value("shape", "point");
         e.renderer = j.value("renderer", "glow");
-        require(e.shape == "sphere" || e.shape == "box" || e.shape == "ring" || e.shape == "point",
+        require(e.shape == "sphere" || e.shape == "box" || e.shape == "ring" || e.shape == "point" ||
+                    e.shape == "surface",
                 "Invalid shape");
         require(e.renderer == "glow" || e.renderer == "quad" || e.renderer == "ribbon" ||
-                    e.renderer == "streak",
+                    e.renderer == "streak" || e.renderer == "crystal",
                 "Invalid renderer");
+        if (j.contains("sprite")) {
+            auto &hex = j.at("sprite").get_ref<const std::string &>();
+            require(hex.size() == 64 * 64 * 8, "Expected 64x64 RGBA sprite");
+            auto digit = [](char c) -> int {
+                if (c >= '0' && c <= '9')
+                    return c - '0';
+                if (c >= 'a' && c <= 'f')
+                    return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F')
+                    return c - 'A' + 10;
+                throw std::runtime_error("Invalid sprite hex");
+            };
+            e.sprite = int(s.atlas.size() / (64 * 64 * 4));
+            for (size_t k = 0; k < hex.size(); k += 2)
+                s.atlas.push_back(digit(hex[k]) * 16 + digit(hex[k + 1]));
+        }
+        if (e.shape == "surface") {
+            const auto &tris = j.at("surface");
+            require(tris.is_array() && tris.size() >= 3 && tris.size() <= 12288 && tris.size() % 3 == 0,
+                    "Expected 1..4096 triangles");
+            float area = 0;
+            for (const auto &pt : tris) {
+                require(pt.is_array() && pt.size() == 3, "Expected XYZ");
+                e.surface.emplace_back(numeric(pt[0], -10000, 10000, "x"),
+                                       numeric(pt[1], -10000, 10000, "y"),
+                                       numeric(pt[2], -10000, 10000, "z"));
+                size_t n = e.surface.size();
+                if (n % 3 == 0) {
+                    area += glm::length(glm::cross(e.surface[n - 2] - e.surface[n - 3],
+                                                   e.surface[n - 1] - e.surface[n - 3]));
+                    e.weights.push_back(area);
+                }
+            }
+            require(area > 0, "Empty triangle surface");
+        }
+        for (std::string key : {"sizeCurve", "gradient"})
+            if (j.contains(key)) {
+                const auto &curve = j[key];
+                bool size = key == "sizeCurve";
+                require(curve.is_array() && curve.size() >= 2 && curve.size() <= 16,
+                        "Expected 2..16 curve keys");
+                float prev = -1;
+                for (auto &v : curve) {
+                    require(v.is_array() && v.size() == (size ? 2 : 5), "Invalid " + key + " key");
+                    float age = numeric(v[0], 0, 1, key);
+                    require(age > prev, "Curve times must increase");
+                    prev = age;
+                    if (size)
+                        e.sizes.emplace_back(age, numeric(v[1], 0, 5, key));
+                    else
+                        e.colors.emplace_back(age,
+                                              C(numeric(v[1], 0, 16, key), numeric(v[2], 0, 16, key),
+                                                numeric(v[3], 0, 16, key), numeric(v[4], 0, 1, key)));
+                }
+                require(curve[0][0] == 0 && prev == 1, "Curve endpoints must be 0 and 1");
+            }
         e.offset = vec(j, "offset", V(0));
         e.direction = vec(j, "direction", V(0, 1, 0));
         require(glm::length(e.direction) > .0001f, "Zero direction");
@@ -400,16 +567,30 @@ void VfxSystem::Load(const std::string &text) {
         }
         s.emitters.push_back(e);
     }
+    auto &layer = s.emitters.front();
+    s.compute = doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
+                std::none_of(layer.blocks.begin(), layer.blocks.end(),
+                             [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce; });
     data.swap(next);
 }
 void VfxSystem::Advance(float dt) {
     if (!std::isfinite(dt) || dt < 0)
         return;
     data->remainder += std::min(30.f, dt) * 60.;
+    if (data->remainder < .999999)
+        return;
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+    static thread_local ComputeMotion motion;
+    data->gpu = data->compute && motion.init();
+#endif
     while (data->remainder >= .999999) {
         data->step();
         data->remainder -= 1.;
     }
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+    if (data->gpu)
+        motion.advance(data->particles, data->emitters.front(), float(data->ticks / 60.));
+#endif
 }
 void VfxSystem::Restart() {
     auto &s = *data;
@@ -435,17 +616,25 @@ std::string VfxSystem::Stats() const {
         live[e.name] = 0;
     for (auto &p : s.particles)
         live[s.emitters[p.emitter].name] = live[s.emitters[p.emitter].name].get<int>() + 1;
-    return Json{
-        {"live", s.particles.size()}, {"capacity", s.capacity}, {"emitters", live}, {"events", s.events},
-        {"dropped", s.dropped},       {"spawned", s.spawned},   {"ticks", s.ticks}}
+    return Json{{"backend", s.gpu ? "compute" : "cpu"},
+                {"live", s.particles.size()},
+                {"capacity", s.capacity},
+                {"emitters", live},
+                {"events", s.events},
+                {"dropped", s.dropped},
+                {"spawned", s.spawned},
+                {"ticks", s.ticks}}
         .dump();
 }
 namespace {
 struct Batch {
-    GLuint program = 0, vao = 0, buffer = 0;
+    GLuint program = 0, vao = 0, buffer = 0, texture = 0;
+    std::vector<unsigned char> uploaded;
     void init() {
         if (program && glIsProgram(program))
             return;
+        glGenTextures(1, &texture);
+        uploaded.clear();
         program = glCreateProgram();
         auto stage = [&](GLenum type, const char *text) {
             GLuint sh = glCreateShader(type);
@@ -466,7 +655,15 @@ uniform mat4 projection; out vec2 coord;out vec4 c;out float softness;
 void main(){gl_Position=projection*vec4(position,1); coord=uv;c=tint;softness=edge;})");
         stage(GL_FRAGMENT_SHADER, R"(
 in vec2 coord;in vec4 c;in float softness;out vec4 result;
-void main(){float d=dot(coord,coord);float a=softness<0.?1.:1.-smoothstep(1.-max(.001,softness),1.,d);
+uniform sampler2D sprites;
+void main(){
+ if(softness < -1.5){
+    float row=floor(-softness-1.5);
+    vec2 uv=vec2(.5+coord.x*.5,.5-coord.y*.5)*63.+.5;
+    uv.y+=row*64.;
+    result=c*texture(sprites,uv/vec2(textureSize(sprites,0)));return;
+ }
+ float d=dot(coord,coord);float a=softness<0.?1.:1.-smoothstep(1.-max(.001,softness),1.,d);
 result=vec4(c.rgb,c.a*a);})");
         glLinkProgram(program);
         GLint ok;
@@ -512,7 +709,37 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
                       : glm::mix(e.midColor, e.endColor, 2 * t - 1);
         float r = (t < .5f ? glm::mix(e.size, e.mid, 2 * t) : glm::mix(e.mid, e.end, 2 * t - 1)) *
                   glm::length(V(model[0])) * .5f;
+        auto sample = [&](const auto &keys) {
+            size_t k = 1;
+            while (k + 1 < keys.size() && keys[k].first < t)
+                ++k;
+            auto &a = keys[k - 1];
+            auto &b = keys[k];
+            return glm::mix(a.second, b.second, (t - a.first) / (b.first - a.first));
+        };
+        if (!e.sizes.empty())
+            r = .5f * glm::length(V(model[0])) * sample(e.sizes);
+        if (!e.colors.empty())
+            c = sample(e.colors);
         auto q = project(p.p);
+        if (e.renderer == "crystal") {
+            // An octahedral mesh oriented along the velocity.
+            V axis = V(mv * C(p.v, 0));
+            axis = glm::length(axis) > .001f ? glm::normalize(axis) : V(0, 1, 0);
+            V x = glm::normalize(glm::cross(axis, fabs(axis.y) > .9 ? V(1, 0, 0) : V(0, 1, 0))) * r;
+            V y = glm::cross(axis, x);
+            V ring[] = {x, y, -x, -y, x};
+            for (int k = 0; k < 4; ++k)
+                for (int sign : {-1, 1}) {
+                    V top = axis * (r * 2.3f * float(sign));
+                    auto normal = glm::cross(ring[k] - top, ring[k + 1] - top);
+                    float light = .25f + .75f * fabs(glm::dot(normal, V(.4, .8, .44))) /
+                                             std::max(.000001f, glm::length(normal));
+                    for (V point : {top, ring[k], ring[k + 1]})
+                        batch.push_back({q + point, {}, c * C(light, light, light, 1), -1});
+                }
+            continue;
+        }
         if (e.renderer == "ribbon" || e.renderer == "streak") {
             int n = e.renderer == "ribbon" ? p.samples : 1;
             for (int j = 0; j < n; j++) {
@@ -530,7 +757,9 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             };
             if (e.renderer == "glow")
                 dot(r * 3, c * C(1, 1, 1, .12f), 1);
-            dot(r, c, e.renderer == "quad" ? -1 : e.softness);
+            // Smooth edges use 0..1, solid faces -1, textured quads encode their atlas row below -1.
+            dot(r, c,
+                e.renderer == "quad" ? (e.sprite < 0 ? -1.f : -2.f - float(e.sprite)) : e.softness);
         }
     }
     GLint program, vao, vbo, src, dst, sa, da;
@@ -546,6 +775,20 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     bool blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
     gpu.init();
     glUseProgram(gpu.program);
+    GLint active = 0, previousTexture = 0;
+    if (!data->atlas.empty()) {
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+        glBindTexture(GL_TEXTURE_2D, gpu.texture);
+        if (gpu.uploaded != data->atlas) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, data->atlas.size() / (64 * 4), 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, data->atlas.data());
+            gpu.uploaded = data->atlas;
+        }
+    }
     glBindVertexArray(gpu.vao);
     glBindBuffer(GL_ARRAY_BUFFER, gpu.buffer);
     glBufferData(GL_ARRAY_BUFFER, batch.size() * sizeof(VfxVertex), batch.data(), GL_STREAM_DRAW);
@@ -556,6 +799,10 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);
     glDrawArrays(GL_TRIANGLES, 0, GLsizei(batch.size()));
+    if (!data->atlas.empty()) {
+        glBindTexture(GL_TEXTURE_2D, previousTexture);
+        glActiveTexture(active);
+    }
     glDepthMask(mask);
     glBlendFuncSeparate(src, dst, sa, da);
     if (!blend)

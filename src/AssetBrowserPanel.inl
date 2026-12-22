@@ -624,6 +624,24 @@ void Editor::DrawAssetsPanel()
                 }
                 if (ImGui::MenuItem("Tag selection...")) tag = true;
                 if (ImGui::MenuItem("Show in file manager")) revealFolder(fs::path(p).parent_path());
+                if (ImGui::MenuItem("Send to Canis Assets..."))
+                {
+                    const char* configured = std::getenv("CANIS_ASSETS_BIN");
+                    const char* home = std::getenv("HOME");
+                    fs::path binary = configured ? fs::path(configured) :
+                        fs::path(home ? home : "") / "Git/CanisAssets/build/canis-assets";
+                    auto entry = fs::absolute(p).string();
+                    auto executable = binary.string();
+                    const char* args[] = {executable.c_str(), "--package", entry.c_str(), nullptr};
+                    auto props = SDL_CreateProperties();
+                    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
+                    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+                    if (auto* process = SDL_CreateProcessWithProperties(props))
+                        SDL_DestroyProcess(process);
+                    else
+                        Debug::Warning("Set CANIS_ASSETS_BIN to the Canis Assets executable: %s", SDL_GetError());
+                    SDL_DestroyProperties(props);
+                }
                 if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(p.c_str());
                 if (ImGui::MenuItem("Copy UUID", nullptr, false, !f.id.empty()))
                     ImGui::SetClipboardText(f.id.c_str());

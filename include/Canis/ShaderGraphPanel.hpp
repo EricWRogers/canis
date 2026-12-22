@@ -15,6 +15,7 @@ struct ShaderGraphPanel {
                 const std::function<void()>& browse, const std::function<void()>& commands = {});
     void Canvas(const std::string &path);
     bool Inspector(const std::string &path);
+    void Replace(const std::string& path, ShaderGraphDocument document);
     static bool Snapshot(const std::string &path, ShaderGraphDocument &document, int &revision);
 };
 void FlushPendingShaderGraphEdits();
