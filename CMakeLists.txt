@@ -413,7 +413,7 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND (CANIS_XVFB_RUN OR CANIS_ENABLE_
     if(CANIS_ENABLE_MCP)
         target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)
     endif()
-    target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static)
+    target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static stb)
     add_test(NAME CanisBatchHistoryTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
         "${PROJECT_SOURCE_DIR}/project/assets/shaders" --batch-only)
     add_test(NAME CanisPrefabFramingTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>

@@ -12,6 +12,7 @@
 #include <ImGuizmo.h>
 #include "../src/EditorHistoryEvent.hpp"
 #include <SDL3/SDL.h>
+#include <stb_image_write.h>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,38 @@
 namespace fs = std::filesystem;
 static void Check(bool value, const char* message)
 { if (!value) throw std::runtime_error(message); }
+
+// Exercise the material inspector in any project without shipping a sample level.
+static void CreatePreviewMaterial()
+{
+    fs::create_directories("assets/preview");
+    auto texture = [](const char* name, std::array<unsigned char, 3> a, std::array<unsigned char, 3> b) {
+        constexpr int size = 32;
+        std::array<unsigned char, size * size * 3> pixels{};
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+            {
+                const auto& rgb = ((x / 8 + y / 8) % 2) ? a : b;
+                std::copy(rgb.begin(), rgb.end(), pixels.begin() + 3 * (y * size + x));
+            }
+        Check(stbi_write_png(name, size, size, 3, pixels.data(), size * 3) != 0,
+              "Could not create material preview texture");
+    };
+    texture("assets/preview/color.png", {92, 106, 122}, {168, 162, 154});
+    texture("assets/preview/normal.png", {75, 128, 244}, {180, 128, 244});
+    // The packed map deliberately has a constant red channel.
+    texture("assets/preview/roughness.png", {0, 128, 0}, {0, 255, 0});
+    std::ofstream("assets/preview/SideWalk.material") << R"(shader: {path: assets/shaders/model3d}
+albedo: {path: assets/preview/color.png}
+normal: {path: assets/preview/normal.png}
+normalScale: 0.45
+roughness: {path: assets/preview/roughness.png}
+roughnessChannel: 1
+color: [1, 1, 1, 1]
+roughnessValue: 0.8
+specularValue: 1
+)";
+}
 
 namespace Canis
 {
@@ -81,7 +114,7 @@ namespace Canis
 
         static void MaterialAndModelPreviews(Editor& editor)
         {
-            const std::string materialPath="assets/brutal-city/materials/SideWalk.material";
+            const std::string materialPath="assets/preview/SideWalk.material";
             const std::string modelPath="assets/defaults/models/sphere.glb";
             auto contents=[](const std::string& path) {
                 std::ifstream in(path);return std::string(std::istreambuf_iterator<char>(in),{});
@@ -793,25 +826,12 @@ int main(int argc, char** argv)
         fs::create_directories("assets");
         fs::copy(argv[1], "assets/shaders", fs::copy_options::recursive);
         if (!framingOnly && !batchOnly) {
-        fs::create_directories("assets/defaults/models");
-        fs::create_directories("assets/defaults/materials");
-        fs::create_directories("assets/brutal-city/shaders");
-        fs::create_directories("assets/brutal-city/materials");
-        fs::create_directories("assets/brutal-city/source");
-        fs::copy_file(sourceAssets/"defaults/models/sphere.glb","assets/defaults/models/sphere.glb");
-        fs::copy_file(sourceAssets/"brutal-city/materials/SideWalk.material","assets/brutal-city/materials/SideWalk.material");
-        for(const auto* filename:{"Concrete046_2K-JPG_Color.jpg","Concrete046_2K-JPG_NormalGL.jpg",
-                                 "Concrete046_2K-JPG_Roughness.png"}) {
-            const auto relative=fs::path("brutal-city/source")/filename;
-            fs::copy_file(sourceAssets/relative,fs::path("assets")/relative);
-            fs::copy_file(fs::path((sourceAssets/relative).string()+".meta"),
-                          fs::path((fs::path("assets")/relative).string()+".meta"));
-        }
-        for(const auto* extension:{".vs",".fs"})
-            fs::copy_file(sourceAssets/(std::string("brutal-city/shaders/wet")+extension),
-                          std::string("assets/brutal-city/shaders/wet")+extension);
-        std::ofstream("assets/defaults/materials/default.material")
-            << "shader: {path: assets/shaders/model3d}\ncolor: [1, 1, 1, 1]\nroughnessValue: 0.5\nspecularValue: 0.5\n";
+            fs::create_directories("assets/defaults/models");
+            fs::create_directories("assets/defaults/materials");
+            fs::copy_file(sourceAssets/"defaults/models/sphere.glb","assets/defaults/models/sphere.glb");
+            CreatePreviewMaterial();
+            std::ofstream("assets/defaults/materials/default.material")
+                << "shader: {path: assets/shaders/model3d}\ncolor: [1, 1, 1, 1]\nroughnessValue: 0.5\nspecularValue: 0.5\n";
         }
         Canis::Window window("Scene tab test",800,600,true);
         ImGui::CreateContext();
