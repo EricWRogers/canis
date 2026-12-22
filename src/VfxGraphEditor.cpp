@@ -1,3 +1,4 @@
+#include <Canis/EditorPanelMaximizer.hpp>
 #include <Canis/VfxGraph.hpp>
 #if CANIS_EDITOR
 #include <Canis/External/tinygltf/json.hpp>
@@ -494,7 +495,7 @@ void OpenVfxGraph(const string &path) {
         message = e.what();
     }
 }
-void DrawVfxGraphWindow() {
+void DrawVfxGraphWindow(EditorPanelMaximizer& panels) {
     static bool first = true;
     if (first) {
         first = false;
@@ -503,10 +504,7 @@ void DrawVfxGraphWindow() {
     }
     if (!visible)
         return;
-    ui::SetNextWindowSize({std::min(1180.f, ui::GetIO().DisplaySize.x - 30),
-                           std::min(710.f, ui::GetIO().DisplaySize.y - 50)},
-                          ImGuiCond_FirstUseEver);
-    if (ui::Begin("VFX Graph", &visible)) {
+    editor().Window(panels,visible,[] {
         static string name = "Effect";
         ui::SetNextItemWidth(180);
         ui::InputText("##name", &name);
@@ -544,7 +542,16 @@ void DrawVfxGraphWindow() {
         }
         ui::SameLine();
         ui::Text("%s  %s", file.c_str(), message.c_str());
-        editor().Draw();
+    });
+}
+
+void VfxEditor::Window(EditorPanelMaximizer& panels, bool& open, const std::function<void()>& commands) {
+    ui::SetNextWindowSize({std::min(1180.f, ui::GetIO().DisplaySize.x - 30),
+                           std::min(710.f, ui::GetIO().DisplaySize.y - 50)},
+                          ImGuiCond_FirstUseEver);
+    if (panels.Begin("VFX Graph", &open)) {
+        if (commands) commands();
+        Draw();
     }
     ui::End();
 }

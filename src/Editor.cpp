@@ -1,3 +1,4 @@
+#include <Canis/EditorWorkspace.hpp>
 #include <Canis/VfxGraph.hpp>
 #include "SceneGrid.hpp"
 #include "AnimatorMotion.hpp"
@@ -5775,20 +5776,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             EnsureDefaultImguiIniFile(imguiPath);
             return imguiPath.string();
         }();
-        io.IniFilename = imguiIniPath.c_str();
-        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
-        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;  // Enable Gamepad Controls
-        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;     // Enable Docking
-        io.ConfigWindowsMoveFromTitleBarOnly = true;
-
-#ifdef __EMSCRIPTEN__
-
-#else
-        // Keep editor windows docked inside the main SDL window.
-        io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
-        io.ConfigViewportsNoAutoMerge = false;
-        io.ConfigViewportsNoTaskBarIcon = true;
-#endif
+        EditorWorkspace::ConfigureIO(imguiIniPath.c_str());
 
         // Setup Dear ImGui style and scaling.
         m_editorUiScale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
@@ -5807,13 +5795,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_rotationSnapDegrees = std::clamp(Canis::GetEditorConfig().rotationSnapDegrees, 1.0f, 180.0f);
         m_scaleSnap = std::max(0.01f, Canis::GetEditorConfig().scaleSnap);
         LoadSceneCameraConfig();
-        ApplyEditorThemeStyle(m_editorThemeSelection, m_editorUiScale);
+        EditorWorkspace::ApplyTheme(m_editorThemeSelection, m_editorUiScale);
         RefreshEditorFontOptions();
-
-        ImGuiStyle &style = ImGui::GetStyle();
-        style.FontScaleDpi = m_editorUiScale; // Set initial font scale. (using io.ConfigDpiScaleFonts=true makes this unnecessary. We leave both here for documentation purpose)
-        io.ConfigDpiScaleFonts = true;     // [Experimental] Automatically overwrite style.FontScaleDpi in Begin() when Monitor DPI changes. This will scale fonts but _NOT_ scale sizes/padding for now.
-        io.ConfigDpiScaleViewports = true; // [Experimental] Scale Dear ImGui and Platform Windows when Monitor DPI changes.
 
         // Setup Platform/Renderer backends
         ImGui_ImplSDL3_InitForOpenGL((SDL_Window *)_window->GetSDLWindow(), (SDL_GLContext)_window->GetGLContext());
@@ -6412,7 +6395,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (m_showShaderGraphPanel)
             DrawShaderGraphWindow();
         FlushPendingShaderGraphEdits();
-        DrawVfxGraphWindow();
+        DrawVfxGraphWindow(m_panelMaximizer);
         if (m_showScriptsPanel)
             DrawScriptsPanel();
 #if CANIS_CSHARP
@@ -6554,7 +6537,58 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 #endif
     }
 
+    void EditorWorkspace::ApplyTheme(int theme, float scale)
+    {
+        ApplyEditorThemeStyle(theme, scale);
+        ImGui::GetStyle().FontScaleDpi = scale;
+        auto &io = ImGui::GetIO();
+        io.ConfigDpiScaleFonts = true;
+        io.ConfigDpiScaleViewports = true;
+    }
+
+    void EditorWorkspace::ConfigureIO(const char* iniPath)
+    {
+        auto &io = ImGui::GetIO();
+        io.IniFilename = iniPath;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad |
+                          ImGuiConfigFlags_DockingEnable;
+        io.ConfigWindowsMoveFromTitleBarOnly = true;
+        io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+    }
+
+    float EditorWorkspace::ToolbarHeight() { return GetEditorToolbarHeight(); }
+
+    void EditorWorkspace::BeginToolbar()
+    {
+        const auto* viewport = ImGui::GetMainViewport();
+        const float toolbarHeight = GetEditorToolbarHeight();
+        ImGuiWindowFlags toolbarFlags = ImGuiWindowFlags_NoTitleBar
+            | ImGuiWindowFlags_NoCollapse
+            | ImGuiWindowFlags_NoResize
+            | ImGuiWindowFlags_NoMove
+            | ImGuiWindowFlags_NoDocking
+            | ImGuiWindowFlags_NoSavedSettings
+            | ImGuiWindowFlags_NoNavFocus;
+        ImGui::SetNextWindowPos(viewport->WorkPos);
+        ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, toolbarHeight));
+        ImGui::SetNextWindowViewport(viewport->ID);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleColor(
+            ImGuiCol_WindowBg,
+            ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+        ImGui::Begin("##EditorToolbar", nullptr, toolbarFlags);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+
+    }
+
     void Editor::DrawMainDockspace()
+    {
+        m_mainDockspaceID = EditorWorkspace::Dockspace();
+    }
+
+    unsigned int EditorWorkspace::Dockspace(const char* profile, const Layout& initialize, bool reset)
     {
         ImGuiDockNodeFlags dockspaceFlags = ImGuiDockNodeFlags_None;
         ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoDocking;
@@ -6582,9 +6616,18 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::Begin("MainDockspace", nullptr, windowFlags);
         ImGui::PopStyleVar(3);
 
-        m_mainDockspaceID = ImGui::GetID("MainDockspaceID");
-        ImGui::DockSpace(m_mainDockspaceID, ImVec2(0.0f, 0.0f), dockspaceFlags);
+        const auto id = ImGui::GetID(profile);
+        if (initialize && (reset || !ImGui::DockBuilderGetNode(id)))
+        {
+            ImGui::DockBuilderRemoveNode(id);
+            ImGui::DockBuilderAddNode(id, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodeSize(id, dockspaceSize);
+            initialize(id, dockspaceSize.x, dockspaceSize.y);
+            ImGui::DockBuilderFinish(id);
+        }
+        ImGui::DockSpace(id, ImVec2(0.0f, 0.0f), dockspaceFlags);
         ImGui::End();
+        return id;
     }
 
     void Editor::ApplyInternalSceneCamera(float _deltaTime)
@@ -18412,7 +18455,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
     void Editor::ApplyEditorTheme(int _theme)
     {
         m_editorThemeSelection = NormalizeEditorThemeSelection(_theme);
-        ApplyEditorThemeStyle(m_editorThemeSelection, m_editorUiScale);
+        EditorWorkspace::ApplyTheme(m_editorThemeSelection, m_editorUiScale);
 
         ImGuiStyle &style = ImGui::GetStyle();
         style.FontScaleDpi = m_editorUiScale;
@@ -18511,7 +18554,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
     }
 
-    void Editor::ApplyEditorFont(const std::string &_fontPath)
+    bool EditorWorkspace::LoadFonts(const std::string &_fontPath, float scale, const std::string& monoPath)
     {
         ImGuiIO &io = ImGui::GetIO();
         io.Fonts->Clear();
@@ -18519,10 +18562,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         const std::filesystem::path resolvedFontPath = ResolveEditorFontPath(
             _fontPath.empty() ? "editor_resources/FiraSans-Regular.ttf" : _fontPath);
-        m_editorFontScale = NormalizeEditorFontScale(m_editorFontScale);
-        Canis::GetEditorConfig().fontScale = m_editorFontScale;
-
-        const float editorFontSize = 16.0f * m_editorFontScale;
+        const float editorFontSize = 16.0f * NormalizeEditorFontScale(scale);
         ImFont *font = nullptr;
         ImFontConfig defaultFontConfig = {};
         defaultFontConfig.SizePixels = editorFontSize;
@@ -18530,20 +18570,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (!resolvedFontPath.empty())
             font = io.Fonts->AddFontFromFileTTF(resolvedFontPath.string().c_str(), editorFontSize);
 
-        if (font == nullptr)
-        {
-            font = io.Fonts->AddFontDefault(&defaultFontConfig);
-            Canis::GetEditorConfig().fontPath.clear();
-            m_editorFontSelection = 0;
-        }
-        else
-        {
-            Canis::GetEditorConfig().fontPath = _fontPath;
-        }
-
+        const bool loaded = font != nullptr;
+        if (!font) font = io.Fonts->AddFontDefault(&defaultFontConfig);
         io.FontDefault = font;
         // Syntax highlighting and line numbers need fixed character widths.
-        const auto mono = ResolveEditorFontPath("assets/fonts/CascadiaMono/CaskaydiaMonoNerdFont-Regular.ttf");
+        const auto mono = ResolveEditorFontPath(monoPath);
         if (!mono.empty())
             io.Fonts->AddFontFromFileTTF(mono.string().c_str(), editorFontSize);
         else
@@ -18552,6 +18583,20 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         // Keep runtime text size in sync with the newly selected/rebuilt font.
         ImGuiStyle &style = ImGui::GetStyle();
         style.FontSizeBase = (font != nullptr && font->LegacySize > 0.0f) ? font->LegacySize : editorFontSize;
+        return loaded;
+    }
+
+    void Editor::ApplyEditorFont(const std::string &_fontPath)
+    {
+        m_editorFontScale = NormalizeEditorFontScale(m_editorFontScale);
+        Canis::GetEditorConfig().fontScale = m_editorFontScale;
+        if (EditorWorkspace::LoadFonts(_fontPath, m_editorFontScale, "assets/fonts/CascadiaMono/CaskaydiaMonoNerdFont-Regular.ttf"))
+            Canis::GetEditorConfig().fontPath = _fontPath;
+        else
+        {
+            Canis::GetEditorConfig().fontPath.clear();
+            m_editorFontSelection = 0;
+        }
     }
 
     void Editor::QueueEditorFontApply(const std::string &_fontPath, bool _saveConfig)
@@ -19160,25 +19205,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         using namespace EditorUI;
         const bool compact = viewport->WorkSize.x < ImGui::GetFontSize() * 53;
-        const float toolbarHeight = GetEditorToolbarHeight();
-        ImGuiWindowFlags toolbarFlags = ImGuiWindowFlags_NoTitleBar
-            | ImGuiWindowFlags_NoCollapse
-            | ImGuiWindowFlags_NoResize
-            | ImGuiWindowFlags_NoMove
-            | ImGuiWindowFlags_NoDocking
-            | ImGuiWindowFlags_NoSavedSettings
-            | ImGuiWindowFlags_NoNavFocus;
-        ImGui::SetNextWindowPos(viewport->WorkPos);
-        ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, toolbarHeight));
-        ImGui::SetNextWindowViewport(viewport->ID);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleColor(
-            ImGuiCol_WindowBg,
-            ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
-        ImGui::Begin("##EditorToolbar", nullptr, toolbarFlags);
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
+        EditorWorkspace::BeginToolbar();
 
         if (m_mode == EditorMode::EDIT)
         {

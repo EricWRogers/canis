@@ -3319,16 +3319,6 @@ namespace Canis
 
     void Editor::DrawShaderGraphWindow()
     {
-        if (m_mainDockspaceID != 0u) ImGui::SetNextWindowDockID(m_mainDockspaceID, ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f), ImGuiCond_FirstUseEver);
-
-        const bool shaderGraphVisible = m_panelMaximizer.Begin("ShaderGraph", &m_showShaderGraphPanel);
-        if (!shaderGraphVisible)
-        {
-            ImGui::End();
-            return;
-        }
-
         std::string activeShaderGraphPath = m_selectedAssetPath;
         MetaFileAsset *meta = nullptr;
         if (!IsShaderGraphAssetPath(activeShaderGraphPath, &meta))
@@ -3337,28 +3327,40 @@ namespace Canis
             if (!activeShaderGraphPath.empty()) IsShaderGraphAssetPath(activeShaderGraphPath, &meta);
         }
 
-        if (activeShaderGraphPath.empty() || !meta || meta->type != MetaFileAsset::FileType::SHADERGRAPH)
+        if (meta && meta->type == MetaFileAsset::FileType::SHADERGRAPH)
+            RememberLastShaderGraphAssetPath(activeShaderGraphPath);
+        ShaderGraphPanel panel{m_shaderGraphStatePath,m_shaderGraphSelectedNodeId,m_assetPaths,m_showShaderGraphPanel,
+            [this](const auto& path){ RevealAsset(path); },
+            [this](const auto& path){ SelectAsset(path,false,false); }};
+        panel.Window(m_panelMaximizer, m_mainDockspaceID, activeShaderGraphPath, [this] {
+            m_showAssetsPanel = m_focusAssetsPanel = true;
+            m_assetSearch = ".shadergraph";
+        });
+    }
+
+    void ShaderGraphPanel::Window(EditorPanelMaximizer& panels, unsigned int dock,
+        const std::string& path, const std::function<void()>& browse, const std::function<void()>& commands)
+    {
+        if (dock != 0u) ImGui::SetNextWindowDockID(dock, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f), ImGuiCond_FirstUseEver);
+
+        const bool shaderGraphVisible = panels.Begin("ShaderGraph", &visible);
+        if (!shaderGraphVisible)
         {
-            ImGui::TextUnformatted("Shader Graph");
-            ImGui::TextWrapped("Choose a graph to edit, or use Create > Shader Graph in Assets.");
-            if (ImGui::Button("Browse graphs"))
-            {
-                m_showAssetsPanel = m_focusAssetsPanel = true;
-                m_assetSearch = ".shadergraph";
-            }
-            for (const auto &path : m_assetPaths)
-                if (path.ends_with(".shadergraph") && ImGui::Selectable(path.c_str()))
-                    SelectAsset(path, false, false);
             ImGui::End();
             return;
         }
 
-        RememberLastShaderGraphAssetPath(activeShaderGraphPath);
-
-        ShaderGraphPanel panel{m_shaderGraphStatePath,m_shaderGraphSelectedNodeId,m_assetPaths,m_showShaderGraphPanel,
-            [this](const auto& path){ RevealAsset(path); },
-            [this](const auto& path){ SelectAsset(path,false,false); }};
-        panel.Canvas(activeShaderGraphPath);
+        if (commands) commands();
+        MetaFileAsset* meta = nullptr;
+        if (!IsShaderGraphAssetPath(path, &meta))
+        {
+            ImGui::TextWrapped("Choose a shader graph to edit.");
+            if (browse && ImGui::Button("Browse graphs")) browse();
+            for (const auto &asset : assets)
+                if (asset.ends_with(".shadergraph") && ImGui::Selectable(asset.c_str())) select(asset);
+        }
+        else Canvas(path);
         ImGui::End();
     }
 
