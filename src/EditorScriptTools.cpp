@@ -139,22 +139,49 @@ void Editor::TickScriptWorkspace()
                     diagnostics.push_back({reply.path, item["range"]["start"].value("line", 0) + 1,
                         item["range"]["start"].value("character", 0) + 1, item.value("message", ""), item.value("severity", 1)});
             }
-            else if (reply.method == "textDocument/completion" && std::filesystem::path(reply.path).extension() == ".cs")
+            else if (reply.method == "textDocument/completion")
             {
-                if (!work.completionPending || work.completionPath != reply.path || work.completionSnapshot != reply.snapshot) continue;
-                if (json.contains("error")) { work.completionPending = false; m_scriptEditorMessage = json["error"].get<std::string>(); continue; }
+                if (!work.completionPending || work.completionPath != reply.path ||
+                    work.completionSnapshot != reply.snapshot ||
+                    (reply.cursor >= 0 && reply.cursor != work.completionCursor)) continue;
+                if (json.contains("error"))
+                {
+                    work.completionPending = false;
+                    m_scriptEditorMessage = json["error"].is_string() ? json["error"].get<std::string>() :
+                        json["error"].value("message", "Completion unavailable");
+                    continue;
+                }
                 const auto& result = json.at("result");
-                if (result.value("cursor", -1) != work.completionCursor) continue;
-                work.completionPending = false; work.suggestions.clear(); work.suggestionIndex = 0;
-                for (const auto& item : result.value("items", Json::array()))
-                    work.suggestions.push_back({item.value("label", ""), item.value("insertText", item.value("label", "")), item.value("detail", "")});
+                if (result.is_object() && result.value("cursor", work.completionCursor) != work.completionCursor) continue;
+                work.completionPending = false;
+                work.suggestions.clear();
+                work.suggestionIndex = 0;
+                const auto& items = result.is_object() ? result.at("items") : result;
+                for (const auto& item : items)
+                {
+                    const auto label = item.value("label", "");
+                    if (label.empty() || item.value("insertTextFormat", 1) == 2) continue;
+                    auto edit = ScriptEditing::CompleteIdentifier(reply.snapshot, work.completionCursor,
+                                                                  item.value("insertText", label));
+                    if (item.contains("textEdit"))
+                    {
+                        const auto& change = item.at("textEdit");
+                        const auto& range = change.contains("range") ? change.at("range") : change.at("replace");
+                        edit.begin = Offset(reply.snapshot, range.at("start"));
+                        edit.end = Offset(reply.snapshot, range.at("end"));
+                        if (edit.begin > work.completionCursor || edit.end < work.completionCursor ||
+                            edit.end > (int)reply.snapshot.size()) continue;
+                        edit.text = change.value("newText", edit.text);
+                        edit.cursor = edit.begin + (int)edit.text.size();
+                    }
+                    work.suggestions.push_back({label, item.value("detail", ""), std::move(edit)});
+                }
                 work.completionOpen = !work.suggestions.empty();
                 work.suggestionScroll = true;
             }
-            else if (reply.method != "initialize")
+            else if (work.tools && work.panel == reply.method && reply.method != "initialize")
             {
                 work.results = json.dump(); work.resultPath = reply.path; work.resultSnapshot = reply.snapshot;
-                work.panel = reply.method; work.tools = true;
             }
         }
         catch (...) { m_scriptEditorMessage = "Invalid response from script language service."; }
@@ -199,17 +226,34 @@ void Editor::TickScriptWorkspace()
 }
 void Editor::RequestScriptCompletion(ScriptEditing::Document& doc)
 {
-#if CANIS_CSHARP
-    if (!m_csharp || doc.path.extension() != ".cs") return;
+    const bool managed = doc.path.extension() == ".cs";
     auto& work = m_scriptWorkspace;
     work.completionPath = doc.path.string(); work.completionSnapshot = doc.text;
     work.completionCursor = doc.cursor; work.completionPending = true;
     work.completionOpen = false; work.completionQueued = false;
     work.observedPath = doc.path.string(); work.observedText = doc.text; work.observedCursor = doc.cursor;
-    std::map<std::string,std::string> overlays;
-    for (const auto& document : m_scriptDocuments) if (document.path.extension() == ".cs") overlays[document.path.string()] = document.text;
-    m_csharp->RequestLanguage("textDocument/completion", doc.path.string(), doc.text, doc.cursor, overlays);
+#if CANIS_CSHARP
+    if (managed && m_csharp)
+    {
+        std::map<std::string,std::string> overlays;
+        for (const auto& document : m_scriptDocuments)
+            if (document.path.extension() == ".cs") overlays[document.path.string()] = document.text;
+        m_csharp->RequestLanguage("textDocument/completion", doc.path.string(), doc.text, doc.cursor, overlays);
+        return;
+    }
 #endif
+    if (!managed && work.language && work.language->Error().empty())
+    {
+        work.language->Request("textDocument/completion", doc.path.string(), doc.text, doc.cursor);
+        return;
+    }
+    work.completionPending = false;
+    work.suggestions.clear();
+    for (const auto& word : ScriptEditing::LocalCompletions(doc.text, doc.cursor))
+        work.suggestions.push_back({word, "Current document", ScriptEditing::CompleteIdentifier(doc.text, doc.cursor, word)});
+    work.suggestionIndex = 0;
+    work.suggestionScroll = true;
+    work.completionOpen = !work.suggestions.empty();
 }
 void Editor::AcceptScriptCompletion(ScriptEditing::Document& doc)
 {
@@ -217,7 +261,7 @@ void Editor::AcceptScriptCompletion(ScriptEditing::Document& doc)
     if (work.completionPath == doc.path.string() && work.completionSnapshot == doc.text && work.completionCursor == doc.cursor &&
         work.suggestionIndex >= 0 && work.suggestionIndex < (int)work.suggestions.size())
     {
-        auto edit = ScriptEditing::CompleteIdentifier(doc.text, doc.cursor, work.suggestions[work.suggestionIndex].insertion);
+        const auto& edit = work.suggestions[work.suggestionIndex].edit;
         doc.pendingEdit = edit;
         work.observedText = doc.text; work.observedText.replace(edit.begin, edit.end - edit.begin, edit.text);
         work.observedCursor = edit.cursor;
@@ -228,7 +272,7 @@ void Editor::AcceptScriptCompletion(ScriptEditing::Document& doc)
 void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int codeId)
 {
     auto& work = m_scriptWorkspace;
-    if (doc.path.extension() != ".cs") { work.completionOpen = work.completionPending = work.completionQueued = false; return; }
+    const bool managed = doc.path.extension() == ".cs";
     ImGuiWindow* child = nullptr;
     for (auto* window : ImGui::GetCurrentWindow()->DC.ChildWindows)
         if (window->ChildId == codeId && window->LastFrameActive == ImGui::GetFrameCount()) child = window;
@@ -238,7 +282,7 @@ void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int c
     const ImVec2 origin(child->Pos.x + child->WindowPadding.x + child->DecoOuterSizeX1 + padding.x - child->Scroll.x - (state ? state->Scroll.x : 0),
         child->Pos.y + child->WindowPadding.y + child->DecoOuterSizeY1 + padding.y - child->Scroll.y);
     auto& io = ImGui::GetIO();
-    const auto* suggestionWindow = ImGui::FindWindowByName("C# Suggestions##Script");
+    const auto* suggestionWindow = ImGui::FindWindowByName("Suggestions##Script");
     const bool overSuggestions = suggestionWindow && suggestionWindow->WasActive && suggestionWindow->Rect().Contains(io.MousePos);
     if (ImGui::GetActiveID() != codeId && !overSuggestions && !m_focusScriptDocument)
         work.completionOpen = work.completionPending = work.completionQueued = false;
@@ -267,11 +311,17 @@ void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int c
             doc.cursor = range.second;
         }
         work.completionOpen = work.completionPending = work.completionQueued = false;
-        ImGui::OpenPopup("CSharpContext");
+        ImGui::OpenPopup("ScriptContext");
     }
-    if (ImGui::BeginPopup("CSharpContext"))
+    if (ImGui::BeginPopup("ScriptContext"))
     {
         auto request = [&](const char* method) {
+            if (!managed && work.language)
+            {
+                work.panel = method; work.results.clear(); work.tools = true;
+                work.language->Request(method, doc.path.string(), doc.text, doc.cursor);
+                return;
+            }
 #if CANIS_CSHARP
             if (m_csharp) {
                 std::map<std::string,std::string> overlays;
@@ -281,9 +331,15 @@ void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int c
             }
 #endif
         };
+#if CANIS_CSHARP
+        ImGui::BeginDisabled(managed && !m_csharp);
+#else
+        ImGui::BeginDisabled(managed);
+#endif
         if (ImGui::MenuItem("Go to Definition", "F12")) request("textDocument/definition");
         if (ImGui::MenuItem("Find References", "Shift+F12")) request("textDocument/references");
-        if (ImGui::MenuItem("Rename Symbol", "F2")) { work.panel = "textDocument/rename"; work.results.clear(); work.tools = true; }
+        if (managed && ImGui::MenuItem("Rename Symbol", "F2")) { work.panel = "textDocument/rename"; work.results.clear(); work.tools = true; }
+        ImGui::EndDisabled();
         if (ImGui::MenuItem("Suggest Completions", "Ctrl+Space")) { RequestScriptCompletion(doc); m_focusScriptDocument = true; }
         ImGui::Separator();
         const int begin = std::clamp(std::min(doc.selectionStart, doc.selectionFinish), 0, (int)doc.text.size());
@@ -303,9 +359,7 @@ void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int c
         work.observedPath = doc.path.string(); work.observedText = doc.text; work.observedCursor = doc.cursor;
         if (typed && ImGui::GetActiveID() == codeId && doc.selectionStart == doc.selectionFinish && doc.cursor > 0)
         {
-            auto edit = ScriptEditing::CompleteIdentifier(doc.text, doc.cursor, "");
-            const char previous = doc.text[doc.cursor - 1];
-            work.completionQueued = previous == '.' || doc.cursor - edit.begin >= 2;
+            work.completionQueued = ScriptEditing::ShouldSuggest(doc.text, doc.cursor, managed);
             work.completionChanged = ImGui::GetTime();
         }
     }
@@ -324,7 +378,10 @@ void Editor::DrawScriptIntellisense(ScriptEditing::Document& doc, unsigned int c
     position.x = std::clamp(position.x, viewport->WorkPos.x, viewport->WorkPos.x + viewport->WorkSize.x - width);
     position.y = std::clamp(position.y, viewport->WorkPos.y, viewport->WorkPos.y + viewport->WorkSize.y - popupHeight);
     ImGui::SetNextWindowPos(position); ImGui::SetNextWindowSize(ImVec2(width, popupHeight));
-    ImGui::Begin("C# Suggestions##Script", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNavFocus);
+    ImGui::Begin("Suggestions##Script", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNavFocus);
+    // A floating editor moves in front of the previous list when a tab is clicked.
+    // Restore display order without taking keyboard focus from the code widget.
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     ImGui::BeginChild("SuggestionList", ImVec2(0, popupHeight - 75));
     for (int i = 0; i < (int)work.suggestions.size(); ++i)
     {
@@ -345,7 +402,7 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
 {
     auto& work = m_scriptWorkspace;
     if (!work.tools) return;
-    ImGui::BeginChild("ScriptTools", ImVec2(0, 205), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("ScriptTools", ImVec2(0, std::clamp(ImGui::GetContentRegionAvail().y * .36f, 100.f, 260.f)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY);
     if (ImGui::SmallButton("Close tools")) work.tools = false;
     std::string title = work.panel;
     if (title == "textDocument/completion") title = "Completion";
@@ -355,7 +412,45 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
     else if (title == "textDocument/signatureHelp") title = "Parameter hints";
     else if (title == "textDocument/documentSymbol") title = "Methods and symbols";
     ImGui::SameLine(); ImGui::TextUnformatted(title.c_str());
-    if (work.panel == "Search")
+    if (work.panel == "Problems")
+    {
+        ImGui::SameLine();
+        ImGui::Checkbox("Errors only", &work.errorsOnly);
+        if (ImGui::GetContentRegionAvail().x > 350) ImGui::SameLine();
+        ImGui::Checkbox("Current file", &work.currentFileOnly);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##issues", "Filter by file or message", &work.problemFilter);
+        int shown = 0;
+        auto row = [&](const ScriptEditing::Diagnostic& issue, const char* source) {
+            if (work.currentFileOnly && (!active || active->path.string() != issue.path)) return;
+            if (work.errorsOnly && issue.severity != 1) return;
+            if (!work.problemFilter.empty() && !ImStristr(issue.path.c_str(), nullptr, work.problemFilter.c_str(), nullptr) &&
+                !ImStristr(issue.message.c_str(), nullptr, work.problemFilter.c_str(), nullptr)) return;
+            ImGui::PushID(shown++);
+            const auto name = std::filesystem::path(issue.path).filename().string();
+            const auto label = name + ":" + std::to_string(issue.line) + "    " +
+                               issue.message.substr(0, issue.message.find('\n'));
+            const bool error = issue.severity == 1;
+            ImGui::TextColored(error ? ImVec4(1,.42f,.38f,1) : ImVec4(.95f,.71f,.28f,1),
+                               "%s", error ? "Error" : issue.severity == 2 ? "Warn" : "Info");
+            ImGui::SameLine(65);
+            if (ImGui::Selectable(label.c_str()))
+            {
+                work.navigatePath = issue.path;
+                work.navigateLine = issue.line;
+                work.navigateColumn = issue.column;
+            }
+            ImGui::SetItemTooltip("%s  %s:%d:%d\n%s", source, issue.path.c_str(), issue.line,
+                                  issue.column, issue.message.c_str());
+            ImGui::PopID();
+        };
+        for (const auto& [path, issues] : work.diagnostics)
+            for (const auto& issue : issues) row(issue, "Live");
+        for (const auto& issue : work.buildDiagnostics) row(issue, "Build");
+        if (!shown) ImGui::TextDisabled("No matching problems.");
+    }
+    else if (work.panel == "Search")
     {
         ImGui::SetNextItemWidth(210); ImGui::InputTextWithHint("##replace", "Replace with", &work.replace);
         ImGui::SameLine();
@@ -486,7 +581,6 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
             else if (reply.contains("result"))
             {
                 auto result = reply["result"];
-                if (work.panel == "textDocument/completion" && result.is_object()) result = result.value("items", Json::array());
                 if (work.panel == "textDocument/signatureHelp" && result.is_object())
                 { for (const auto& signature : result.value("signatures", Json::array())) ImGui::TextWrapped("%s", signature.value("label", "").c_str()); }
                 else
@@ -504,31 +598,11 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
                             {
                                 if (ImGui::Selectable(label.c_str()))
                                 {
-                                    if (work.panel == "textDocument/completion" && active)
-                                    {
-                                        if (active->path.string() != work.resultPath || active->text != work.resultSnapshot)
-                                            m_scriptEditorMessage = "Completion expired; request suggestions again.";
-                                        else
-                                        {
-                                            int begin = active->cursor; while (begin > 0 && (std::isalnum((unsigned char)active->text[begin - 1]) || active->text[begin - 1] == '_')) --begin;
-                                            int end = active->cursor; std::string insertion = item.value("insertText", label);
-                                            if (item.contains("textEdit"))
-                                            {
-                                                const auto& edit = item["textEdit"]; const auto range = edit.contains("range") ? edit["range"] : edit["replace"];
-                                                begin = Offset(active->text, range["start"]); end = Offset(active->text, range["end"]); insertion = edit.value("newText", insertion);
-                                            }
-                                            active->pendingEdit = ScriptEditing::TextEdit{begin, end, insertion, begin + (int)insertion.size()};
-                                            work.tools = false; m_focusScriptDocument = true;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        auto location = item.contains("location") ? item["location"] : item;
-                                        std::string uri = location.value("uri", location.value("targetUri", ScriptEditing::FileUri(work.resultPath)));
-                                        auto range = location.contains("targetSelectionRange") ? location["targetSelectionRange"] :
-                                            location.value("selectionRange", location.value("range", Json::object()));
-                                        if (range.contains("start")) { work.navigatePath = ScriptEditing::UriPath(uri); work.navigateLine = range["start"].value("line", 0) + 1; work.navigateColumn = range["start"].value("character", 0) + 1; }
-                                    }
+                                    auto location = item.contains("location") ? item["location"] : item;
+                                    std::string uri = location.value("uri", location.value("targetUri", ScriptEditing::FileUri(work.resultPath)));
+                                    auto range = location.contains("targetSelectionRange") ? location["targetSelectionRange"] :
+                                        location.value("selectionRange", location.value("range", Json::object()));
+                                    if (range.contains("start")) { work.navigatePath = ScriptEditing::UriPath(uri); work.navigateLine = range["start"].value("line", 0) + 1; work.navigateColumn = range["start"].value("character", 0) + 1; }
                                 }
                                 if (ImGui::IsItemHovered() && item.contains("detail")) ImGui::SetTooltip("%s", item["detail"].get<std::string>().c_str());
                             }

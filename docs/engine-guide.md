@@ -504,6 +504,25 @@ assets. Shift keeps the original anchor when extending a range in either
 direction; Ctrl+Shift adds a range to the current selection. Search results and
 filters determine which assets are included.
 
+### Editing C++ and C# scripts
+
+Double-click a file in **Scripts**. The status bar identifies the language
+service. C++ uses clangd and C# uses Roslyn when managed scripting is enabled.
+**Local words** means suggestions come from identifiers in the open file.
+Semantic navigation needs the corresponding language service.
+
+- Type a prefix or press **Ctrl+Space** to see suggestions at the caret.
+  Use the arrow keys and **Tab** or **Enter** to accept. **Esc** dismisses
+  the list. Member access also triggers suggestions, including C++ `->` and `::`.
+- Open **Symbols** with **Ctrl+Shift+O**. Right-click an identifier for
+  navigation, or use **F12** for its definition and **Shift+F12** for references.
+  **Alt+O** switches between a paired C++ header and source file.
+- Open **Problems** with **Ctrl+Shift+M** to see live and build diagnostics.
+  Filter by file or message, restrict the list to errors or the current file,
+  and select a result to jump to its location. Hover for the full message.
+- **Ctrl+S** saves the current file. **Ctrl+Shift+S** saves all open files.
+  **Build** saves all files and requests a build and reload for the active language.
+
 ### Asset browser
 
 Select a folder in the tree, use the breadcrumb buttons to go up, or use

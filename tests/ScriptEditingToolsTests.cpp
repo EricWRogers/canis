@@ -18,6 +18,12 @@ int main()
         Check(completion.begin == 7 && completion.end == 15 && completion.text == "Transform", "completion replaces identifier suffix as well as prefix");
         completion = CompleteIdentifier("entity.", 7, "Name");
         Check(completion.begin == 7 && completion.end == 7 && completion.cursor == 11, "member completion inserts after dot");
+        Check(ShouldSuggest("truck->", 7, false) && ShouldSuggest("Canis::", 7, false), "C++ pointer and namespace triggers");
+        Check(!ShouldSuggest("truck->", 7, true) && ShouldSuggest("entity.", 7, true), "C# member trigger");
+        Check(!ShouldSuggest("1.", 2, false) && !ShouldSuggest("123", 3, true), "ignore numeric literals");
+        Check(ShouldSuggest("Tr", 2, true) && !ShouldSuggest("T", 1, false), "two character trigger");
+        Check(LocalCompletions("Speed Speed Spin Sp", 19) == std::vector<std::string>{"Speed", "Spin"},
+              "local completion deduplicates words and excludes the typed prefix");
         auto edit = IndentLines("one\n  two\nthree", 0, 10, false, false);
         Check(edit.text == "    one\n      two", "selection ending at newline must not indent next line");
         edit = IndentLines("    one\n\ttwo", 0, 12, true, false);

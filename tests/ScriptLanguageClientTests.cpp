@@ -31,6 +31,7 @@ int main()
             {
                 for (const auto& reply : client.Poll()) if (reply.method == method)
                 {
+                    Check(reply.cursor == cursor && reply.snapshot == text, "reply preserves cursor and document snapshot");
                     auto json = Json::parse(reply.json);
                     Check(!json.contains("error"), json.dump().c_str()); return json["result"];
                 }

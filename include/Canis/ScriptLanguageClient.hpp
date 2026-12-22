@@ -4,7 +4,7 @@
 #include <vector>
 namespace Canis::ScriptEditing
 {
-    struct LanguageReply { std::string method, path, snapshot, json; };
+    struct LanguageReply { std::string method, path, snapshot, json; int cursor = -1; };
     class ScriptLanguageClient
     {
     public:

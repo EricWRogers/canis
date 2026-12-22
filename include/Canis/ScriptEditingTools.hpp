@@ -33,6 +33,38 @@ namespace Canis::ScriptEditing
         if (begin > 0 && text[begin - 1] == '@') --begin;
         return {begin, end, insertion, begin + (int)insertion.size()};
     }
+    inline bool ShouldSuggest(const std::string& text, int cursor, bool managed)
+    {
+        if (cursor <= 0 || cursor > (int)text.size()) return false;
+        const auto last = text[cursor - 1];
+        if (last == '.') return cursor == 1 || !std::isdigit((unsigned char)text[cursor - 2]);
+        if (!managed && cursor >= 2 && (text.compare(cursor - 2, 2, "->") == 0 ||
+                                        text.compare(cursor - 2, 2, "::") == 0)) return true;
+        const int start = CompleteIdentifier(text, cursor, "").begin;
+        return cursor - start >= 2 && !std::isdigit((unsigned char)text[start]);
+    }
+
+    inline std::vector<std::string> LocalCompletions(const std::string& text, int cursor)
+    {
+        std::vector<std::string> words;
+        cursor = std::clamp(cursor, 0, (int)text.size());
+        const int start = CompleteIdentifier(text, cursor, "").begin;
+        const auto prefix = text.substr(start, cursor - start);
+        auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c >= 128; };
+        for (size_t i = 0; i < text.size();)
+        {
+            if (!word(text[i])) { ++i; continue; }
+            const size_t begin = i++;
+            while (i < text.size() && word(text[i])) ++i;
+            if (i - begin > prefix.size() && !std::isdigit((unsigned char)text[begin]) &&
+                text.compare(begin, prefix.size(), prefix) == 0)
+                words.push_back(text.substr(begin, i - begin));
+        }
+        std::sort(words.begin(), words.end());
+        words.erase(std::unique(words.begin(), words.end()), words.end());
+        return words;
+    }
+
     inline TextEdit IndentLines(const std::string& text, int start, int end, bool unindent, bool comment)
     {
         start = std::clamp(start, 0, (int)text.size());

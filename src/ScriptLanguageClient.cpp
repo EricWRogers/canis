@@ -214,7 +214,7 @@ void ScriptLanguageClient::Request(const std::string& method, const std::string&
         {"character", cursor - (previous == std::string::npos ? 0 : (int)previous + 1)}};
     if (method == "textDocument/references") params["context"] = {{"includeDeclaration", true}};
     const int id = impl->nextId++;
-    { std::scoped_lock lock(impl->mutex); impl->pending[id] = {method, path, text, ""}; }
+    { std::scoped_lock lock(impl->mutex); impl->pending[id] = {method, path, text, "", cursor}; }
     impl->Send({{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}});
 }
 }

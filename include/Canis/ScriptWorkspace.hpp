@@ -8,7 +8,7 @@ namespace Canis::ScriptEditing
 {
     struct Workspace
     {
-        struct Suggestion { std::string label, insertion, detail; };
+        struct Suggestion { std::string label, detail; TextEdit edit; };
         std::vector<Suggestion> suggestions;
         std::string completionPath, completionSnapshot, observedPath, observedText;
         int completionCursor = -1, suggestionIndex = 0, observedCursor = -1;
@@ -23,7 +23,8 @@ namespace Canis::ScriptEditing
         std::string lastSession, buildLog;
         std::vector<Diagnostic> buildDiagnostics;
         std::string replace, filter, panel = "Search", results, resultPath, resultSnapshot;
-        std::string renameName;
+        std::string renameName, problemFilter;
+        bool currentFileOnly = false, errorsOnly = false;
         bool renameApply = false;
         std::string navigatePath;
         int navigateLine = 1, navigateColumn = 1;

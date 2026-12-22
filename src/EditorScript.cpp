@@ -2,6 +2,7 @@
 #include <Canis/Editor.hpp>
 #include <Canis/ScriptSync.hpp>
 #include <set>
+#include "EditorToolbar.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <cmath>
@@ -244,12 +245,9 @@ namespace Canis
             return {};
         }
 
-        bool Word(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
         struct EditAction
         {
             ScriptEditing::Document* document;
-            bool complete = false;
-            std::string* message;
             bool indent = false, unindent = false, comment = false;
             bool selectIdentifier = false;
             bool suppressNewline = false;
@@ -338,43 +336,6 @@ namespace Canis
                             data->SelectionStart = data->SelectionEnd = cursor;
                         }
                     }
-                }
-            }
-            if (action.complete)
-            {
-                action.complete = false;
-                int begin = data->CursorPos;
-                while (begin > 0 && Word(data->Buf[begin - 1])) --begin;
-                const std::string prefix(data->Buf + begin, data->CursorPos - begin);
-                std::vector<std::string> words = {"Canis", "ScriptableEntity", "Transform", "Rigidbody",
-                    "Create", "Ready", "Destroy", "Update", "entity", "GetComponent", "HasComponents",
-                    "REGISTER_PROPERTY", "DEFAULT_CONFIG", "DEFAULT_CONFIG_AND_REQUIRED", "ScriptName",
-                    "float", "bool", "return", "override", "constexpr", "nullptr", "public", "private"};
-                const std::string buffer(data->Buf, data->BufTextLen);
-                for (size_t i = 0; i < buffer.size();)
-                {
-                    if (!Word(buffer[i])) { ++i; continue; }
-                    const auto start = i;
-                    while (i < buffer.size() && Word(buffer[i])) ++i;
-                    words.push_back(buffer.substr(start, i - start));
-                }
-                std::sort(words.begin(), words.end());
-                words.erase(std::unique(words.begin(), words.end()), words.end());
-                std::vector<std::string> matches;
-                for (const auto& word : words)
-                    if (!prefix.empty() && word.size() > prefix.size() && word.compare(0, prefix.size(), prefix) == 0)
-                        matches.push_back(word);
-                if (matches.size() == 1)
-                {
-                    data->DeleteChars(begin, data->CursorPos - begin);
-                    data->InsertChars(begin, matches.front().c_str());
-                    *action.message = "Completed " + matches.front();
-                }
-                else
-                {
-                    *action.message = matches.empty() ? "No word completions for this prefix." : "Suggestions: ";
-                    for (size_t i = 0; i < std::min<size_t>(matches.size(), 12); ++i)
-                        *action.message += (i ? ", " : "") + matches[i];
                 }
             }
             doc.cursor = data->CursorPos;
@@ -540,7 +501,6 @@ namespace Canis
             ? active->path.string() : "";
         bool build = false, play = false, reopen = false, help = false;
         const bool csharp = active && active->path.extension() == ".cs";
-        if (csharp && focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)) build = true;
         bool goTo = focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false);
         bool findNext = focused && ImGui::IsKeyPressed(ImGuiKey_F3, false);
         const bool focusFind = focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false);
@@ -552,6 +512,19 @@ namespace Canis
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text);
         };
 
+        using namespace EditorUI;
+        auto& workspace = m_scriptWorkspace;
+        const float available = ImGui::GetContentRegionAvail().x;
+        const bool compact = available < 690;
+        bool symbols = false;
+        const bool managedAvailable =
+#if CANIS_CSHARP
+            m_csharp != nullptr;
+#else
+            false;
+#endif
+        const bool semantic = !csharp || managedAvailable;
+        if (csharp && managedAvailable && focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)) build = true;
         if (ImGui::Button("File") || (focused && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_F, false))) ImGui::OpenPopup("ScriptFileMenu");
         const ImVec2 fileMenuAnchor(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y);
         tooltip("Alt+F — save, build, and script settings");
@@ -562,7 +535,7 @@ namespace Canis
             if (ImGui::MenuItem("Save All", "Ctrl+Shift+S", false, !m_scriptDocuments.empty())) saveAll = true;
             if (ImGui::MenuItem("Reopen disk version...", nullptr, false, active != nullptr)) reopen = true;
             ImGui::Separator();
-            if (ImGui::MenuItem(csharp ? "Save + Compile / Reload C#" : "Save + Build / Reload", "Ctrl+R", false, csharp || m_mode == EditorMode::EDIT)) build = true;
+            if (ImGui::MenuItem(csharp ? "Save + Compile / Reload C#" : "Save + Build / Reload", "Ctrl+R", false, semantic && (csharp || m_mode == EditorMode::EDIT))) build = true;
             if (ImGui::MenuItem("Play", "Ctrl+P", false, m_mode == EditorMode::EDIT)) play = true;
             if (ImGui::MenuItem("Build Output"))
             {
@@ -581,19 +554,19 @@ namespace Canis
             if (ImGui::MenuItem("Go to line...", "Ctrl+G", false, active != nullptr)) goTo = true;
             if (ImGui::MenuItem("Find and replace / Search scripts", "Ctrl+H"))
             { m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = "Search"; m_scriptWorkspace.results.clear(); }
-            if (ImGui::MenuItem("Preview header synchronization"))
+            if (!csharp && ImGui::MenuItem("Preview header synchronization"))
             { m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = "Sync preview"; }
             if (ImGui::BeginMenu(csharp ? "C# navigation" : "C++ navigation", active != nullptr))
             {
-                if (csharp && ImGui::MenuItem("Rename symbol", "F2"))
+                if (csharp && managedAvailable && ImGui::MenuItem("Rename symbol", "F2"))
                 { m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = "textDocument/rename"; m_scriptWorkspace.results.clear(); }
                 for (const auto& entry : std::vector<std::pair<const char*, const char*>>{
                     {"Complete (Ctrl+Space)", "textDocument/completion"}, {"Parameter hints (Ctrl+Shift+Space)", "textDocument/signatureHelp"},
                     {"Go to definition (F12)", "textDocument/definition"}, {"Find references (Shift+F12)", "textDocument/references"},
                     {"Methods and symbols (Ctrl+Shift+O)", "textDocument/documentSymbol"}})
-                    if (ImGui::MenuItem(entry.first))
+                    if (ImGui::MenuItem(entry.first, nullptr, false, semantic || std::string(entry.second) == "textDocument/completion"))
                     {
-                        if (csharp && std::string(entry.second) == "textDocument/completion") { RequestScriptCompletion(*active); continue; }
+                        if (std::string(entry.second) == "textDocument/completion") { m_focusScriptDocument = true; RequestScriptCompletion(*active); continue; }
                         m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = entry.second; m_scriptWorkspace.results.clear();
 #if CANIS_CSHARP
                         if(csharp && m_csharp){std::map<std::string,std::string> overlays;for(auto& doc:m_scriptDocuments)if(doc.path.extension()==".cs")overlays[doc.path.string()]=doc.text;m_csharp->RequestLanguage(entry.second,active->path.string(),active->text,active->cursor,overlays);}else
@@ -604,24 +577,52 @@ namespace Canis
             }
             ImGui::SliderFloat("Font zoom", &m_scriptWorkspace.zoom, 0.7f, 2.0f, "%.1fx");
             if (active && ImGui::MenuItem("Unfold all")) active->foldedLines.clear();
-            if (ImGui::MenuItem("C++ scripting quick reference")) help = true;
+            if (!csharp && ImGui::MenuItem("C++ scripting quick reference")) help = true;
             ImGui::EndPopup();
         }
         ImGui::SameLine();
+        ImGui::BeginDisabled(!active);
+        if (Tool(Icon::Save, "Save", "Save current file (Ctrl+S)", compact) && active)
+            savePath = active->path.string();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!active || !semantic || (!csharp && m_mode != EditorMode::EDIT));
+        if (Tool(Icon::Reload, "Build", "Save all and build / reload (Ctrl+R)", compact)) build = true;
+        ImGui::EndDisabled();
+        if (!compact)
+        {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!active || !semantic);
+            symbols = ImGui::Button("Symbols");
+            ImGui::EndDisabled();
+            tooltip("Methods and symbols (Ctrl+Shift+O)");
+        }
+        int problems = (int)workspace.buildDiagnostics.size();
+        for (const auto& [path, issues] : workspace.diagnostics) problems += (int)issues.size();
+        ImGui::SameLine();
+        if (Tool(Icon::Stats, ("Problems " + std::to_string(problems)).c_str(),
+                 "Live diagnostics and build results (Ctrl+Shift+M)", available < 460,
+                 workspace.tools && workspace.panel == "Problems") ||
+            (focused && io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_M, false)))
+        {
+            workspace.tools = !workspace.tools || workspace.panel != "Problems";
+            workspace.panel = "Problems";
+        }
         auto paired = active ? PairedScriptFile(active->path) : std::filesystem::path();
         if (active)
             for (const auto& doc : m_scriptDocuments)
                 if (ScriptTabPath(doc.path) == ScriptTabPath(active->path) && IsScriptHeader(doc.path) != IsScriptHeader(active->path))
                     paired = doc.path;
-        if (!csharp)
+        if (!csharp && active)
         {
-        ImGui::BeginDisabled(paired.empty());
-        if (ImGui::Button(active && IsScriptHeader(active->path) ? "Switch to Source" : "Switch to Header") || switchKey)
-            switchPath = paired;
-        ImGui::EndDisabled();
-        tooltip(paired.empty() ? "No paired header/source file exists." : "Alt+O — switch between header and source");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(paired.empty());
+            if (ImGui::Button(active && IsScriptHeader(active->path) ? "Source" : "Header") || switchKey)
+                switchPath = paired;
+            ImGui::EndDisabled();
+            tooltip(paired.empty() ? "No paired header/source file exists." : "Alt+O — switch between header and source");
         }
-        ImGui::SameLine();
+        if (available > 510) ImGui::SameLine();
         const float nextWidth = ImGui::CalcTextSize("Find Next").x + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - nextWidth - ImGui::GetStyle().ItemSpacing.x));
         if (focusFind) { ImGui::SetKeyboardFocusHere(); m_focusScriptDocument = false; }
@@ -693,19 +694,20 @@ namespace Canis
 
         if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false))
         { m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = "Search"; m_scriptWorkspace.results.clear(); }
-        if (active && focused)
+        if (active && (focused || symbols))
         {
             if (io.KeyCtrl && io.MouseWheel != 0 && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))
                 m_scriptWorkspace.zoom = std::clamp(m_scriptWorkspace.zoom + io.MouseWheel * 0.1f, 0.7f, 2.0f);
             std::string method;
             if (ImGui::IsKeyPressed(ImGuiKey_F12, false)) method = io.KeyShift ? "textDocument/references" : "textDocument/definition";
-            if (csharp && ImGui::IsKeyPressed(ImGuiKey_F2, false))
+            if (csharp && managedAvailable && ImGui::IsKeyPressed(ImGuiKey_F2, false))
             { m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = "textDocument/rename"; m_scriptWorkspace.results.clear(); }
-            if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_O, false)) method = "textDocument/documentSymbol";
+            if (symbols || (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_O, false))) method = "textDocument/documentSymbol";
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) method = io.KeyShift ? "textDocument/signatureHelp" : "textDocument/completion";
             if (!method.empty())
             {
-                if (csharp && method == "textDocument/completion") RequestScriptCompletion(*active);
+                if (method == "textDocument/completion") RequestScriptCompletion(*active);
+                else if (!semantic) m_scriptEditorMessage = "Enable C# scripting for Roslyn navigation.";
                 else {
                 m_scriptWorkspace.tools = true; m_scriptWorkspace.panel = method; m_scriptWorkspace.results.clear();
 #if CANIS_CSHARP
@@ -742,7 +744,7 @@ namespace Canis
                         if (m_scriptDocuments[index].path.string() == m_activeScriptDocument) visible = index;
                 auto& doc = m_scriptDocuments[visible];
                 const auto path = doc.path.string();
-                const std::string label = doc.path.stem().string() + "###" + key;
+                const std::string label = doc.path.filename().string() + "###" + key;
                 bool open = true;
                 ImGuiTabItemFlags flags = dirty ? ImGuiTabItemFlags_UnsavedDocument : 0;
                 if (m_focusScriptDocument && path == m_activeScriptDocument) flags |= ImGuiTabItemFlags_SetSelected;
@@ -781,10 +783,10 @@ namespace Canis
             ImGui::PushID(doc.revision);
             const bool editing = ImGui::GetActiveID() == ImGui::GetID("##code");
             if (editing) ImGui::SetKeyOwner(ImGuiKey_Tab, ImGui::GetID("##code"));
-            EditAction action{&doc, false, &m_scriptEditorMessage};
+            EditAction action{&doc};
             std::vector<std::pair<ImGuiKey, ImGuiKeyData>> consumedKeys;
             auto& suggestions = m_scriptWorkspace;
-            if (csharp && editing && (suggestions.completionOpen || suggestions.completionPending) && suggestions.completionPath == doc.path.string() &&
+            if (editing && (suggestions.completionOpen || suggestions.completionPending) && suggestions.completionPath == doc.path.string() &&
                 suggestions.completionSnapshot == doc.text && suggestions.completionCursor == doc.cursor)
             {
                 for (auto key : {ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Enter, ImGuiKey_Tab, ImGuiKey_Escape})
@@ -805,7 +807,7 @@ namespace Canis
             action.indent = editing && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
             action.unindent = editing && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
             action.comment = editing && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Slash, false);
-            if (!ImGui::IsPopupOpen("CSharpContext") && (doc.pendingEdit || (doc.jump >= 0 && doc.foldedLines.empty()) || (m_focusScriptDocument && doc.path.string() == m_activeScriptDocument)))
+            if (!ImGui::IsPopupOpen("ScriptContext") && (doc.pendingEdit || (doc.jump >= 0 && doc.foldedLines.empty()) || (m_focusScriptDocument && doc.path.string() == m_activeScriptDocument)))
             {
                 ImGui::SetKeyboardFocusHere();
                 m_focusScriptDocument = false;
@@ -859,10 +861,16 @@ namespace Canis
             bool dirty = false;
             for (const auto& doc : m_scriptDocuments)
                 if (ScriptTabPath(doc.path) == ScriptTabPath(active->path)) dirty = dirty || doc.Dirty();
-            ImGui::Text("Ln %d, Col %d | %s | %s", line,
+            const bool managed = active->path.extension() == ".cs";
+            const char* service = managed ? (managedAvailable ? "C# / Roslyn" : "C# / Local words") :
+                (!workspace.language || !workspace.language->Error().empty() ? "C++ / Local words" :
+                 workspace.language->Ready() ? "C++ / clangd" : "C++ / Starting clangd");
+            ImGui::Text("%s   |   Ln %d, Col %d   |   %s   |   %s", service, line,
                 static_cast<int>(cursor - (previous == std::string::npos ? 0 : previous + 1)) + 1,
                 dirty ? "Unsaved" : "Saved", active->path.filename().string().c_str());
-            tooltip(active->path.string().c_str());
+            if (!managed && workspace.language && !workspace.language->Error().empty())
+                tooltip(workspace.language->Error().c_str());
+            else tooltip(active->path.string().c_str());
         }
         else ImGui::TextDisabled("No file open");
         if (!m_scriptEditorMessage.empty())
