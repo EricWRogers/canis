@@ -48,23 +48,29 @@ static inline float sign(float v)
     return (v >= 0.f) ? 1.f : -1.f;
 }
 
-static ImVec2 GetInputSlotPos(Delegate& delegate, const Node& node, SlotIndex slotIndex, float factor)
+static ImVec2 GetSlotPos(Delegate& delegate, const Node& node, SlotIndex index, float factor, bool output)
 {
-    const ImRect contentRect = GetNodeContentRect(node, factor);
-    size_t InputsCount = delegate.GetTemplate(node.mTemplateIndex).mInputCount;
-    const float step = contentRect.GetHeight() / ((float)InputsCount + 1.0f);
-    return ImVec2(node.mRect.Min.x * factor,
-                  contentRect.Min.y + step * ((float)slotIndex + 1.0f));
+    const ImRect content = GetNodeContentRect(node, factor);
+    const auto ports = delegate.GetTemplate(node.mTemplateIndex);
+    const float x = (output ? node.mRect.Max.x : node.mRect.Min.x) * factor;
+    if (node.mHasPreview)
+    {
+        // Inputs and outputs share rows. Expanding the image never moves a wire endpoint.
+        const int rows = ImMax(1, ImMax(int(ports.mInputCount), int(ports.mOutputCount)));
+        return ImVec2(x, content.Min.y + content.GetHeight() * (float(index) + .5f) / rows);
+    }
+    const float count = float(output ? ports.mOutputCount : ports.mInputCount);
+    return ImVec2(x, content.Min.y + content.GetHeight() * (float(index) + 1.f) / (count + 1.f));
 }
 
-static ImVec2 GetOutputSlotPos(Delegate& delegate, const Node& node, SlotIndex slotIndex, float factor)
+static ImVec2 GetInputSlotPos(Delegate& delegate, const Node& node, SlotIndex index, float factor)
 {
-    const ImRect nodeRect = GetNodeRect(node, factor);
-    const ImRect contentRect = GetNodeContentRect(node, factor);
-    size_t OutputsCount = delegate.GetTemplate(node.mTemplateIndex).mOutputCount;
-    const float step = contentRect.GetHeight() / ((float)OutputsCount + 1.0f);
-    return ImVec2(nodeRect.Max.x,
-                  contentRect.Min.y + step * ((float)slotIndex + 1.0f));
+    return GetSlotPos(delegate,node,index,factor,false);
+}
+
+static ImVec2 GetOutputSlotPos(Delegate& delegate, const Node& node, SlotIndex index, float factor)
+{
+    return GetSlotPos(delegate,node,index,factor,true);
 }
 
 static ImRect GetNodeRect(const Node& node, float factor)
@@ -130,6 +136,12 @@ static ImRect GetNodeContentRect(const Node& node, float factor)
     const float sidePadding = factor < 0.22f ? 0.f : GetNodeSidePadding(factor);
     const float bottomPadding = factor < 0.22f ? 0.f : GetNodeBottomPadding(factor);
     const float headerHeight = GetNodeHeaderHeight(factor);
+    if (node.mHasPreview)
+    {
+        const float bottom = nodeRect.Max.y - (node.mPreviewExpanded ? nodeRect.GetWidth() : 0.f);
+        return ImRect(ImVec2(nodeRect.Min.x, nodeRect.Min.y + headerHeight),
+                      ImVec2(nodeRect.Max.x, ImMax(bottom, nodeRect.Min.y + headerHeight)));
+    }
     return ImRect(
         nodeRect.Min + ImVec2(sidePadding, headerHeight + sidePadding),
         nodeRect.Max - ImVec2(sidePadding, bottomPadding));
@@ -821,7 +833,15 @@ static bool DrawNode(ImDrawList* drawList,
         nodeHovered = true;
     }
 
-    if (ImGui::IsWindowFocused())
+    const float headerHeight = GetNodeHeaderHeight(factor);
+    const ImRect toggle(ImVec2(nodeRectangleMax.x - headerHeight, nodeRectangleMin.y),
+                        ImVec2(nodeRectangleMax.x, nodeRectangleMin.y + headerHeight));
+    const bool overToggle = node.mHasPreview && factor >= .3f && !inMinimap &&
+                            toggle.Contains(io.MousePos) && ImGui::IsItemHovered();
+    const bool toggling = node.mHasPreview && factor >= .3f && nodeMovingActive &&
+                          toggle.Contains(io.MouseClickedPos[0]);
+    if (overToggle && ImGui::IsMouseClicked(0)) delegate.TogglePreview(nodeIndex);
+    if (ImGui::IsWindowFocused() && !toggling)
     {
         if ((nodeWidgetsActive || nodeMovingActive) && !inMinimap)
         {
@@ -839,7 +859,7 @@ static bool DrawNode(ImDrawList* drawList,
             }
         }
     }
-    if (nodeMovingActive && io.MouseDown[0] && nodeHovered && !inMinimap)
+    if (!toggling && nodeMovingActive && io.MouseDown[0] && nodeHovered && !inMinimap)
     {
         if (nodeOperation != NO_MovingNodes)
         {
@@ -848,8 +868,10 @@ static bool DrawNode(ImDrawList* drawList,
     }
 
     const bool currentSelectedNode = node.mSelected;
-    const ImU32 node_bg_color = nodeHovered ? nodeTemplate.mBackgroundColorOver : nodeTemplate.mBackgroundColor;
-    const float headerHeight = GetNodeHeaderHeight(factor);
+    const ImU32 node_bg_color = node.mHasPreview ?
+        (nodeHovered ? IM_COL32(54,58,66,255) : IM_COL32(42,45,52,255)) :
+        (nodeHovered ? nodeTemplate.mBackgroundColorOver : nodeTemplate.mBackgroundColor);
+    const ImU32 headerColor = node.mHasPreview ? IM_COL32(61,65,74,255) : nodeTemplate.mHeaderColor;
     const float sidePadding = GetNodeSidePadding(factor);
     const float titleFontSize = GetNodeFontSize(factor);
     const float ioFontSize = GetNodeIOFontSize(factor);
@@ -904,7 +926,7 @@ static bool DrawNode(ImDrawList* drawList,
 
     drawList->AddRectFilled(nodeRectangleMin,
                             ImVec2(nodeRectangleMax.x, nodeRectangleMin.y + headerHeight),
-                            nodeTemplate.mHeaderColor,
+                            headerColor,
                             options.mRounding,
                             ImDrawFlags_RoundCornersTop);
 
@@ -912,15 +934,31 @@ static bool DrawNode(ImDrawList* drawList,
     const ImVec2 titlePos(
         nodeRectangleMin.x + sidePadding,
         nodeRectangleMin.y + ImMax(1.0f, (headerHeight - titleFontSize) * 0.5f - 1.0f));
-    const ImVec4 titleClipRect(nodeRectangleMin.x, nodeRectangleMin.y, nodeRectangleMax.x, nodeRectangleMin.y + headerHeight);
-    const auto header = ImGui::ColorConvertU32ToFloat4(nodeTemplate.mHeaderColor);
+    const ImVec4 titleClipRect(nodeRectangleMin.x, nodeRectangleMin.y, node.mHasPreview ? toggle.Min.x : nodeRectangleMax.x,
+                               nodeRectangleMin.y + headerHeight);
+    const auto header = ImGui::ColorConvertU32ToFloat4(headerColor);
     const bool bright = header.x * .299f + header.y * .587f + header.z * .114f > .56f;
     const auto ink = bright ? IM_COL32(12, 16, 23, 255) : IM_COL32(252, 252, 255, 255);
     drawList->AddText(ImGui::GetFont(), titleFontSize, titlePos, ink, node.mName, nullptr, 0.0f, &titleClipRect);
     drawList->PopClipRect();
 
     const ImRect titleRect(nodeRectangleMin, ImVec2(nodeRectangleMax.x, nodeRectangleMin.y + headerHeight));
-    if (!inMinimap && titleRect.Contains(io.MousePos))
+    if (node.mHasPreview && factor >= .3f)
+    {
+        const float r = headerHeight * .16f;
+        const auto c = toggle.GetCenter();
+        if (overToggle)
+        {
+            drawList->AddRectFilled(toggle.Min, toggle.Max, IM_COL32(255,255,255,30),options.mRounding);
+            ImGui::SetTooltip("%s preview",node.mPreviewExpanded ? "Collapse" : "Expand");
+        }
+        const float dir = node.mPreviewExpanded ? -1.f : 1.f;
+        drawList->AddLine(c + ImVec2(-r,-dir*r*.45f),c + ImVec2(0,dir*r*.55f),ink,ImMax(1.f,1.6f*factor));
+        drawList->AddLine(c + ImVec2(0,dir*r*.55f),c + ImVec2(r,-dir*r*.45f),ink,ImMax(1.f,1.6f*factor));
+        drawList->AddLine(nodeRectangleMin + ImVec2(2,3),nodeRectangleMin + ImVec2(2,headerHeight-3),
+                          nodeTemplate.mHeaderColor,ImMax(1.f,3.f*factor));
+    }
+    if (!inMinimap && !overToggle && titleRect.Contains(io.MousePos))
     {
         if (const char* tooltip = delegate.GetNodeTitleTooltip(nodeIndex))
         {
@@ -960,9 +998,16 @@ static bool DrawNode(ImDrawList* drawList,
         }
     }
 
+    ImVec2 bodyMax = nodeRectangleMax;
+    if (node.mPreviewExpanded)
+    {
+        bodyMax.y -= nodeSize.x;
+        const ImRect preview(ImVec2(nodeRectangleMin.x,bodyMax.y),nodeRectangleMax);
+        if (preview.Overlaps(viewPort)) delegate.DrawPreview(drawList,preview,nodeIndex,factor);
+    }
     ImRect customDrawRect(
         nodeRectangleMin + ImVec2(options.mRounding + (options.mDrawIONameInsideNode ? leftLabelWidth + sidePadding + labelPadding : 0.0f), headerHeight + options.mRounding),
-        nodeRectangleMax - ImVec2(options.mRounding + (options.mDrawIONameInsideNode ? rightLabelWidth + sidePadding + labelPadding : 0.0f), options.mRounding));
+        bodyMax - ImVec2(options.mRounding + (options.mDrawIONameInsideNode ? rightLabelWidth + sidePadding + labelPadding : 0.0f), options.mRounding));
     if (customDrawRect.Max.y > customDrawRect.Min.y && customDrawRect.Max.x > customDrawRect.Min.x)
     {
         delegate.CustomDraw(drawList, customDrawRect, nodeIndex, factor);

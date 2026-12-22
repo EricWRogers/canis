@@ -572,8 +572,10 @@ graph name above the canvas to locate it in Assets.
 - Use the left arrow in **Parameters** to collapse the panel and the toolbar
   button to restore it. **B** toggles it while the graph has focus. The canvas
   keeps its zoom and center point. A narrow dock hides the panel automatically.
-- Click **+ Preview** at the foot of a node to see its first output. Click
-  **− Preview** to fold it again. The graph remembers each choice. Existing
+- Click the chevron at the right of a node title to show or hide its square
+  preview. Its ports stay fixed above the image. Opening a preview moves
+  overlapping nodes below it down. Ctrl+Z undoes the expansion and spacing
+  together. The graph remembers each choice. Existing
   graphs start with ordinary previews folded. New palette nodes open expanded.
   Use **View → Expand node previews** or **Collapse node previews** for the
   whole graph. Zoom in to see previews. A dedicated Preview node lets you

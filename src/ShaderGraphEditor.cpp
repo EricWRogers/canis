@@ -618,7 +618,10 @@ namespace Canis
             }
 
             const float aspect = static_cast<float>(cacheEntry.renderTarget.width) / static_cast<float>(cacheEntry.renderTarget.height);
-            const Matrix4 projection = glm::perspective(DEG2RAD * 36.0f, std::max(aspect, 0.01f), 0.05f, 32.0f);
+            // The preview plane spans [-.6,.6]. Map all of its UVs to the tile without a camera margin.
+            const bool tile = _previewNode.previewMesh == kShaderGraphPreviewMeshPlane && _previewNode.id != -2;
+            const Matrix4 projection = tile ? glm::ortho(-.6f,.6f,-.6f,.6f,.05f,32.f)
+                                            : glm::perspective(DEG2RAD * 36.0f, std::max(aspect, 0.01f), 0.05f, 32.0f);
             const Vector3 cameraPosition = (_previewNode.previewMesh == kShaderGraphPreviewMeshPlane)
                 ? Vector3(0.0f, 0.0f, 2.1f)
                 : Vector3(0.0f, 0.15f, 2.7f);
@@ -675,13 +678,13 @@ namespace Canis
             if (!RenderShaderGraphPreviewToTexture(_graphPath, _document, _previewNode, previewWidth, previewHeight, textureId))
                 return false;
 
-            _drawList->AddImage(
+            _drawList->AddImageRounded(
                 (ImTextureID)(intptr_t)textureId,
                 _previewRect.Min,
                 _previewRect.Max,
                 ImVec2(0.0f, 1.0f),
                 ImVec2(1.0f, 0.0f),
-                IM_COL32(255, 255, 255, 255));
+                IM_COL32(255, 255, 255, 255), 3.f, ImDrawFlags_RoundCornersBottom);
             return true;
         }
 
@@ -880,37 +883,6 @@ namespace Canis
             }
 
             return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-        }
-
-        std::string GetShaderGraphPreviewSummary(const ShaderGraphPreviewValue &_preview)
-        {
-            switch (_preview.kind)
-            {
-                case ShaderGraphPreviewKind::FLOAT:
-                    return "Float  " + FormatShaderGraphFloat(_preview.numericValue.x, 3);
-                case ShaderGraphPreviewKind::VEC2:
-                    return "Vector2  " + FormatShaderGraphVector2(Vector2(_preview.numericValue.x, _preview.numericValue.y));
-                case ShaderGraphPreviewKind::VEC3:
-                    return "Vector3  " + FormatShaderGraphVector3(Vector3(_preview.numericValue.x, _preview.numericValue.y, _preview.numericValue.z));
-                case ShaderGraphPreviewKind::VEC4:
-                    return "Vector4  " + FormatShaderGraphVector4(_preview.numericValue);
-                case ShaderGraphPreviewKind::COLOR:
-                    return "Color  " + FormatShaderGraphVector4(_preview.numericValue);
-                case ShaderGraphPreviewKind::TEXTURE:
-                    return "Texture  " + (_preview.texturePath.empty() ? std::string("[ none ]") : std::filesystem::path(_preview.texturePath).stem().string());
-                case ShaderGraphPreviewKind::UV:
-                    return "Mesh UVs";
-                case ShaderGraphPreviewKind::TIME:
-                    return "TIME";
-                case ShaderGraphPreviewKind::POSITION:
-                    return "World Position";
-                case ShaderGraphPreviewKind::NORMAL:
-                    return "World Normal";
-                case ShaderGraphPreviewKind::AMBIENT_LIGHT:
-                    return "Scene Ambient";
-                default:
-                    return "Connect any output to inspect it here.";
-            }
         }
 
         ShaderGraphPreviewValue ResolveShaderGraphPreviewValue(const ShaderGraphDocument &_document, const ShaderGraphLink &_link, int _depth = 0);
@@ -1217,39 +1189,10 @@ namespace Canis
             _drawList->AddCircleFilled(ImVec2(center.x - radius * 0.35f, center.y - radius * 0.42f), radius * 0.16f, IM_COL32(255, 255, 255, 110), 24);
         }
 
-        void DrawShaderGraphPreviewNode(
-            ImDrawList *_drawList,
-            const ImRect &_rect,
-            const ShaderGraphPreviewValue &_preview,
-            const std::string &_sourceLabel,
-            float _zoom,
-            const std::string *_graphPath = nullptr,
-            const ShaderGraphDocument *_document = nullptr,
-            const ShaderGraphNode *_previewNode = nullptr)
+        void DrawPreviewFallback(ImDrawList *_drawList, const ImRect &previewRect,
+                                 const ShaderGraphPreviewValue &_preview, float _zoom)
         {
-            const float rounding = ScaleShaderGraphUi(8.0f, _zoom, 4.0f);
-            const ImRect contentRect(
-                ImVec2(_rect.Min.x + ScaleShaderGraphUi(10.0f, _zoom, 4.0f), _rect.Min.y + ScaleShaderGraphUi(8.0f, _zoom, 4.0f)),
-                ImVec2(_rect.Max.x - ScaleShaderGraphUi(10.0f, _zoom, 4.0f), _rect.Max.y - ScaleShaderGraphUi(8.0f, _zoom, 4.0f)));
-            const float footerHeight = ScaleShaderGraphUi(64.0f, _zoom, 36.0f);
-            const ImRect previewRect(
-                contentRect.Min,
-                ImVec2(contentRect.Max.x, std::max(contentRect.Min.y + ScaleShaderGraphUi(32.0f, _zoom, 18.0f), contentRect.Max.y - footerHeight)));
-            const ImRect footerRect(
-                ImVec2(contentRect.Min.x, previewRect.Max.y + ScaleShaderGraphUi(8.0f, _zoom, 4.0f)),
-                contentRect.Max);
-
-            _drawList->AddRectFilled(previewRect.Min, previewRect.Max, IM_COL32(28, 33, 40, 255), rounding);
-            _drawList->AddRect(previewRect.Min, previewRect.Max, IM_COL32(84, 96, 112, 255), rounding, 0, 1.0f);
-
-            bool rendered = false;
-            if (_graphPath != nullptr && _document != nullptr && _previewNode != nullptr)
-            {
-                DrawShaderGraphCheckerboard(_drawList, previewRect, ScaleShaderGraphUi(12.0f, _zoom, 6.0f), IM_COL32(84, 88, 96, 255), IM_COL32(54, 58, 66, 255), rounding);
-                if ((rendered=DrawShaderGraphRenderedPreview(_drawList, previewRect, *_graphPath, *_document, *_previewNode)))
-                    goto shader_graph_preview_footer;
-            }
-
+            const float rounding = 3.f;
             if (_preview.kind == ShaderGraphPreviewKind::TEXTURE && !_preview.texturePath.empty())
             {
                 DrawShaderGraphCheckerboard(_drawList, previewRect, ScaleShaderGraphUi(12.0f, _zoom, 6.0f), IM_COL32(86, 92, 102, 255), IM_COL32(58, 64, 74, 255), rounding);
@@ -1315,13 +1258,6 @@ namespace Canis
                 DrawShaderGraphNodeText(_drawList, previewRect, cursor, "Connect a node output to preview it here.", IM_COL32(210, 216, 226, 255), _zoom);
             }
 
-shader_graph_preview_footer:
-            _drawList->AddRectFilled(footerRect.Min, footerRect.Max, IM_COL32(20, 24, 30, 220), rounding);
-            _drawList->AddRect(footerRect.Min, footerRect.Max, IM_COL32(74, 82, 94, 255), rounding, 0, 1.0f);
-
-            ImVec2 footerCursor(footerRect.Min.x + ScaleShaderGraphUi(10.0f, _zoom, 4.0f), footerRect.Min.y + ScaleShaderGraphUi(7.0f, _zoom, 3.0f));
-            DrawShaderGraphNodeText(_drawList, footerRect, footerCursor, rendered?GetShaderGraphPreviewMeshDisplayName(_previewNode->previewMesh):GetShaderGraphPreviewSummary(_preview), IM_COL32(230, 236, 244, 255), _zoom);
-            DrawShaderGraphNodeText(_drawList, footerRect, footerCursor, _sourceLabel, IM_COL32(164, 174, 188, 255), _zoom);
         }
 
         GraphEditor::Template GetShaderGraphTemplate(size_t _index)
@@ -1498,34 +1434,19 @@ shader_graph_preview_footer:
                    node.type != "ObjectToWorldPosition" && node.type != "LocalPosition";
         }
 
-        ImVec2 GetShaderGraphNodeSize(const ShaderGraphNode &_node)
+        ImVec2 GetShaderGraphNodeSize(const ShaderGraphNode &node)
         {
-            const float baseWidth = std::max(240.0f, ImGui::GetFontSize() * 12.0f);
-            const float baseHeight = std::max(132.0f, ImGui::GetFontSize() * 6.2f) +
-                                     (HasInlinePreview(_node) && _node.previewExpanded ? 46.f : 0.f);
-            if (_node.type == "Reroute") return ImVec2(134, 72);
-
-            if (_node.type == "Texture2D")
-                return ImVec2(baseWidth + 38.0f, baseHeight + 34.0f);
-            if (_node.type == "Property" && _node.propertyType == ShaderGraphPropertyType::TEXTURE)
-                return ImVec2(baseWidth + 38.0f, baseHeight + 34.0f);
-            if (_node.type == "Lerp")
-                return ImVec2(baseWidth + 18.0f, baseHeight + 26.0f);
-            if (_node.type == "ValueNoise")
-                return ImVec2(baseWidth + 18.0f, baseHeight + 18.0f);
-            if (_node.type == "VoronoiNoise")
-                return ImVec2(baseWidth + 18.0f, baseHeight + 18.0f);
-            if (_node.type == "Panner")
-                return ImVec2(baseWidth + 28.0f, baseHeight + 18.0f);
-            if (_node.type == "Color")
-                return ImVec2(baseWidth + 12.0f, baseHeight + 10.0f);
-            if (_node.type == "StickyNote")
-                return ImVec2(std::max(280.0f, ImGui::GetFontSize() * 14.0f), std::max(176.0f, ImGui::GetFontSize() * 8.0f));
-            if (_node.type == "Preview" && !_node.previewExpanded) return ImVec2(260, 94);
-            if (_node.type == "Preview")
-                return ImVec2(std::max(260.0f, ImGui::GetFontSize() * 12.5f), std::max(248.0f, ImGui::GetFontSize() * 12.0f));
-
-            return ImVec2(baseWidth, baseHeight);
+            const float font = ImGui::GetFontSize();
+            if (node.type == "StickyNote") return ImVec2(std::max(280.f,font*14),std::max(176.f,font*8));
+            if (node.type == "Reroute") return ImVec2(134,72);
+            const auto ports = GetShaderGraphTemplate(GetShaderGraphTemplateIndex(node));
+            const int rows = std::max({1,int(ports.mInputCount),int(ports.mOutputCount)});
+            const bool wide = node.type == "Texture2D" || node.type == "Property" || node.type == "Vector4" ||
+                              node.type == "ObjectToWorldPosition" || node.type == "SceneDepthDifference" ||
+                              node.type == "SpecularLighting" || node.type == "ProbeReflection" || rows >= 3;
+            const float width = std::max(16.f,font) * (node.type == "Preview" ? 15.f : wide ? 13.f : 11.f);
+            const float height = font + 10.f + (font+10.f)*rows + 10.f;
+            return ImVec2(width, height + (HasInlinePreview(node) && node.previewExpanded ? width : 0.f));
         }
 
         std::string DescribeShaderGraphLink(const ShaderGraphDocument &_document, const ShaderGraphLink &_link)
@@ -1860,6 +1781,60 @@ shader_graph_preview_footer:
                 m_contextMenuScreenPos = ImGui::GetMousePos();
             }
 
+            void TogglePreview(GraphEditor::NodeIndex index) override
+            {
+                if (auto *node = GetNodeByIndex(index); node && HasInlinePreview(*node))
+                {
+                    node->previewExpanded = !node->previewExpanded;
+                    m_documentChanged = true;
+                }
+            }
+
+            void DrawPreview(ImDrawList *list, ImRect box, GraphEditor::NodeIndex index, float zoom) override
+            {
+                auto *node = GetNodeByIndex(index);
+                if (!node) return;
+                const bool dedicated = node->type == "Preview";
+                const auto key = GetShaderGraphPreviewTempGraphPath(m_graphPath,node->id);
+                auto cached = g_shaderGraphRenderedPreviewCache.find(key);
+                // Reuse a finished image at overview zoom without scheduling more GPU work.
+                if (zoom < .4f)
+                {
+                    if (cached != g_shaderGraphRenderedPreviewCache.end() && cached->second.revision == m_state.revision &&
+                        cached->second.lastDraw >= 0 && !cached->second.failed)
+                        list->AddImageRounded((ImTextureID)(intptr_t)cached->second.renderTarget.colorTexture,
+                                              box.Min,box.Max,ImVec2(0,1),ImVec2(1,0),IM_COL32_WHITE,3,
+                                              ImDrawFlags_RoundCornersBottom);
+                    return;
+                }
+                auto preview = dedicated ? *node : CreateShaderGraphNode("Preview",node->id,node->position);
+                if (!dedicated)
+                {
+                    const auto outputs = GetShaderGraphNodeOutputPins(*node);
+                    if (outputs.empty()) return;
+                    preview.inputA = {node->id,outputs.front().name};
+                    preview.previewMesh = "plane";
+                }
+                list->AddRectFilled(box.Min,box.Max,IM_COL32(25,28,33,255),3,ImDrawFlags_RoundCornersBottom);
+                if (dedicated && preview.previewMesh != "plane")
+                    DrawShaderGraphCheckerboard(list,box,std::max(6.f,12*zoom),IM_COL32(64,68,76,255),IM_COL32(47,51,59,255),3);
+                if (DrawShaderGraphRenderedPreview(list,box,m_graphPath,m_document,preview)) return;
+                if (dedicated)
+                {
+                    DrawPreviewFallback(list,box,ResolveShaderGraphPreviewValue(m_document,preview.inputA),zoom);
+                    return;
+                }
+                auto it = g_shaderGraphRenderedPreviewCache.find(key);
+                const bool failed = it != g_shaderGraphRenderedPreviewCache.end() && it->second.failed;
+                const char *label = failed ? "Unavailable" : "Queued...";
+                const float size = 14.f*zoom;
+                const float width = ImGui::GetFont()->CalcTextSizeA(size,FLT_MAX,0,label).x;
+                list->AddText(ImGui::GetFont(),size,ImVec2(box.GetCenter().x-width/2,box.GetCenter().y-size/2),
+                              IM_COL32(190,196,208,255),label);
+                if (failed && box.Contains(ImGui::GetMousePos()) && !it->second.message.empty())
+                    ImGui::SetTooltip("%s",it->second.message.c_str());
+            }
+
             void CustomDraw(ImDrawList *_drawList, ImRect _rectangle, GraphEditor::NodeIndex _nodeIndex, float _zoom) override
             {
                 ImVec2 cursor(_rectangle.Min.x + ScaleShaderGraphUi(8.0f, _zoom, 4.0f), _rectangle.Min.y + ScaleShaderGraphUi(6.0f, _zoom, 3.0f));
@@ -1882,200 +1857,43 @@ shader_graph_preview_footer:
                 if (node == nullptr)
                     return;
 
-                if (HasInlinePreview(*node) && _zoom >= .45f)
+                if (node->type == "StickyNote")
                 {
-                    const float h = 22.f * _zoom;
-                    ImRect bar(ImVec2(_rectangle.Min.x, _rectangle.Max.y - h), _rectangle.Max);
-                    bool hover = ImGui::IsItemHovered() && bar.Contains(ImGui::GetMousePos());
-                    _drawList->AddRectFilled(bar.Min, bar.Max, hover ? IM_COL32(74,106,140,255) : IM_COL32(22,29,40,185), 4);
-                    const float size = 14.f * _zoom;
-                    _drawList->AddText(ImGui::GetFont(), size, ImVec2(bar.GetCenter().x - 35*_zoom, bar.Min.y + 3*_zoom),
-                                       IM_COL32(227,235,248,255), node->previewExpanded ? "-  Preview" : "+  Preview");
-                    if (node->previewExpanded && node->type != "Preview")
-                    {
-                        const float side = std::min(bar.GetWidth(), 88.f * _zoom);
-                        ImRect box(ImVec2(bar.GetCenter().x-side/2, bar.Min.y-side-3), ImVec2(bar.GetCenter().x+side/2, bar.Min.y-3));
-                        if (ImGui::IsRectVisible(box.Min, box.Max))
-                        {
-                            auto preview = CreateShaderGraphNode("Preview", node->id, node->position);
-                            preview.previewMesh = "plane";
-                            auto pins = GetShaderGraphNodeOutputPins(*node);
-                            if (!pins.empty()) preview.inputA = {node->id, pins.front().name};
-                            _drawList->AddRectFilled(box.Min, box.Max, IM_COL32(23,28,36,255), 3);
-                            if (!DrawShaderGraphRenderedPreview(_drawList, box, m_graphPath, m_document, preview))
-                            {
-                                const auto &entry = g_shaderGraphRenderedPreviewCache.at(GetShaderGraphPreviewTempGraphPath(m_graphPath,node->id));
-                                _drawList->AddText(ImGui::GetFont(), size, box.Min, IM_COL32(220,225,234,255),
-                                                   entry.failed ? "Unavailable" : "Queued...");
-                                if (entry.failed && box.Contains(ImGui::GetMousePos()) && !entry.message.empty())
-                                    ImGui::SetTooltip("%s", entry.message.c_str());
-                            }
-                        }
-                    }
-                    if (node->type == "Preview") _rectangle.Max.y = bar.Min.y - 2;
-                    else if (node->previewExpanded) _rectangle.Max.y = bar.Min.y - 92.f * _zoom;
-                    else _rectangle.Max.y = bar.Min.y;
-                    if (hover && ImGui::IsMouseClicked(0))
-                    {
-                        node->previewExpanded = !node->previewExpanded;
-                        m_documentChanged = true;
-                    }
-                }
-
-                if (node->type == "Preview" && (!node->previewExpanded || _zoom < .45f)) return;
-                if (node->type != "Preview" && node->previewExpanded && HasInlinePreview(*node) && _zoom >= .45f)
-                {
-                    const auto *prop = FindShaderGraphProperty(m_document, node->propertyId);
-                    auto pins = GetShaderGraphNodeOutputPins(*node);
-                    DrawShaderGraphNodeText(_drawList, _rectangle, cursor,
-                                            prop ? prop->name : pins.empty() ? "Output" : pins.front().name,
-                                            IM_COL32(223,232,245,255), _zoom);
+                    DrawShaderGraphNodeText(_drawList,_rectangle,cursor,node->title.empty() ? "Note" : node->title,
+                                            IM_COL32(255,242,196,255),_zoom);
+                    DrawShaderGraphNodeText(_drawList,_rectangle,cursor,node->text.empty() ? "Explain a graph section here." : node->text,
+                                            IM_COL32(38,30,12,255),_zoom);
                     return;
                 }
-                auto drawLine = [&](const std::string &_text, ImU32 _color) -> void
+                if (_zoom < .4f) return;
+                // Port names already identify the inputs. Only show editable values between them.
+                const auto *p = node->type == "Property" ? FindShaderGraphProperty(m_document,node->propertyId) : nullptr;
+                std::string value;
+                if (node->type == "Preview") value = GetShaderGraphPreviewMeshDisplayName(node->previewMesh);
+                else if (node->type == "Color" || (p && p->type == ShaderGraphPropertyType::COLOR))
                 {
-                    (void)DrawShaderGraphNodeText(_drawList, _rectangle, cursor, _text, _color, _zoom);
-                };
-
-                if (node->type == "Subgraph")
-                {
-                    drawLine("Linked graph", IM_COL32(153,224,222,255));
-                    drawLine(node->title, IM_COL32(207,232,235,255));
+                    auto c = p ? p->colorValue : node->colorValue;
+                    const float y = _rectangle.GetCenter().y;
+                    _drawList->AddRectFilled(ImVec2(_rectangle.Min.x+6*_zoom,y-7*_zoom),
+                                             ImVec2(_rectangle.Max.x-6*_zoom,y+7*_zoom),
+                                             ImGui::ColorConvertFloat4ToU32(ImVec4(c.r,c.g,c.b,c.a)),2);
+                    return;
                 }
-                else if (node->type == "Property")
-                {
-                    const ShaderGraphProperty *property = FindShaderGraphProperty(m_document, node->propertyId);
-                    const std::string name = property != nullptr ? property->name : "[ missing property ]";
-                    const ShaderGraphPropertyType type = property != nullptr ? property->type : node->propertyType;
-
-                    drawLine(name, IM_COL32(250, 240, 206, 255));
-                    drawLine(std::string("Uniform: ") + GetShaderGraphPropertyTypeDisplayName(type), IM_COL32(210, 216, 226, 255));
-
-                    if (property != nullptr && type == ShaderGraphPropertyType::COLOR)
-                    {
-                        const ImVec2 swatchMin = cursor;
-                        const ImVec2 swatchMax(cursor.x + 54.0f, cursor.y + 20.0f);
-                        const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(property->colorValue.r, property->colorValue.g, property->colorValue.b, property->colorValue.a));
-                        _drawList->AddRectFilled(swatchMin, swatchMax, color, 4.0f);
-                        _drawList->AddRect(swatchMin, swatchMax, IM_COL32(20, 20, 20, 255), 4.0f);
-                        cursor.y += 26.0f;
-                    }
-                    else if (property != nullptr && type == ShaderGraphPropertyType::TEXTURE)
-                    {
-                        drawLine("Texture: " + GetTexturePathLabel(property->texturePath), IM_COL32(255, 224, 190, 255));
-                    }
-                    else if (property != nullptr && type == ShaderGraphPropertyType::FLOAT)
-                    {
-                        drawLine("Default: " + FormatShaderGraphFloat(property->floatValue), IM_COL32(226, 218, 255, 255));
-                    }
-                    else if (property != nullptr && type == ShaderGraphPropertyType::VEC2)
-                    {
-                        drawLine("Default: " + FormatShaderGraphVector2(property->vec2Value), IM_COL32(210, 228, 255, 255));
-                    }
-                    else if (property != nullptr && type == ShaderGraphPropertyType::VEC3)
-                    {
-                        drawLine("Default: " + FormatShaderGraphVector3(property->vec3Value), IM_COL32(208, 242, 226, 255));
-                    }
-                    else if (property != nullptr && type == ShaderGraphPropertyType::VEC4)
-                    {
-                        drawLine("Default: " + FormatShaderGraphVector4(property->vec4Value), IM_COL32(255, 232, 196, 255));
-                    }
-                }
-                else if (node->type == "Float")
-                    drawLine("Value: " + FormatShaderGraphFloat(node->floatValue), IM_COL32(230, 220, 255, 255));
-                else if (node->type == "Vector2")
-                    drawLine("XY: " + FormatShaderGraphVector2(node->vec2Value), IM_COL32(210, 228, 255, 255));
-                else if (node->type == "Vector3")
-                    drawLine("XYZ: " + FormatShaderGraphVector3(node->vec3Value), IM_COL32(208, 242, 226, 255));
-                else if (node->type == "Vector4")
-                    drawLine("XYZW: " + FormatShaderGraphVector4(node->vec4Value), IM_COL32(255, 232, 196, 255));
-                else if (node->type == "Color")
-                {
-                    const ImVec2 swatchMin = cursor;
-                    const ImVec2 swatchMax(cursor.x + 48.0f, cursor.y + 18.0f);
-                    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(node->colorValue.r, node->colorValue.g, node->colorValue.b, node->colorValue.a));
-                    _drawList->AddRectFilled(swatchMin, swatchMax, color, 4.0f);
-                    _drawList->AddRect(swatchMin, swatchMax, IM_COL32(20, 20, 20, 255), 4.0f);
-                    cursor.y += 24.0f;
-                    drawLine("RGBA: " + FormatShaderGraphVector4(node->colorValue), IM_COL32(255, 232, 196, 255));
-                }
-                else if (node->type == "Texture2D")
-                {
-                    drawLine("Texture: " + GetTexturePathLabel(node->texturePath), IM_COL32(255, 239, 188, 255));
-                }
-                else if (node->type == "ValueNoise")
-                {
-                    drawLine("Procedural 2D noise", IM_COL32(214, 226, 255, 255));
-                    drawLine("Input: UV", IM_COL32(176, 194, 216, 255));
-                }
-                else if (node->type == "VoronoiNoise")
-                {
-                    drawLine("Voronoi cell noise", IM_COL32(214, 226, 255, 255));
-                    drawLine("Input: UV", IM_COL32(176, 194, 216, 255));
-                }
-                else if (node->type == "Difference")
-                {
-                    drawLine("Absolute A-B", IM_COL32(255, 224, 206, 255));
-                }
-                else if (node->type == "Subtract")
-                {
-                    drawLine("A-B", IM_COL32(210, 242, 232, 255));
-                }
-                else if (node->type == "Grayscale")
-                {
-                    drawLine("Scalar -> grayscale color", IM_COL32(224, 230, 236, 255));
-                }
-                else if (node->type == "Panner")
-                {
-                    drawLine("Speed: " + FormatShaderGraphVector2(node->speedValue), IM_COL32(206, 228, 255, 255));
-                }
-                else if (node->type == "Position")
-                {
-                    drawLine("World position", IM_COL32(206, 242, 224, 255));
-                }
-                else if (node->type == "Normal")
-                {
-                    drawLine("World normal", IM_COL32(206, 242, 224, 255));
-                }
-                else if (node->type == "AmbientLight")
-                {
-                    drawLine("Scene ambient", IM_COL32(206, 242, 224, 255));
-                }
-                else if (node->type == "StickyNote")
-                {
-                    drawLine(node->title.empty() ? "Note" : node->title, IM_COL32(255, 242, 196, 255));
-                    drawLine(node->text.empty() ? "Explain a graph section here." : node->text, IM_COL32(38, 30, 12, 255));
-                }
-                else if (node->type == "Preview")
-                {
-                    const ShaderGraphLink previewLink = GetShaderGraphNodeInputLink(*node, "input");
-                    const ShaderGraphPreviewValue previewValue = ResolveShaderGraphPreviewValue(m_document, previewLink);
-                    DrawShaderGraphPreviewNode(_drawList, _rectangle, previewValue, DescribeShaderGraphLink(m_document, previewLink), _zoom, &m_graphPath, &m_document, node);
-                }
-                else if (node->type == "UV")
-                {
-                    drawLine("Mesh UVs", IM_COL32(210, 228, 255, 255));
-                }
-                else if (node->type == "Time")
-                {
-                    drawLine("TIME uniform", IM_COL32(228, 214, 255, 255));
-                }
-                else if (node->type == "Add")
-                {
-                    drawLine("A + B", IM_COL32(240, 220, 210, 255));
-                }
-                else if (node->type == "Multiply")
-                {
-                    drawLine("A * B", IM_COL32(232, 214, 255, 255));
-                }
-                else if (node->type == "Sine")
-                {
-                    drawLine("sin(In)", IM_COL32(212, 236, 232, 255));
-                }
-                else if (node->type == "Lerp")
-                {
-                    drawLine("mix(A, B, T)", IM_COL32(250, 226, 206, 255));
-                }
+                else if (node->type == "Float" || (p && p->type == ShaderGraphPropertyType::FLOAT))
+                    value = FormatShaderGraphFloat(p ? p->floatValue : node->floatValue);
+                else if (node->type == "Vector2" || (p && p->type == ShaderGraphPropertyType::VEC2))
+                    value = FormatShaderGraphVector2(p ? p->vec2Value : node->vec2Value);
+                else if (node->type == "Vector3" || (p && p->type == ShaderGraphPropertyType::VEC3))
+                    value = FormatShaderGraphVector3(p ? p->vec3Value : node->vec3Value);
+                else if (node->type == "Vector4" || (p && p->type == ShaderGraphPropertyType::VEC4))
+                    value = FormatShaderGraphVector4(p ? p->vec4Value : node->vec4Value);
+                else if (node->type == "Texture2D" || (p && p->type == ShaderGraphPropertyType::TEXTURE))
+                    value = GetTexturePathLabel(p ? p->texturePath : node->texturePath);
+                if (value.empty()) return;
+                float size = GetShaderGraphNodeBodyFontSize(_zoom);
+                const ImVec4 clip(_rectangle.Min.x,_rectangle.Min.y,_rectangle.Max.x,_rectangle.Max.y);
+                _drawList->AddText(ImGui::GetFont(),size,ImVec2(_rectangle.Min.x+6*_zoom,_rectangle.GetCenter().y-size*.5f),
+                                   IM_COL32(224,228,236,255),value.c_str(),nullptr,0,&clip);
             }
 
             const char *GetNodeTitleTooltip(GraphEditor::NodeIndex _nodeIndex) override
@@ -2135,12 +1953,15 @@ shader_graph_preview_footer:
                     return GraphEditor::Node{ "Invalid", ShaderGraphTemplate_Color, ImRect(ImVec2(0.0f, 0.0f), ImVec2(220.0f, 132.0f)), false };
 
                 const ImVec2 size = GetShaderGraphNodeSize(*node);
+                const auto *property = node->type == "Property" ? FindShaderGraphProperty(m_document,node->propertyId) : nullptr;
+                const bool hasPreview = HasInlinePreview(*node);
                 return GraphEditor::Node
                 {
-                    node->type == "Subgraph" && !node->title.empty() ? node->title.c_str() : GetShaderGraphNodeDisplayName(node->type),
+                    property ? property->name.c_str() :
+                        node->type == "Subgraph" && !node->title.empty() ? node->title.c_str() : GetShaderGraphNodeDisplayName(node->type),
                     GetShaderGraphTemplateIndex(*node),
                     ImRect(ImVec2(node->position.x, node->position.y), ImVec2(node->position.x + size.x, node->position.y + size.y)),
-                    m_state.selected.contains(node->id)
+                    m_state.selected.contains(node->id),hasPreview,hasPreview && node->previewExpanded
                 };
             }
 
@@ -2981,13 +2802,25 @@ shader_graph_preview_footer:
             return true;
         }
 
-        void CommitShaderGraphDocument(const std::string &path, const ShaderGraphDocument &document, bool changed,
+        void CommitShaderGraphDocument(const std::string &path, ShaderGraphDocument &document, bool changed,
                                        bool semantic, bool rebuild)
         {
             auto &state = g_shaderGraphEditorViewStates.at(path);
             const bool editing = ImGui::IsMouseDown(0) || ImGui::GetIO().WantTextInput;
             if (changed)
             {
+                if (!state.restoring && state.cached.nodes.size() == document.nodes.size())
+                {
+                    GraphEditing::Selection expanded;
+                    for (size_t i = 0; i < document.nodes.size(); ++i)
+                    {
+                        const auto &node = document.nodes[i];
+                        const auto &old = state.cached.nodes[i];
+                        if (node.id == old.id && node.previewExpanded && !old.previewExpanded && HasInlinePreview(node))
+                            expanded.insert(node.id);
+                    }
+                    GraphEditing::makePreviewRoom(document, expanded, GetShaderGraphNodeSize);
+                }
                 state.lastEdit = ImGui::GetTime();
                 if (!state.restoring && !state.gesture) state.history.remember(state.cached);
                 state.gesture = editing;
@@ -3532,7 +3365,7 @@ shader_graph_preview_footer:
         ShaderGraphEditorViewState &viewState = g_shaderGraphEditorViewStates[activeShaderGraphPath];
         viewState.options.mDrawIONameOnHover = false;
         viewState.options.mDrawIONameInsideNode = true;
-        viewState.options.mNodeSlotRadius = 7.0f;
+        viewState.options.mNodeSlotRadius = 5.5f;
         viewState.options.mLineThickness = 4.0f;
         bool documentChanged = false;
         bool semanticChanged = false;

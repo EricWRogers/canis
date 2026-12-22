@@ -118,8 +118,34 @@ inline ShaderGraphDocument previewBranch(const ShaderGraphDocument &doc)
     return branch;
 }
 
+// Push only the stack below a newly opened tile. Work top to bottom so a
+// displaced node can make room for its successor without reordering the stack.
+template<class Size>
+void makePreviewRoom(ShaderGraphDocument &doc, const Selection &expanded, Size measure)
+{
+    if (expanded.empty()) return;
+    std::vector<ShaderGraphNode *> order;
+    for (auto &node : doc.nodes) order.push_back(&node);
+    std::stable_sort(order.begin(), order.end(), [](auto a, auto b) {
+        return a->position.y < b->position.y;
+    });
+    struct Obstacle { float left, right, bottom; };
+    std::vector<Obstacle> obstacles;
+    for (auto node : order)
+    {
+        const auto size = measure(*node);
+        const float x = node->position.x;
+        const float y = node->position.y;
+        for (const auto &above : obstacles)
+            if (x < above.right && x + size.x > above.left && y < above.bottom)
+                node->position.y = std::max(node->position.y, above.bottom + 24.f);
+        if (node->position.y != y || expanded.contains(node->id))
+            obstacles.push_back({x, x + size.x, node->position.y + size.y});
+    }
+}
+
 // Resolve depths before editing positions so a cyclic graph is left untouched.
-inline bool arrange(ShaderGraphDocument &doc)
+inline bool arrange(ShaderGraphDocument &doc, const std::function<float(const ShaderGraphNode &)> &height = {})
 {
     std::map<int, int> depths;
     std::function<int(const ShaderGraphNode &)> visit = [&](const ShaderGraphNode &node) {
@@ -145,7 +171,7 @@ inline bool arrange(ShaderGraphDocument &doc)
     {
         int level = depths[node.id];
         node.position = {48.f + level * 400.f, 48.f + y[level]};
-        y[level] += node.type == "Preview" ? 420.f : 260.f;
+        y[level] += height ? height(node) + 64.f : (node.type == "Preview" || node.previewExpanded ? 420.f : 160.f);
     }
     return true;
 }

@@ -33,6 +33,25 @@ int main() {
         Check(loaded.nodes[1].inputB.nodeId==1,"connection did not round trip");
         Check(loaded.nextNodeId==4 && loaded.nextPropertyId==2,"loading advanced serialized IDs");
         {
+            ShaderGraphDocument stack;
+            stack.nodes = {CreateShaderGraphNode("Float", 1, {20, 0}),
+                           CreateShaderGraphNode("Add", 2, {20, 120}),
+                           CreateShaderGraphNode("Float", 3, {20, 210}),
+                           CreateShaderGraphNode("Float", 4, {260, 120})};
+            GraphEditing::History before;
+            before.remember(stack);
+            stack.nodes[0].previewExpanded = true;
+            auto measure = [](const auto &node) { return Vector2(180, node.previewExpanded ? 240 : 60); };
+            GraphEditing::makePreviewRoom(stack, {1}, measure);
+            Check(stack.nodes[0].position.y == 0 && stack.nodes[1].position.y == 264 &&
+                  stack.nodes[2].position.y == 348 && stack.nodes[3].position.y == 120,
+                  "preview moved its anchor, covered a lower node or displaced another column");
+            Check(before.restore(stack,false) && !stack.nodes[0].previewExpanded &&
+                  stack.nodes[2].position.y == 210, "preview and spacing should undo together");
+            stack.nodes[0].previewExpanded = true;
+            Check(GraphEditing::arrange(stack, [&](const auto &node) { return measure(node).y; }) &&
+                  stack.nodes[1].position.y - stack.nodes[0].position.y == 304, "layout ignored preview height");
+
             auto draft=loaded;
             GraphEditing::History history;
             history.remember(draft);

@@ -146,7 +146,7 @@ if (ImGui::BeginPopup("Graph view"))
         fitRequest = GraphEditor::Fit_SelectedNodes;
     if (ImGui::MenuItem("Arrange by dependency"))
     {
-        if (GraphEditing::arrange(document))
+        if (GraphEditing::arrange(document, [](const auto &node) { return GetShaderGraphNodeSize(node).y; }))
         {
             documentChanged = true;
             fitRequest = GraphEditor::Fit_AllNodes;
