@@ -845,7 +845,7 @@ static bool DrawNode(ImDrawList* drawList,
     {
         if ((nodeWidgetsActive || nodeMovingActive) && !inMinimap)
         {
-            if (!node.mSelected)
+            if (options.mStateGraph ? ImGui::IsMouseClicked(0) : !node.mSelected)
             {
                 if (!io.KeyShift)
                 {
@@ -867,6 +867,11 @@ static bool DrawNode(ImDrawList* drawList,
         }
     }
 
+    if (options.mStateGraph)
+    {
+        delegate.CustomDraw(drawList, ImRect(nodeRectangleMin,nodeRectangleMax),nodeIndex,factor);
+        return nodeHovered;
+    }
     const bool currentSelectedNode = node.mSelected;
     const ImU32 node_bg_color = node.mHasPreview ?
         (nodeHovered ? IM_COL32(54,58,66,255) : IM_COL32(42,45,52,255)) :
@@ -1216,7 +1221,9 @@ void Show(Delegate& delegate, const Options& options, ViewState& viewState, bool
 
         delegate.DrawBackground(drawList, offset, viewState.mFactor);
         // Links
-        const LinkIndex hoveredLink = DisplayLinks(
+        const LinkIndex hoveredLink = options.mStateGraph
+            ? delegate.DrawTransitions(drawList,offset,viewState.mFactor,!inMinimap && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+            : DisplayLinks(
             delegate,
             drawList,
             offset,
@@ -1368,7 +1375,7 @@ void Show(Delegate& delegate, const Options& options, ViewState& viewState, bool
         if (!inMinimap && nodeOperation == NO_None && regionRect.Contains(io.MousePos) &&
                 (ImGui::IsMouseClicked(1) /*|| (ImGui::IsWindowFocused() && ImGui::IsKeyPressedMap(ImGuiKey_Tab))*/))
         {
-            delegate.RightClick(nodeOver, inputSlotOver, outputSlotOver);
+            delegate.RightClick(options.mStateGraph ? hoveredNode : nodeOver, inputSlotOver, outputSlotOver);
         }
 
         // Scrolling

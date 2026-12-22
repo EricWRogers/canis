@@ -1,4 +1,5 @@
 #include <Canis/Asset.hpp>
+#include "../src/AnimatorConnections.hpp"
 #include <Canis/Components.hpp>
 
 #include <stdexcept>
@@ -9,6 +10,19 @@ static void Check(bool ok) { if (!ok) throw std::runtime_error("Animator seriali
 
 int main()
 {
+    using Canis::AnimatorConnections::route;
+    const Canis::Vector2 half(110,40), origin(0,0), right(360,0);
+    const auto forward = route(origin,right,half,8,false);
+    const auto reverse = route(right,origin,half,8,false);
+    Check(forward.count == 2 && forward.points[0].x == 110 && forward.points[1].x == 250);
+    Check(forward.distance({180,8}) == 0 && reverse.distance({180,8}) == 16);
+    Check(reverse.points[0].x > reverse.points[1].x);
+    const auto diagonal = route(origin,{300,300},half,0,false);
+    Check(diagonal.count == 2 && std::abs(diagonal.points[0].y-40) < .001f);
+    Check(route(origin,{0,200},half,0,false).points[1].y == 160);
+    Check(route(origin,origin,half,0,true).count == 4);
+    Check(route(origin,{10,0},half,0,false).count == 0);
+
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / ("canis_animator_layers_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".animator");
 

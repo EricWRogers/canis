@@ -551,6 +551,25 @@ selected texture; choosing a preset changes all import settings. Apply saves and
 reloads changed textures, and Revert discards unapplied edits. Selection alone
 does not change files, and texture UUIDs and sprite regions are preserved.
 
+### Animator
+
+Select an `.animator` controller in Assets and open **Animator**. Use **+ State**
+or drop a clip onto the canvas. Right-click a state and choose **Set As Entry**
+to change the orange starting state. Green marks the active state on a bound
+Animator.
+
+Shift-drag from anywhere on a state to another state to create a transition.
+You can also select the source, press **T**, then click the destination.
+**Esc** cancels. Arrows point toward the destination. Opposite transitions
+have separate lines. Hover a line for a summary or click it to edit blending,
+exit time and conditions in the Inspector. **Delete** on the canvas removes
+the selected transition or state.
+
+Use **P** for parameters, **Ctrl+F** to find a state, **F** to frame it and
+**Home** to fit the graph. **View** also offers a local Inspector, grid and
+minimap. The Inspector's **Controller** tab gives access to layers and the
+full controller settings.
+
 ### ShaderGraph
 
 Double-click a `.shadergraph` in **Assets** or choose **Create → Shader Graph**.

@@ -370,6 +370,7 @@ namespace Canis
         void CaptureAnimationLightingPreview();
         void RestoreAnimationLightingPreview();
         void DrawAnimatorWindow();
+        bool DrawAnimatorDetails(AnimatorControllerAsset *controller, bool parameters);
         std::string ResolveRememberedAnimationClipPath() const;
         void RememberLastAnimationClipAssetPath(const std::string &_path);
         void ClearRememberedAnimationClipAssetPathIfMatches(const std::string &_path);

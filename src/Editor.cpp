@@ -1,3 +1,5 @@
+#include "AnimatorConnections.hpp"
+#include <map>
 #include <Canis/EnvironmentPreview.hpp>
 #if CANIS_MCP
 #include "../tools/mcp/Bridge.hpp"
@@ -3502,8 +3504,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         namespace GraphEditor = CanisGraphEditor;
 
         constexpr GraphEditor::NodeIndex kInvalidAnimatorGraphNodeIndex = static_cast<GraphEditor::NodeIndex>(-1);
-        constexpr float kAnimatorGraphNodeWidth = 260.0f;
-        constexpr float kAnimatorGraphNodeHeight = 126.0f;
+        constexpr float kAnimatorGraphNodeWidth = 220.0f;
+        constexpr float kAnimatorGraphNodeHeight = 80.0f;
 
         enum AnimatorGraphTemplateIndex : GraphEditor::TemplateIndex
         {
@@ -3523,6 +3525,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         struct AnimatorGraphViewState
         {
+            int connect=-1, target=-1, shown=-100;
+            bool dragging=false, finish=false, overview=false, parameters=false, details=false, map=false, hadSidebar=false;
+            ImVec2 lastSize{};
+            std::string filter;
             GraphEditor::Options options = {};
             GraphEditor::ViewState viewState = {};
             ImVec2 contextMousePos = ImVec2(0.0f, 0.0f);
@@ -3747,19 +3753,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         GraphEditor::Template GetAnimatorGraphTemplate(GraphEditor::TemplateIndex _index)
         {
-            static const char *inputNames[] = {"In"};
-            static const char *outputNames[] = {"Out"};
-            static ImU32 inputColors[] = {IM_COL32(188, 194, 204, 255)};
-            static ImU32 outputColors[] = {IM_COL32(188, 194, 204, 255)};
-
             GraphEditor::Template graphTemplate{};
-            graphTemplate.mInputCount = 1u;
-            graphTemplate.mInputNames = inputNames;
-            graphTemplate.mInputColors = inputColors;
-            graphTemplate.mOutputCount = 1u;
-            graphTemplate.mOutputNames = outputNames;
-            graphTemplate.mOutputColors = outputColors;
-
             switch (static_cast<AnimatorGraphTemplateIndex>(_index))
             {
                 case AnimatorGraphTemplate_EntryState:
@@ -3796,6 +3790,27 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             return Vector2(localX - _viewState.mPosition.x, localY - _viewState.mPosition.y);
         }
 
+
+        std::string AnimatorConditionLabel(const AnimatorTransitionCondition &c)
+        {
+            std::ostringstream label;
+            label << (c.parameter.empty() ? "Parameter" : c.parameter);
+            switch (c.mode)
+            {
+                case AnimatorConditionMode::IF_TRUE: return label.str()+" is true";
+                case AnimatorConditionMode::IF_FALSE: return label.str()+" is false";
+                case AnimatorConditionMode::TRIGGERED: return label.str()+" triggered";
+                case AnimatorConditionMode::GREATER: label << " > "; break;
+                case AnimatorConditionMode::LESS: label << " < "; break;
+                case AnimatorConditionMode::EQUAL: label << " == "; break;
+                case AnimatorConditionMode::NOT_EQUAL: label << " != "; break;
+            }
+            if (c.value.type == AnimationValueType::INT) label << c.value.intValue;
+            else if (c.value.type == AnimationValueType::BOOL) label << (c.value.boolValue ? "true" : "false");
+            else label << c.value.vector.x;
+            return label.str();
+        }
+
         class AnimatorGraphDelegate final : public GraphEditor::Delegate
         {
         public:
@@ -3804,13 +3819,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 int &_selectedStateIndex,
                 int &_selectedTransitionIndex,
                 bool &_controllerChanged,
-                const std::string &_activeStateName)
+                const std::string &_activeStateName, AnimatorGraphViewState &view)
                 : m_controller(_controller)
                 , m_selectedStateIndex(_selectedStateIndex)
                 , m_selectedTransitionIndex(_selectedTransitionIndex)
                 , m_controllerChanged(_controllerChanged)
                 , m_activeStateName(_activeStateName)
+                , m_view(view)
             {
+                m_links = BuildLinks();
             }
 
             bool AllowedLink(GraphEditor::NodeIndex _from, GraphEditor::NodeIndex _to) override
@@ -3822,6 +3839,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             {
                 if (_selected)
                 {
+                    m_view.overview=false;
                     m_selectedStateIndex = static_cast<int>(_nodeIndex);
                     m_selectedTransitionIndex = -1;
                 }
@@ -3834,6 +3852,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             void MoveSelectedNodes(const ImVec2 _delta) override
             {
+                if (m_view.connect>=0) return;
                 if (m_selectedStateIndex < 0 || m_selectedStateIndex >= static_cast<int>(m_controller.states.size()))
                     return;
 
@@ -3858,10 +3877,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
                 AnimatorState &sourceState = m_controller.states[_sourceNodeIndex];
                 const std::string targetStateName = m_controller.states[_targetNodeIndex].name;
-                for (const AnimatorTransition &transition : sourceState.transitions)
+                m_view.overview=false;
+                m_selectedStateIndex=int(_sourceNodeIndex);
+                for (size_t i=0;i<sourceState.transitions.size();++i)
                 {
-                    if (transition.toState == targetStateName)
+                    if (sourceState.transitions[i].toState == targetStateName)
+                    {
+                        m_selectedTransitionIndex=int(i);
                         return;
+                    }
                 }
 
                 AnimatorTransition transition = {};
@@ -3874,7 +3898,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             void DelLink(GraphEditor::LinkIndex _linkIndex) override
             {
-                const std::vector<AnimatorGraphLinkInfo> links = BuildLinks();
+                const auto &links = Links();
                 if (_linkIndex >= links.size())
                     return;
 
@@ -3902,18 +3926,19 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             void SelectLink(GraphEditor::LinkIndex _linkIndex) override
             {
-                const std::vector<AnimatorGraphLinkInfo> links = BuildLinks();
+                const auto &links = Links();
                 if (_linkIndex >= links.size())
                     return;
 
                 const AnimatorGraphLinkInfo &linkInfo = links[_linkIndex];
+                m_view.overview=false;
                 m_selectedStateIndex = linkInfo.fromStateIndex;
                 m_selectedTransitionIndex = linkInfo.transitionIndex;
             }
 
             bool IsLinkSelected(GraphEditor::LinkIndex _linkIndex) const override
             {
-                const std::vector<AnimatorGraphLinkInfo> links = BuildLinks();
+                const auto &links = Links();
                 if (_linkIndex >= links.size())
                     return false;
 
@@ -3923,54 +3948,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     m_selectedTransitionIndex == linkInfo.transitionIndex;
             }
 
-            void CustomDraw(ImDrawList *_drawList, ImRect _rectangle, GraphEditor::NodeIndex _nodeIndex, float) override
-            {
-                if (_nodeIndex >= m_controller.states.size())
-                    return;
-
-                const AnimatorState &state = m_controller.states[_nodeIndex];
-                const std::string clipPath = AssetManager::ResolvePath(state.clip);
-                const std::string motionPath =
-                    state.modelPath.empty() ? clipPath : state.modelPath;
-                std::string clipLabel = motionPath.empty()
-                    ? "[ no motion ]"
-                    : std::filesystem::path(motionPath).stem().string();
-                if (!motionPath.empty())
-                {
-                    if (MetaFileAsset *meta = AssetManager::GetMetaFile(motionPath))
-                        clipLabel = meta->name;
-                }
-
-                const bool isEntryState = m_controller.entryState == state.name;
-                const bool isActiveState = !m_activeStateName.empty() && m_activeStateName == state.name;
-
-                // Preserve complete rows as the graph zooms out. The title
-                // tooltip and sidebar still expose the full state details.
-                const float rows = 3.f + isEntryState + isActiveState;
-                const float lineHeight = std::min(ImGui::GetFontSize() + 3.f, (_rectangle.GetHeight() - 4.f) / rows);
-                const float textSize = std::max(10.f, lineHeight - 2.f);
-                ImVec2 cursor(_rectangle.Min.x + 4.f, _rectangle.Min.y + 2.f);
-                const ImVec4 clipRect(_rectangle.Min.x, _rectangle.Min.y, _rectangle.Max.x, _rectangle.Max.y);
-                auto drawLine = [&](const std::string &_text, ImU32 _color) -> void
-                {
-                    if (cursor.y + textSize > _rectangle.Max.y) return;
-                    const ImVec2 shadowPos(cursor.x + 1.0f, cursor.y + 1.0f);
-                    _drawList->AddText(ImGui::GetFont(), textSize, shadowPos, IM_COL32(0, 0, 0, 180), _text.c_str(), nullptr, 0.0f, &clipRect);
-                    _drawList->AddText(ImGui::GetFont(), textSize, cursor, _color, _text.c_str(), nullptr, 0.0f, &clipRect);
-                    cursor.y += std::max(lineHeight, textSize + 1.f);
-                };
-
-                drawLine(
-                    (state.modelPath.empty() ? std::string{} : std::string("3D: ")) + clipLabel,
-                    IM_COL32(236, 238, 244, 255));
-                drawLine(std::string("Speed ") + std::to_string(state.speed).substr(0, 4) + (state.loop ? "  Loop" : "  Once"), IM_COL32(186, 198, 215, 255));
-                if (isEntryState)
-                    drawLine("Entry State", IM_COL32(186, 255, 208, 255));
-                if (isActiveState)
-                    drawLine("Live State", IM_COL32(255, 230, 174, 255));
-                drawLine(std::to_string(state.transitions.size()) + " transition(s)", IM_COL32(166, 174, 188, 255));
-            }
-
+#include "AnimatorCanvas.inl"
             const char *GetNodeTitleTooltip(GraphEditor::NodeIndex _nodeIndex) override
             {
                 if (_nodeIndex >= m_controller.states.size())
@@ -3995,7 +3973,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             {
                 m_contextNodeIndex = _nodeIndex;
                 if (_nodeIndex < m_controller.states.size())
+                {
+                    m_view.overview=false;
+                    m_selectedTransitionIndex=-1;
                     m_selectedStateIndex = static_cast<int>(_nodeIndex);
+                }
                 m_contextMenuRequested = true;
                 m_contextMenuScreenPos = ImGui::GetMousePos();
             }
@@ -4043,12 +4025,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             const size_t GetLinkCount() override
             {
-                return BuildLinks().size();
+                return Links().size();
             }
 
             const GraphEditor::Link GetLink(GraphEditor::LinkIndex _index) override
             {
-                return BuildLinks()[_index].graphLink;
+                return Links()[_index].graphLink;
             }
 
             bool ConsumeContextMenuRequest(ImVec2 &_screenPos)
@@ -4070,13 +4052,18 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             std::vector<AnimatorGraphLinkInfo> BuildLinks() const
             {
                 std::vector<AnimatorGraphLinkInfo> links = {};
+                std::unordered_map<std::string,int> indices;
+                for (size_t i=0;i<m_controller.states.size();++i)
+                    indices.emplace(m_controller.states[i].name,int(i));
                 for (std::size_t stateIndex = 0; stateIndex < m_controller.states.size(); ++stateIndex)
                 {
                     const AnimatorState &state = m_controller.states[stateIndex];
                     for (std::size_t transitionIndex = 0; transitionIndex < state.transitions.size(); ++transitionIndex)
                     {
                         const AnimatorTransition &transition = state.transitions[transitionIndex];
-                        const int targetStateIndex = FindAnimatorStateIndex(m_controller, transition.toState);
+                        auto found=indices.find(transition.toState);
+                        if (found==indices.end()) continue;
+                        const int targetStateIndex=found->second;
                         if (targetStateIndex < 0)
                             continue;
 
@@ -4099,7 +4086,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             int &m_selectedStateIndex;
             int &m_selectedTransitionIndex;
             bool &m_controllerChanged;
-            const std::string &m_activeStateName;
+            std::string m_activeStateName;
+            AnimatorGraphViewState &m_view;
+            std::vector<AnimatorGraphLinkInfo> m_links;
+            const std::vector<AnimatorGraphLinkInfo> &Links() const { return m_links; }
             GraphEditor::NodeIndex m_contextNodeIndex = kInvalidAnimatorGraphNodeIndex;
             bool m_contextMenuRequested = false;
             ImVec2 m_contextMenuScreenPos = ImVec2(0.0f, 0.0f);
@@ -13654,12 +13644,28 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (controller == nullptr)
             return false;
 
-        DrawEditorAssetHeading(meta->name, controllerPath);
-        ImGui::Separator();
-
-        if (ImGui::Button("Open In Animator Window"))
-            m_animatorStatePath = controllerPath;
-
+        auto &view = g_animatorGraphViewStates[controllerPath];
+        if (m_animatorStatePath == controllerPath && m_showAnimatorPanel && view.shown >= ImGui::GetFrameCount()-1)
+        {
+            if (ImGui::Selectable("Selection", !view.overview, 0, ImVec2(95,0))) view.overview=false;
+            ImGui::SameLine();
+            if (ImGui::Selectable("Controller", view.overview, 0, ImVec2(105,0))) view.overview=true;
+            if (!view.overview)
+            {
+                if (DrawAnimatorDetails(controller,false)) controller->Save();
+                return true;
+            }
+        }
+        else
+        {
+            DrawEditorAssetHeading(meta->name, controllerPath);
+            if (ImGui::Button("Open Animator"))
+            {
+                m_showAnimatorPanel=true;
+                m_animatorStatePath=controllerPath;
+                ImGui::SetWindowFocus("Animator");
+            }
+        }
         bool dirty = false;
         dirty = EnsureAnimatorStateLayout(*controller) || dirty;
 
@@ -14284,6 +14290,388 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         return true;
     }
 
+    bool Editor::DrawAnimatorDetails(AnimatorControllerAsset *controller, bool parameters)
+    {
+        namespace fs = std::filesystem;
+        bool dirty=false;
+        if (parameters)
+        {
+            ImGui::SeparatorText("Parameters");
+            for (std::size_t parameterIndex = 0; parameterIndex < controller->parameters.size(); ++parameterIndex)
+            {
+                AnimatorParameterDefinition &parameter = controller->parameters[parameterIndex];
+                ImGui::PushID(static_cast<int>(parameterIndex));
+                if (ImGui::TreeNodeEx("##parameter", 0, "%s", parameter.name.empty() ? "Parameter" : parameter.name.c_str()))
+                {
+                    char nameBuffer[128] = {};
+                    std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
+                    if (ImGui::InputText(AnimationPropertyLabel("Name").c_str(), nameBuffer, sizeof(nameBuffer)))
+                    {
+                        const std::string previousName = parameter.name;
+                        parameter.name = nameBuffer;
+                        RenameAnimatorParameterReferences(*controller, previousName, parameter.name);
+                        dirty = true;
+                    }
+
+                    int typeIndex = static_cast<int>(parameter.type);
+                    const char *typeLabels[] = {"Float", "Int", "Bool", "Trigger"};
+                    if (ImGui::Combo(AnimationPropertyLabel("Type").c_str(), &typeIndex, typeLabels, IM_ARRAYSIZE(typeLabels)))
+                    {
+                        parameter.type = static_cast<AnimatorParameterType>(std::clamp(typeIndex, 0, 3));
+                        parameter.defaultValue = MakeDefaultAnimatorParameterValue(parameter.type);
+                        ResetAnimatorParameterReferenceValues(*controller, parameter.name, parameter.type);
+                        dirty = true;
+                    }
+
+                    if (parameter.type != AnimatorParameterType::TRIGGER)
+                        dirty = DrawAnimationValueEditor("Default Value", parameter.defaultValue) || dirty;
+
+                    if (ImGui::SmallButton("Delete Parameter"))
+                    {
+                        RemoveAnimatorParameterReferences(*controller, parameter.name);
+                        controller->parameters.erase(controller->parameters.begin() + static_cast<long>(parameterIndex));
+                        dirty = true;
+                        ImGui::TreePop();
+                        ImGui::PopID();
+                        break;
+                    }
+
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+
+            if (ImGui::Button("Add Parameter"))
+            {
+                AnimatorParameterDefinition parameter = {};
+                parameter.name = "Parameter";
+                for (int i=2; std::any_of(controller->parameters.begin(),controller->parameters.end(),
+                    [&](const auto &p){ return p.name==parameter.name; }); ++i)
+                    parameter.name="Parameter "+std::to_string(i);
+                parameter.type = AnimatorParameterType::FLOAT;
+                parameter.defaultValue = AnimationValue::Float(0.0f);
+                controller->parameters.push_back(parameter);
+                dirty = true;
+            }
+            return dirty;
+        }
+        if (m_animatorSelectedState < 0 || m_animatorSelectedState >= static_cast<int>(controller->states.size()))
+        {
+            ImGui::TextDisabled("Click a node in the graph to edit it.");
+        }
+        else
+        {
+            AnimatorState &state = controller->states[static_cast<std::size_t>(m_animatorSelectedState)];
+
+            if (m_animatorSelectedTransition >= int(state.transitions.size())) m_animatorSelectedTransition=-1;
+            if (m_animatorSelectedTransition<0)
+            {
+                ImGui::SeparatorText("State");
+                char stateNameBuffer[128] = {};
+                std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", state.name.c_str());
+                if (ImGui::InputText(AnimationPropertyLabel("State Name").c_str(), stateNameBuffer, sizeof(stateNameBuffer)))
+                {
+                    std::string renamedState = stateNameBuffer;
+                    if (renamedState.empty())
+                        renamedState = "State";
+                    if (renamedState != state.name)
+                    {
+                        const std::string previousName = state.name;
+                        renamedState = MakeUniqueAnimatorStateName(*controller, renamedState);
+                        state.name = renamedState;
+                        RenameAnimatorStateReferences(*controller, previousName, state.name);
+                        dirty = true;
+                    }
+                }
+
+                if (DrawAnimatorModelMotionField(*this,
+                        "3D Motion",
+                        "animator_window_state_model",
+                        state.modelPath))
+                {
+                    dirty = true;
+                }
+
+                if (!state.modelPath.empty())
+                {
+                    ModelAsset* stateModel =
+                        AssetManager::GetModel(AssetManager::LoadModel(state.modelPath));
+                    const int animationCount =
+                        stateModel != nullptr ? stateModel->GetAnimationCount() : 0;
+                    if (animationCount <= 0)
+                    {
+                        ImGui::TextColored(
+                            ImVec4(1.0f, 0.55f, 0.4f, 1.0f),
+                            "This model contains no animations.");
+                    }
+                    else
+                    {
+                        state.modelAnimationIndex = std::clamp(
+                            state.modelAnimationIndex,
+                            0,
+                            animationCount - 1);
+                        std::string animationLabel =
+                            stateModel->GetAnimationName(state.modelAnimationIndex);
+                        if (animationLabel.empty())
+                            animationLabel =
+                                "Animation " + std::to_string(state.modelAnimationIndex);
+                        if (ImGui::BeginCombo(AnimationPropertyLabel("Animation").c_str(), animationLabel.c_str()))
+                        {
+                            for (int animationIndex = 0;
+                                 animationIndex < animationCount;
+                                 ++animationIndex)
+                            {
+                                std::string candidateLabel =
+                                    stateModel->GetAnimationName(animationIndex);
+                                if (candidateLabel.empty())
+                                    candidateLabel =
+                                        "Animation " + std::to_string(animationIndex);
+                                if (ImGui::Selectable(
+                                        candidateLabel.c_str(),
+                                        state.modelAnimationIndex == animationIndex))
+                                {
+                                    state.modelAnimationIndex = animationIndex;
+                                    dirty = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                }
+
+                AnimationClipAssetHandle previousClip = state.clip;
+                InputAnimationClipAsset(
+                    "Property Clip",
+                    "animator_window_state_clip",
+                    state.clip);
+                if (AnimationClipAssetHandleChanged(previousClip, state.clip))
+                    dirty = true;
+
+                const std::string stateClipPath =
+                    AssetManager::ResolvePath(state.clip);
+                if (state.modelPath.empty() && !stateClipPath.empty())
+                {
+                    if (ImGui::SmallButton("Open Clip In Animation Window"))
+                    {
+                        m_animationClipStatePath = stateClipPath;
+                        RememberLastAnimationClipAssetPath(stateClipPath);
+                    }
+                }
+
+                if (ImGui::Checkbox(AnimationPropertyLabel("Loop").c_str(), &state.loop))
+                    dirty = true;
+                if (ImGui::InputFloat(AnimationPropertyLabel("Speed").c_str(), &state.speed, 0.0f, 0.0f, "%.3f"))
+                    dirty = true;
+                if (ImGui::BeginCombo(
+                        AnimationPropertyLabel("Speed Multiplier").c_str(),
+                        state.speedParameter.empty()
+                            ? "[ none ]"
+                            : state.speedParameter.c_str()))
+                {
+                    if (ImGui::Selectable("[ none ]", state.speedParameter.empty()))
+                    {
+                        state.speedParameter.clear();
+                        dirty = true;
+                    }
+                    for (const AnimatorParameterDefinition& parameter :
+                         controller->parameters)
+                    {
+                        if (parameter.type != AnimatorParameterType::FLOAT)
+                            continue;
+                        if (ImGui::Selectable(
+                                parameter.name.c_str(),
+                                parameter.name == state.speedParameter))
+                        {
+                            state.speedParameter = parameter.name;
+                            dirty = true;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                if (!state.modelPath.empty())
+                {
+                    if (ImGui::InputFloat3(
+                            AnimationPropertyLabel("Lock Root Motion XYZ").c_str(),
+                            &state.rootMotionMask.x,
+                            "%.2f"))
+                    {
+                        state.rootMotionMask = glm::clamp(
+                            state.rootMotionMask,
+                            Vector3(0.0f),
+                            Vector3(1.0f));
+                        dirty = true;
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("1 locks authored root translation on that axis; 0 keeps it.");
+                }
+
+                bool isEntryState = controller->entryState == state.name;
+                if (ImGui::Checkbox(AnimationPropertyLabel("Entry State").c_str(), &isEntryState))
+                {
+                    if (isEntryState)
+                        controller->entryState = state.name;
+                    else if (controller->entryState == state.name)
+                        controller->entryState.clear();
+                    dirty = true;
+                }
+
+                ImGui::SeparatorText("Transitions");
+                for (std::size_t transitionIndex = 0; transitionIndex < state.transitions.size(); ++transitionIndex)
+                {
+                    const AnimatorTransition &transition = state.transitions[transitionIndex];
+                    std::string label = "To " + (transition.toState.empty() ? std::string("[ none ]") : transition.toState);
+                    if (!transition.conditions.empty())
+                        label += "    " + AnimatorConditionLabel(transition.conditions.front());
+                    label += "##transition" + std::to_string(transitionIndex);
+                    if (ImGui::Selectable(label.c_str(), m_animatorSelectedTransition == static_cast<int>(transitionIndex)))
+                        m_animatorSelectedTransition = static_cast<int>(transitionIndex);
+                }
+
+                if (ImGui::Button("+ Transition"))
+                {
+                    auto &v=g_animatorGraphViewStates[m_animatorStatePath];
+                    v.connect=m_animatorSelectedState;
+                    v.dragging=false;
+                }
+            }
+            else
+            {
+                if (ImGui::SmallButton("< State")) { m_animatorSelectedTransition=-1; return dirty; }
+                ImGui::SeparatorText("Transition");
+                AnimatorTransition &transition = state.transitions[static_cast<std::size_t>(m_animatorSelectedTransition)];
+                ImGui::TextWrapped(
+                    "%s -> %s",
+                    state.name.c_str(),
+                    transition.toState.empty() ? "[ none ]" : transition.toState.c_str());
+
+                if (ImGui::BeginCombo(AnimationPropertyLabel("To State").c_str(), transition.toState.empty() ? "[ none ]" : transition.toState.c_str()))
+                {
+                    for (const AnimatorState &candidateState : controller->states)
+                    {
+                        if (candidateState.name == state.name)
+                            continue;
+
+                        const bool selected = candidateState.name == transition.toState;
+                        if (ImGui::Selectable(candidateState.name.c_str(), selected))
+                        {
+                            transition.toState = candidateState.name;
+                            dirty = true;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+
+                if (ImGui::Checkbox(AnimationPropertyLabel("Has Exit Time").c_str(), &transition.hasExitTime))
+                    dirty = true;
+                if (transition.hasExitTime && ImGui::InputFloat(AnimationPropertyLabel("Exit Time Normalized").c_str(), &transition.exitTimeNormalized, 0.0f, 0.0f, "%.3f"))
+                {
+                    transition.exitTimeNormalized = std::clamp(transition.exitTimeNormalized, 0.0f, 1.0f);
+                    dirty = true;
+                }
+                if (ImGui::InputFloat(
+                        AnimationPropertyLabel("Blend Duration").c_str(),
+                        &transition.duration,
+                        0.01f,
+                        0.05f,
+                        "%.3f s"))
+                {
+                    transition.duration = std::max(transition.duration, 0.0f);
+                    dirty = true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Time in seconds spent crossfading from the source animation to the destination.");
+                if (ImGui::Checkbox(
+                        AnimationPropertyLabel("Match Loop Phase").c_str(),
+                        &transition.preserveNormalizedTime))
+                {
+                    dirty = true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Preserves normalized time when entering a looping state.");
+
+                ImGui::SeparatorText("Conditions");
+                for (std::size_t conditionIndex = 0; conditionIndex < transition.conditions.size(); ++conditionIndex)
+                {
+                    AnimatorTransitionCondition &condition = transition.conditions[conditionIndex];
+                    ImGui::PushID(static_cast<int>(conditionIndex));
+                    if (ImGui::TreeNodeEx("##condition", ImGuiTreeNodeFlags_DefaultOpen, "%s", AnimatorConditionLabel(condition).c_str()))
+                    {
+                        if (ImGui::BeginCombo(AnimationPropertyLabel("Parameter").c_str(), condition.parameter.empty() ? "[ none ]" : condition.parameter.c_str()))
+                        {
+                            for (const AnimatorParameterDefinition &parameter : controller->parameters)
+                            {
+                                const bool selected = parameter.name == condition.parameter;
+                                if (ImGui::Selectable(parameter.name.c_str(), selected))
+                                {
+                                    condition.parameter = parameter.name;
+                                    condition.value = parameter.defaultValue.type == AnimationValueType::NONE
+                                        ? MakeDefaultAnimatorParameterValue(parameter.type)
+                                        : parameter.defaultValue;
+                                    dirty = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+
+                        int modeIndex = static_cast<int>(condition.mode);
+                        const char *modeLabels[] = {"Greater", "Less", "Equal", "Not Equal", "If True", "If False", "Triggered"};
+                        if (ImGui::Combo(AnimationPropertyLabel("Mode").c_str(), &modeIndex, modeLabels, IM_ARRAYSIZE(modeLabels)))
+                        {
+                            condition.mode = static_cast<AnimatorConditionMode>(std::clamp(modeIndex, 0, 6));
+                            dirty = true;
+                        }
+
+                        const bool allowValue =
+                            condition.mode != AnimatorConditionMode::IF_TRUE &&
+                            condition.mode != AnimatorConditionMode::IF_FALSE &&
+                            condition.mode != AnimatorConditionMode::TRIGGERED;
+                        if (allowValue)
+                        {
+                            const AnimatorParameterType parameterType = FindAnimatorParameterType(*controller, condition.parameter);
+                            if (condition.value.type == AnimationValueType::NONE)
+                                condition.value = MakeDefaultAnimatorParameterValue(parameterType);
+                            dirty = DrawAnimationValueEditor("Value", condition.value) || dirty;
+                        }
+
+                        if (ImGui::SmallButton("Delete Condition"))
+                        {
+                            transition.conditions.erase(transition.conditions.begin() + static_cast<long>(conditionIndex));
+                            dirty = true;
+                            ImGui::TreePop();
+                            ImGui::PopID();
+                            break;
+                        }
+
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+
+                if (ImGui::Button("Add Condition"))
+                {
+                    AnimatorTransitionCondition condition = {};
+                    if (!controller->parameters.empty())
+                    {
+                        condition.parameter = controller->parameters.front().name;
+                        condition.value = controller->parameters.front().defaultValue.type == AnimationValueType::NONE
+                            ? MakeDefaultAnimatorParameterValue(controller->parameters.front().type)
+                            : controller->parameters.front().defaultValue;
+                    }
+                    transition.conditions.push_back(condition);
+                    dirty = true;
+                }
+
+                if (ImGui::SmallButton("Delete Transition"))
+                {
+                    state.transitions.erase(state.transitions.begin() + m_animatorSelectedTransition);
+                    m_animatorSelectedTransition=-1;
+                    dirty = true;
+                }
+            }
+        }
+        return dirty;
+    }
+
     void Editor::DrawAnimatorWindow()
     {
         namespace fs = std::filesystem;
@@ -14308,6 +14696,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         if (previousAnimatorPath != m_animatorStatePath)
         {
+            if (!previousAnimatorPath.empty()) g_animatorGraphViewStates[previousAnimatorPath].connect=-1;
             m_animatorSelectedState = -1;
             m_animatorSelectedTransition = -1;
         }
@@ -14325,6 +14714,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::PushTextWrapPos(0);
             ImGui::TextDisabled("Edit states and transitions here. Use Animation to edit clips.");
             ImGui::PopTextWrapPos();
+            for (const auto &path : m_assetPaths)
+                if (path.ends_with(".animator") && ImGui::Selectable(path.c_str()))
+                    SelectAsset(path,false,false);
             ImGui::End();
             return;
         }
@@ -14376,59 +14768,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (controllerLabel.empty())
             controllerLabel = fs::path(controllerPath).stem().string();
 
-        ImGui::Text("Controller: %s", controllerLabel.c_str());
-        if (boundAnimator != nullptr)
-        {
-            ImGui::SameLine();
-            ImGui::TextDisabled("| Bound to %s", selectedEntity->GetName().c_str());
-        }
-
-        ImGui::SetItemTooltip("%s", controllerPath.c_str());
-        if (boundAnimator != nullptr)
-        {
-            ImGui::Text(
-                "Runtime: %s @ %.3fs",
-                boundAnimator->currentState.empty() ? "[ none ]" : boundAnimator->currentState.c_str(),
-                boundAnimator->time);
-        }
-
-        if (selectedEntity != nullptr)
-        {
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Assign To Selected Entity"))
-            {
-                if (!selectedEntity->HasComponent<Animator>())
-                    selectedEntity->AddComponent<Animator>();
-
-                Animator &animator = selectedEntity->GetComponent<Animator>();
-                animator.controller = MakeAnimatorControllerAssetHandleFromPath(controllerPath);
-                NotifySceneChanged();
-                animator.playing = true;
-                boundAnimator = &animator;
-            }
-        }
-
-        ImGui::SameLine();
-        bool fitGraphRequested = ImGui::SmallButton("Fit Graph");
-        ImGui::Separator();
-
-        const ImGuiStyle &style = ImGui::GetStyle();
-        const ImVec2 availableSize = ImGui::GetContentRegionAvail();
-        const float sidebarWidth = std::clamp(availableSize.x * .42f, 240.0f, 360.0f);
-        ImVec2 graphAreaSize(
-            std::max(120.0f, availableSize.x - sidebarWidth - style.ItemSpacing.x),
-            availableSize.y);
-
-        AnimatorGraphViewState &viewState = g_animatorGraphViewStates[controllerPath];
-        viewState.options.mDrawIONameOnHover = false;
-        viewState.options.mDrawIONameInsideNode = true;
-        viewState.options.mNodeSlotRadius = 7.0f;
-        viewState.options.mLineThickness = 2.5f;
-        viewState.options.mDrawLinkArrows = true;
-        viewState.options.mLinkArrowSize = 7.5f;
-        viewState.options.mLinksSelectable = true;
-        GraphEditor::FitOnScreen fitRequest = fitGraphRequested || !viewState.fitted ? GraphEditor::Fit_AllNodes : GraphEditor::Fit_None;
-        viewState.fitted = true;
+#include "AnimatorToolbar.inl"
 
         ImGui::BeginChild("##animator_graph", graphAreaSize, true);
 
@@ -14436,34 +14776,34 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
         const ImRect canvasRect(canvasScreenPos, ImVec2(canvasScreenPos.x + canvasSize.x, canvasScreenPos.y + canvasSize.y));
         const bool graphWindowHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
-        const int selectedStateBeforeGraph = m_animatorSelectedState;
-        const int selectedTransitionBeforeGraph = m_animatorSelectedTransition;
         AnimatorGraphDelegate delegate(
             *controller,
             m_animatorSelectedState,
             m_animatorSelectedTransition,
             dirty,
-            (boundAnimator != nullptr) ? boundAnimator->currentState : std::string{});
+            (boundAnimator != nullptr) ? boundAnimator->currentState : std::string{}, viewState);
         GraphEditor::Show(delegate, viewState.options, viewState.viewState, true, &fitRequest);
-        const bool selectedTransitionFromGraph =
-            m_animatorSelectedTransition >= 0 &&
-            (m_animatorSelectedState != selectedStateBeforeGraph ||
-             m_animatorSelectedTransition != selectedTransitionBeforeGraph);
-
+        delegate.FinishConnection();
         const bool removeSelectedWithKeyboard =
             ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
             !ImGui::GetIO().WantTextInput &&
             !ImGui::IsAnyItemActive() &&
             !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
             ImGui::IsKeyPressed(ImGuiKey_Delete, false);
-        if (removeSelectedWithKeyboard &&
-            RemoveAnimatorStateAtIndex(
-                *controller,
-                m_animatorSelectedState,
-                m_animatorSelectedState,
-                m_animatorSelectedTransition))
+        if (removeSelectedWithKeyboard && m_animatorSelectedState>=0 && m_animatorSelectedState<int(controller->states.size()))
         {
-            dirty = true;
+            viewState.connect=-1;
+            auto &edges=controller->states[m_animatorSelectedState].transitions;
+            if (m_animatorSelectedTransition>=0)
+            {
+                if (m_animatorSelectedTransition<int(edges.size()))
+                {
+                    edges.erase(edges.begin()+m_animatorSelectedTransition);
+                    dirty=true;
+                }
+                m_animatorSelectedTransition=-1;
+            }
+            else dirty |= RemoveAnimatorStateAtIndex(*controller,m_animatorSelectedState,m_animatorSelectedState,m_animatorSelectedTransition);
         }
 
         if (ImGui::BeginDragDropTargetCustom(canvasRect, ImGui::GetID("AnimatorGraphDropTarget")))
@@ -14547,6 +14887,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             {
                 AnimatorState &state = controller->states[static_cast<std::size_t>(contextStateIndex)];
 
+                if (ImGui::MenuItem("Make Transition","T"))
+                {
+                    viewState.connect=contextStateIndex;
+                    viewState.dragging=false;
+                }
                 if (ImGui::MenuItem("Set As Entry"))
                 {
                     controller->entryState = state.name;
@@ -14557,7 +14902,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 {
                     AnimatorState duplicateState = state;
                     duplicateState.name = MakeUniqueAnimatorStateName(*controller, state.name);
-                    duplicateState.editorPosition = state.editorPosition + Vector2(42.0f, 36.0f);
+                    duplicateState.editorPosition = state.editorPosition + Vector2(0.0f, kAnimatorGraphNodeHeight + 30.0f);
                     controller->states.push_back(duplicateState);
                     m_animatorSelectedState = static_cast<int>(controller->states.size()) - 1;
                     m_animatorSelectedTransition = -1;
@@ -14641,398 +14986,19 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         ImGui::EndChild();
 
-        ImGui::SameLine();
-        ImGui::BeginChild("##animator_sidebar", ImVec2(0.0f, 0.0f), true);
-
-        if (EditorSectionHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+        if (sidebar)
         {
-            for (std::size_t parameterIndex = 0; parameterIndex < controller->parameters.size(); ++parameterIndex)
+            if (split) ImGui::SameLine();
+            ImGui::BeginChild("##animator_sidebar",ImVec2(0,0),true);
+            if (!external || viewState.details)
             {
-                AnimatorParameterDefinition &parameter = controller->parameters[parameterIndex];
-                ImGui::PushID(static_cast<int>(parameterIndex));
-                if (ImGui::TreeNode(parameter.name.empty() ? "Parameter" : parameter.name.c_str()))
-                {
-                    char nameBuffer[128] = {};
-                    std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
-                    if (ImGui::InputText(AnimationPropertyLabel("name").c_str(), nameBuffer, sizeof(nameBuffer)))
-                    {
-                        const std::string previousName = parameter.name;
-                        parameter.name = nameBuffer;
-                        RenameAnimatorParameterReferences(*controller, previousName, parameter.name);
-                        dirty = true;
-                    }
-
-                    int typeIndex = static_cast<int>(parameter.type);
-                    const char *typeLabels[] = {"Float", "Int", "Bool", "Trigger"};
-                    if (ImGui::Combo(AnimationPropertyLabel("type").c_str(), &typeIndex, typeLabels, IM_ARRAYSIZE(typeLabels)))
-                    {
-                        parameter.type = static_cast<AnimatorParameterType>(std::clamp(typeIndex, 0, 3));
-                        parameter.defaultValue = MakeDefaultAnimatorParameterValue(parameter.type);
-                        ResetAnimatorParameterReferenceValues(*controller, parameter.name, parameter.type);
-                        dirty = true;
-                    }
-
-                    if (parameter.type != AnimatorParameterType::TRIGGER)
-                        dirty = DrawAnimationValueEditor("defaultValue", parameter.defaultValue) || dirty;
-
-                    if (ImGui::SmallButton("Delete Parameter"))
-                    {
-                        RemoveAnimatorParameterReferences(*controller, parameter.name);
-                        controller->parameters.erase(controller->parameters.begin() + static_cast<long>(parameterIndex));
-                        dirty = true;
-                        ImGui::TreePop();
-                        ImGui::PopID();
-                        break;
-                    }
-
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
+                if (ImGui::Selectable("Selection",!viewState.parameters,0,ImVec2(95,0))) viewState.parameters=false;
+                ImGui::SameLine();
+                if (ImGui::Selectable("Parameters",viewState.parameters,0,ImVec2(105,0))) viewState.parameters=true;
             }
-
-            if (ImGui::Button("Add Parameter"))
-            {
-                AnimatorParameterDefinition parameter = {};
-                parameter.name = "Parameter";
-                parameter.type = AnimatorParameterType::FLOAT;
-                parameter.defaultValue = AnimationValue::Float(0.0f);
-                controller->parameters.push_back(parameter);
-                dirty = true;
-            }
+            dirty |= DrawAnimatorDetails(controller,viewState.parameters);
+            ImGui::EndChild();
         }
-
-        ImGui::Separator();
-        ImGui::TextUnformatted("Selected State");
-        if (m_animatorSelectedState < 0 || m_animatorSelectedState >= static_cast<int>(controller->states.size()))
-        {
-            ImGui::TextDisabled("Click a node in the graph to edit it.");
-        }
-        else
-        {
-            AnimatorState &state = controller->states[static_cast<std::size_t>(m_animatorSelectedState)];
-
-            char stateNameBuffer[128] = {};
-            std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", state.name.c_str());
-            if (ImGui::InputText(AnimationPropertyLabel("State Name").c_str(), stateNameBuffer, sizeof(stateNameBuffer)))
-            {
-                std::string renamedState = stateNameBuffer;
-                if (renamedState.empty())
-                    renamedState = "State";
-                if (renamedState != state.name)
-                {
-                    const std::string previousName = state.name;
-                    renamedState = MakeUniqueAnimatorStateName(*controller, renamedState);
-                    state.name = renamedState;
-                    RenameAnimatorStateReferences(*controller, previousName, state.name);
-                    dirty = true;
-                }
-            }
-
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextDisabled("3D motion takes priority over a property clip.");
-            ImGui::PopTextWrapPos();
-            if (DrawAnimatorModelMotionField(*this,
-                    "3D Motion",
-                    "animator_window_state_model",
-                    state.modelPath))
-            {
-                dirty = true;
-            }
-
-            if (!state.modelPath.empty())
-            {
-                ModelAsset* stateModel =
-                    AssetManager::GetModel(AssetManager::LoadModel(state.modelPath));
-                const int animationCount =
-                    stateModel != nullptr ? stateModel->GetAnimationCount() : 0;
-                if (animationCount <= 0)
-                {
-                    ImGui::TextColored(
-                        ImVec4(1.0f, 0.55f, 0.4f, 1.0f),
-                        "This model contains no animations.");
-                }
-                else
-                {
-                    state.modelAnimationIndex = std::clamp(
-                        state.modelAnimationIndex,
-                        0,
-                        animationCount - 1);
-                    std::string animationLabel =
-                        stateModel->GetAnimationName(state.modelAnimationIndex);
-                    if (animationLabel.empty())
-                        animationLabel =
-                            "Animation " + std::to_string(state.modelAnimationIndex);
-                    if (ImGui::BeginCombo(AnimationPropertyLabel("Animation").c_str(), animationLabel.c_str()))
-                    {
-                        for (int animationIndex = 0;
-                             animationIndex < animationCount;
-                             ++animationIndex)
-                        {
-                            std::string candidateLabel =
-                                stateModel->GetAnimationName(animationIndex);
-                            if (candidateLabel.empty())
-                                candidateLabel =
-                                    "Animation " + std::to_string(animationIndex);
-                            if (ImGui::Selectable(
-                                    candidateLabel.c_str(),
-                                    state.modelAnimationIndex == animationIndex))
-                            {
-                                state.modelAnimationIndex = animationIndex;
-                                dirty = true;
-                            }
-                        }
-                        ImGui::EndCombo();
-                    }
-                }
-            }
-
-            AnimationClipAssetHandle previousClip = state.clip;
-            InputAnimationClipAsset(
-                "Property Clip",
-                "animator_window_state_clip",
-                state.clip);
-            if (AnimationClipAssetHandleChanged(previousClip, state.clip))
-                dirty = true;
-
-            const std::string stateClipPath =
-                AssetManager::ResolvePath(state.clip);
-            if (state.modelPath.empty() && !stateClipPath.empty())
-            {
-                if (ImGui::SmallButton("Open Clip In Animation Window"))
-                {
-                    m_animationClipStatePath = stateClipPath;
-                    RememberLastAnimationClipAssetPath(stateClipPath);
-                }
-            }
-
-            if (ImGui::Checkbox(AnimationPropertyLabel("Loop").c_str(), &state.loop))
-                dirty = true;
-            if (ImGui::InputFloat(AnimationPropertyLabel("Speed").c_str(), &state.speed, 0.0f, 0.0f, "%.3f"))
-                dirty = true;
-            if (ImGui::BeginCombo(
-                    AnimationPropertyLabel("Speed Multiplier").c_str(),
-                    state.speedParameter.empty()
-                        ? "[ none ]"
-                        : state.speedParameter.c_str()))
-            {
-                if (ImGui::Selectable("[ none ]", state.speedParameter.empty()))
-                {
-                    state.speedParameter.clear();
-                    dirty = true;
-                }
-                for (const AnimatorParameterDefinition& parameter :
-                     controller->parameters)
-                {
-                    if (parameter.type != AnimatorParameterType::FLOAT)
-                        continue;
-                    if (ImGui::Selectable(
-                            parameter.name.c_str(),
-                            parameter.name == state.speedParameter))
-                    {
-                        state.speedParameter = parameter.name;
-                        dirty = true;
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            if (!state.modelPath.empty())
-            {
-                if (ImGui::InputFloat3(
-                        AnimationPropertyLabel("Lock Root Motion XYZ").c_str(),
-                        &state.rootMotionMask.x,
-                        "%.2f"))
-                {
-                    state.rootMotionMask = glm::clamp(
-                        state.rootMotionMask,
-                        Vector3(0.0f),
-                        Vector3(1.0f));
-                    dirty = true;
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("1 locks authored root translation on that axis; 0 keeps it.");
-            }
-
-            bool isEntryState = controller->entryState == state.name;
-            if (ImGui::Checkbox(AnimationPropertyLabel("Entry State").c_str(), &isEntryState))
-            {
-                if (isEntryState)
-                    controller->entryState = state.name;
-                else if (controller->entryState == state.name)
-                    controller->entryState.clear();
-                dirty = true;
-            }
-
-            ImGui::Text("Graph Position: %.1f, %.1f", state.editorPosition.x, state.editorPosition.y);
-
-            ImGui::Separator();
-            ImGui::TextUnformatted("Transitions");
-            for (std::size_t transitionIndex = 0; transitionIndex < state.transitions.size(); ++transitionIndex)
-            {
-                const AnimatorTransition &transition = state.transitions[transitionIndex];
-                std::string label = std::to_string(transitionIndex) + ": " +
-                    (transition.toState.empty() ? std::string("[ none ]") : transition.toState);
-                if (ImGui::Selectable(label.c_str(), m_animatorSelectedTransition == static_cast<int>(transitionIndex)))
-                    m_animatorSelectedTransition = static_cast<int>(transitionIndex);
-            }
-
-            if (m_animatorSelectedTransition >= static_cast<int>(state.transitions.size()))
-                m_animatorSelectedTransition = static_cast<int>(state.transitions.size()) - 1;
-
-            if (ImGui::Button("Add Transition"))
-            {
-                AnimatorTransition transition = {};
-                for (const AnimatorState &candidateState : controller->states)
-                {
-                    if (candidateState.name != state.name)
-                    {
-                        transition.toState = candidateState.name;
-                        break;
-                    }
-                }
-                state.transitions.push_back(transition);
-                m_animatorSelectedTransition = static_cast<int>(state.transitions.size()) - 1;
-                dirty = true;
-            }
-
-            if (m_animatorSelectedTransition >= 0 && m_animatorSelectedTransition < static_cast<int>(state.transitions.size()))
-            {
-                AnimatorTransition &transition = state.transitions[static_cast<std::size_t>(m_animatorSelectedTransition)];
-                ImGui::Separator();
-                ImGui::Text(
-                    "Selected Transition: %s -> %s",
-                    state.name.c_str(),
-                    transition.toState.empty() ? "[ none ]" : transition.toState.c_str());
-                if (selectedTransitionFromGraph)
-                    ImGui::SetScrollHereY(0.15f);
-
-                if (ImGui::BeginCombo(AnimationPropertyLabel("To State").c_str(), transition.toState.empty() ? "[ none ]" : transition.toState.c_str()))
-                {
-                    for (const AnimatorState &candidateState : controller->states)
-                    {
-                        if (candidateState.name == state.name)
-                            continue;
-
-                        const bool selected = candidateState.name == transition.toState;
-                        if (ImGui::Selectable(candidateState.name.c_str(), selected))
-                        {
-                            transition.toState = candidateState.name;
-                            dirty = true;
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-
-                if (ImGui::Checkbox(AnimationPropertyLabel("Has Exit Time").c_str(), &transition.hasExitTime))
-                    dirty = true;
-                if (transition.hasExitTime && ImGui::InputFloat(AnimationPropertyLabel("Exit Time Normalized").c_str(), &transition.exitTimeNormalized, 0.0f, 0.0f, "%.3f"))
-                {
-                    transition.exitTimeNormalized = std::clamp(transition.exitTimeNormalized, 0.0f, 1.0f);
-                    dirty = true;
-                }
-                if (ImGui::InputFloat(
-                        AnimationPropertyLabel("Blend Duration").c_str(),
-                        &transition.duration,
-                        0.01f,
-                        0.05f,
-                        "%.3f s"))
-                {
-                    transition.duration = std::max(transition.duration, 0.0f);
-                    dirty = true;
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Time in seconds spent crossfading from the source animation to the destination.");
-                if (ImGui::Checkbox(
-                        AnimationPropertyLabel("Match Loop Phase").c_str(),
-                        &transition.preserveNormalizedTime))
-                {
-                    dirty = true;
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Preserves normalized time when entering a looping state.");
-
-                ImGui::TextUnformatted("Conditions");
-                for (std::size_t conditionIndex = 0; conditionIndex < transition.conditions.size(); ++conditionIndex)
-                {
-                    AnimatorTransitionCondition &condition = transition.conditions[conditionIndex];
-                    ImGui::PushID(static_cast<int>(conditionIndex));
-                    if (ImGui::TreeNode(("Condition " + std::to_string(conditionIndex)).c_str()))
-                    {
-                        if (ImGui::BeginCombo(AnimationPropertyLabel("parameter").c_str(), condition.parameter.empty() ? "[ none ]" : condition.parameter.c_str()))
-                        {
-                            for (const AnimatorParameterDefinition &parameter : controller->parameters)
-                            {
-                                const bool selected = parameter.name == condition.parameter;
-                                if (ImGui::Selectable(parameter.name.c_str(), selected))
-                                {
-                                    condition.parameter = parameter.name;
-                                    condition.value = parameter.defaultValue.type == AnimationValueType::NONE
-                                        ? MakeDefaultAnimatorParameterValue(parameter.type)
-                                        : parameter.defaultValue;
-                                    dirty = true;
-                                }
-                            }
-                            ImGui::EndCombo();
-                        }
-
-                        int modeIndex = static_cast<int>(condition.mode);
-                        const char *modeLabels[] = {"Greater", "Less", "Equal", "Not Equal", "If True", "If False", "Triggered"};
-                        if (ImGui::Combo(AnimationPropertyLabel("mode").c_str(), &modeIndex, modeLabels, IM_ARRAYSIZE(modeLabels)))
-                        {
-                            condition.mode = static_cast<AnimatorConditionMode>(std::clamp(modeIndex, 0, 6));
-                            dirty = true;
-                        }
-
-                        const bool allowValue =
-                            condition.mode != AnimatorConditionMode::IF_TRUE &&
-                            condition.mode != AnimatorConditionMode::IF_FALSE &&
-                            condition.mode != AnimatorConditionMode::TRIGGERED;
-                        if (allowValue)
-                        {
-                            const AnimatorParameterType parameterType = FindAnimatorParameterType(*controller, condition.parameter);
-                            if (condition.value.type == AnimationValueType::NONE)
-                                condition.value = MakeDefaultAnimatorParameterValue(parameterType);
-                            dirty = DrawAnimationValueEditor("value", condition.value) || dirty;
-                        }
-
-                        if (ImGui::SmallButton("Delete Condition"))
-                        {
-                            transition.conditions.erase(transition.conditions.begin() + static_cast<long>(conditionIndex));
-                            dirty = true;
-                            ImGui::TreePop();
-                            ImGui::PopID();
-                            break;
-                        }
-
-                        ImGui::TreePop();
-                    }
-                    ImGui::PopID();
-                }
-
-                if (ImGui::Button("Add Condition"))
-                {
-                    AnimatorTransitionCondition condition = {};
-                    if (!controller->parameters.empty())
-                    {
-                        condition.parameter = controller->parameters.front().name;
-                        condition.value = controller->parameters.front().defaultValue.type == AnimationValueType::NONE
-                            ? MakeDefaultAnimatorParameterValue(controller->parameters.front().type)
-                            : controller->parameters.front().defaultValue;
-                    }
-                    transition.conditions.push_back(condition);
-                    dirty = true;
-                }
-
-                if (ImGui::SmallButton("Delete Transition"))
-                {
-                    state.transitions.erase(state.transitions.begin() + m_animatorSelectedTransition);
-                    if (m_animatorSelectedTransition >= static_cast<int>(state.transitions.size()))
-                        m_animatorSelectedTransition = static_cast<int>(state.transitions.size()) - 1;
-                    dirty = true;
-                }
-            }
-        }
-
-        ImGui::EndChild();
         ImGui::End();
 
         if (dirty)

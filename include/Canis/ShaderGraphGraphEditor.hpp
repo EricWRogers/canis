@@ -78,6 +78,7 @@ struct Options
     bool mDrawIONameInsideNode{ false }; // draw pin labels inside the node body instead of outside
     bool mDrawLinkArrows{ false }; // draw a direction arrow along every link
     float mLinkArrowSize{ 8.0f }; // arrow size in pixels when zoom value is 1
+    bool mStateGraph{ false };
     bool mLinksSelectable{ false }; // allow links to be clicked and selected
 };
 
@@ -133,6 +134,7 @@ struct Delegate
     virtual void SelectLink(LinkIndex linkIndex) {}
     virtual void TogglePreview(NodeIndex) {}
     virtual void DrawPreview(ImDrawList *, ImRect, NodeIndex, float) {}
+    virtual LinkIndex DrawTransitions(ImDrawList *, ImVec2, float, bool) { return (LinkIndex)-1; }
     virtual void DrawBackground(ImDrawList *, ImVec2, float) {}
     virtual bool IsLinkSelected(LinkIndex linkIndex) const { return false; }
     
