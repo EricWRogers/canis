@@ -1,4 +1,5 @@
 #include <Canis/StaticVisibility.hpp>
+#include "../src/PreloadedPrefab.hpp"
 #include <Canis/GraphicsSettings.hpp>
 #include <Canis/AssetPipeline.hpp>
 #include <Canis/LightingBake.hpp>
@@ -117,6 +118,27 @@ static void ImportedTextureLoading() {
     Check(AssetManager::GetID((root/"unused.png").string())<0,"Failed background decode poisoned the asset cache");
     std::filesystem::copy_file(root/"colors.png",root/"unused.png",std::filesystem::copy_options::overwrite_existing);
     Check(AssetManager::PreloadTexturesParallel({(root/"unused.png").string()})==1,"Failed image could not be retried after repair");
+    // A prefab may be edited or instantiated more than once after preloading.
+    const auto prefab = root / "menu.scene";
+    std::ofstream(prefab) << "Entities: [{Name: Original}]";
+    YAML::Node references;
+    auto& paths = AssetManager::GetAssetLibrary().uuidAssetPath;
+    const UUID prefabId(7385197929465206123ULL);
+    Check(!paths.contains(prefabId), "Test prefab UUID already in use");
+    paths.emplace(prefabId, prefab.string());
+    references["menu"] = "7385197929465206123";
+    AssetManager::PreloadReferencedTextures(references);
+    auto firstSpawn = AssetManager::LoadPrefabDocument(prefab.string());
+    firstSpawn["Entities"][0]["Name"] = "Modified at runtime";
+    Check(AssetManager::LoadPrefabDocument(prefab.string())["Entities"][0]["Name"].as<std::string>() == "Original",
+          "Prefab instances shared mutable YAML");
+    AssetManager::PreloadReferencedTextures(references);
+    const auto stamp = std::filesystem::last_write_time(prefab);
+    std::ofstream(prefab) << "Entities: [{Name: Edited}]";
+    std::filesystem::last_write_time(prefab, stamp + std::chrono::seconds(5));
+    Check(AssetManager::LoadPrefabDocument(prefab.string())["Entities"][0]["Name"].as<std::string>() == "Edited",
+          "Prefab preload ignored a file edit");
+    paths.erase(prefabId);
     // Metadata parsing may run in parallel; UUID repair/registration must remain ordered.
     std::vector<std::string> metadata;
     for(int i=0;i<2;i++)
@@ -813,6 +835,13 @@ static void StereoPreparation(Window& window) {
     t.ClearLocalMatrixPrefix();t.SetParent(&other);verify();
     t.active=false;auto hidden=verify();t.active=true;
     Check(verify()!=hidden,"Reactivated model missing from prepared candidates");
+    other.SetActive(false);
+    Check(verify()==hidden,"Inactive parent left its child visible");
+    other.SetActive(true);
+    other.GetComponent<Transform>().qualityActive=false;
+    Check(verify()==hidden,"Quality-hidden ancestor left its child visible");
+    other.GetComponent<Transform>().qualityActive=true;
+    Check(verify()!=hidden,"Stationary child did not return with its parent");
     cached.OnDestroy();AssetManager::FreeModel(id);
 }
 
@@ -969,7 +998,25 @@ static void VertexColorsSurviveInstancing() {
         "[OPENGL VERSION]\nin vec4 color;out vec4 result;void main(){result=color;}","vertex colors after shadow instancing");shader.Link();shader.Use();
     glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,320,240);glDisable(GL_DEPTH_TEST);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
     std::vector<unsigned char> before(320*240*4),after(before.size());
-    glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);model.Draw(shader,Matrix4(1));
+    glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    glReadPixels(0,0,320,240,GL_RGBA,GL_UNSIGNED_BYTE,before.data());
+    glScissor(3,4,17,19);
+    glDisable(GL_SCISSOR_TEST);
+    glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+    shader.UnUse();
+    Check(model.WarmTransparentShader(shader), "Static shader warmup did not submit");
+    GLint box[4], program, src, dst;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &src);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &dst);
+    Check(!glIsEnabled(GL_BLEND) && !glIsEnabled(GL_SCISSOR_TEST) && !program &&
+          src == GL_ONE && dst == GL_ZERO && box[0]==3 && box[1]==4 && box[2]==17 && box[3]==19,
+          "Transparent warmup leaked draw state");
+    glReadPixels(0,0,320,240,GL_RGBA,GL_UNSIGNED_BYTE,after.data());
+    Check(before==after, "Transparent warmup wrote visible pixels");
+    shader.Use();
+    model.Draw(shader,Matrix4(1));
     glReadPixels(0,0,320,240,GL_RGBA,GL_UNSIGNED_BYTE,before.data());
     model.DrawInstanced(shader,{Matrix4(1)});
     glClear(GL_COLOR_BUFFER_BIT);model.Draw(shader,Matrix4(1));

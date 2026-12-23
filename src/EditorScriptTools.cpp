@@ -1,5 +1,5 @@
 #include <Canis/Editor.hpp>
-#include "ScriptDebugger.hpp"
+#include "PlayDebugger.hpp"
 #include "ScriptEdits.hpp"
 #include <Canis/ScriptSync.hpp>
 #include <Canis/External/tinygltf/json.hpp>
@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 #include <functional>
 #include <cmath>
 #include <cfloat>
@@ -85,6 +86,18 @@ void Editor::TickScriptWorkspace()
     if (!work.debugger) work.debugger = std::make_shared<ScriptEditing::Debugger>();
     auto& debug = *work.debugger;
     debug.Poll();
+    if (!work.playDebugger) work.playDebugger = std::make_shared<ScriptEditing::PlayDebugger>();
+    work.playDebugger->Tick(debug, m_mode == EditorMode::PLAY || m_mode == EditorMode::PAUSE);
+    for (const auto& doc : m_scriptDocuments)
+    {
+        auto found = work.analyzed.find(doc.path.string());
+        if (found != work.analyzed.end() && found->second != doc.text)
+        {
+            work.diagnostics.erase(found->first);
+            work.analyzed.erase(found);
+            ++work.diagnosticRevision;
+        }
+    }
     if (debug.navigate)
     {
         debug.navigate = false;
@@ -126,16 +139,15 @@ void Editor::TickScriptWorkspace()
         }
         catch (const std::exception& error) { m_scriptEditorMessage = error.what(); }
     }
-    if (!work.language && m_scriptDocuments.empty()) return;
     if (!work.navigatePath.empty())
     {
         OpenScriptDocument(work.navigatePath, work.navigateLine, work.navigateColumn);
         work.navigatePath.clear();
     }
-    if (!work.language)
+    if (!work.language && !m_scriptDocuments.empty())
         work.language = std::make_shared<ScriptEditing::ScriptLanguageClient>(
             std::filesystem::path(CANIS_GAME_SOURCE_DIR).parent_path().string(), CANIS_GAME_BUILD_DIR);
-    auto replies=work.language->Poll();
+    auto replies = work.language ? work.language->Poll() : std::vector<ScriptEditing::LanguageReply>{};
 #if CANIS_CSHARP
     if(m_csharp){auto managed=m_csharp->PollLanguage();replies.insert(replies.end(),managed.begin(),managed.end());}
 #endif
@@ -167,6 +179,7 @@ void Editor::TickScriptWorkspace()
             }
             else if (reply.method == "diagnostics")
             {
+                ++work.diagnosticRevision;
                 work.analyzed[reply.path] = reply.snapshot;
                 auto& diagnostics = work.diagnostics[reply.path];
                 diagnostics.clear();
@@ -261,12 +274,14 @@ void Editor::TickScriptWorkspace()
 #endif
         if (output != work.buildLog)
         {
+            ++work.diagnosticRevision;
             work.buildLog = output; work.buildDiagnostics.clear();
             std::istringstream lines(output); std::string line;
+            std::unordered_set<std::string> seen;
             while (std::getline(lines, line))
             {
                 ScriptEditing::Diagnostic diagnostic;
-                if (ScriptEditing::ParseDiagnostic(line, diagnostic))
+                if (ScriptEditing::ParseDiagnostic(line, diagnostic) && seen.insert(line).second)
                 {
                     std::filesystem::path path = diagnostic.path;
                     if (path.is_relative()) path = std::filesystem::path(CANIS_GAME_BUILD_DIR) / path;
@@ -472,9 +487,29 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
     {
         auto& debug = *work.debugger;
         ImGui::SameLine();
-        if (!debug.Active())
+        if (work.playDebugger->Active())
+        {
+            if (ImGui::Button("Detach from Play")) work.playDebugger->Detach();
+            ImGui::TextDisabled("Continue, step and edit watches in the Play Debugger window.");
+        }
+        else if (!debug.Active())
         {
             ImGui::Checkbox("C# / NetCoreDbg", &debug.managed);
+            ImGui::SameLine();
+            const bool playing = m_mode == EditorMode::PLAY || m_mode == EditorMode::PAUSE;
+            bool canAttach = playing;
+#if CANIS_CSHARP
+            if (debug.managed) canAttach = playing && m_csharp && !m_csharp->Busy();
+#else
+            if (debug.managed) canAttach = false;
+#endif
+            ImGui::BeginDisabled(!canAttach);
+            if (ImGui::Button("Attach to Play")) work.playDebugger->Attach(debug);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(!playing ? "Start Play first." : !canAttach ?
+                    "Use a C#-enabled editor and wait for compilation." :
+                    "Continue, step and detach in a separate window while Play is paused.");
             ImGui::SameLine();
             if (ImGui::Button("Launch")) debug.Start();
             ImGui::SetNextItemWidth(-1);
@@ -566,9 +601,8 @@ void Editor::DrawScriptTools(ScriptEditing::Document* active)
                                   issue.column, issue.message.c_str());
             ImGui::PopID();
         };
-        for (const auto& [path, issues] : work.diagnostics)
-            for (const auto& issue : issues) row(issue, "Live");
-        for (const auto& issue : work.buildDiagnostics) row(issue, "Build");
+        for (const auto& issue : work.Issues())
+            row(issue.diagnostic, !issue.build ? "Live" : issue.live ? "Live and build" : "Build");
         if (!shown) ImGui::TextDisabled("No matching problems.");
     }
     else if (work.panel == "Search")

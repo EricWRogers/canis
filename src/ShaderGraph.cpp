@@ -98,15 +98,8 @@ namespace Canis
                 << "            vec2 point = sgHash22(cell + offset);\n"
                 << "            vec2 delta = offset + point - local;\n"
                 << "            float distanceSquared = dot(delta, delta);\n"
-                << "            if (distanceSquared < nearest)\n"
-                << "            {\n"
-                << "                secondNearest = nearest;\n"
-                << "                nearest = distanceSquared;\n"
-                << "            }\n"
-                << "            else if (distanceSquared < secondNearest)\n"
-                << "            {\n"
-                << "                secondNearest = distanceSquared;\n"
-                << "            }\n"
+                << "            secondNearest = min(secondNearest, max(nearest, distanceSquared));\n"
+                << "            nearest = min(nearest, distanceSquared);\n"
                 << "        }\n"
                 << "    }\n"
                 << "    float edge = sqrt(max(secondNearest, 0.0)) - sqrt(max(nearest, 0.0));\n"
@@ -945,6 +938,19 @@ namespace Canis
             _outTextureUniforms = context.textureUniforms;
             _outPropertyUniforms = context.propertyUniforms;
 
+            // Lighting nodes using the mesh normal have the same shadow bias.
+            // A linked normal may differ per node and must keep its own sample.
+            int lightingNodes = 0;
+            bool usesCustomNormal = false;
+            for (const auto &node : _document.nodes)
+            {
+                if (node.type != "ToonLighting" && node.type != "SpecularLighting")
+                    continue;
+                ++lightingNodes;
+                usesCustomNormal |= node.inputA.nodeId > 0;
+            }
+            const bool shareShadow = lightingNodes > 1 && !usesCustomNormal;
+
             std::ostringstream shader;
             shader
                 << "[OPENGL VERSION]\n\n"
@@ -1024,13 +1030,19 @@ uniform vec3 pointLightPositions[CANIS_MAX_POINT_LIGHTS];
 uniform vec3 pointLightColors[CANIS_MAX_POINT_LIGHTS];
 uniform float pointLightIntensities[CANIS_MAX_POINT_LIGHTS];
 uniform float pointLightRanges[CANIS_MAX_POINT_LIGHTS];
-float sgShadow(vec3 n, vec3 l) {
+float sgSampleShadow(vec3 n, vec3 l) {
     if(!useDirectionalShadow)return 1.0;
     vec4 p=directionalLightSpaceMatrix*vec4(fragmentWorldPos,1.0);
     vec3 q=p.xyz/max(p.w,0.00001)*0.5+0.5;
     float bias=max(0.0008*(1.0-dot(n,l)),0.0006);
     return 1.0-CanisSampleDirectionalShadow(directionalShadowMap,q,bias);
 }
+)GLSL";
+            if (shareShadow)
+                shader << "float sgMeshShadow;\nfloat sgShadow(vec3 n, vec3 l) { return sgMeshShadow; }\n";
+            else
+                shader << "float sgShadow(vec3 n, vec3 l) { return sgSampleShadow(n, l); }\n";
+            shader << R"GLSL(
 float sgBand(float value,float bands) {
     float steps=max(floor(bands),2.0)-1.0;
     return floor(clamp(value,0.0,1.0)*steps+0.5)/steps;
@@ -1097,7 +1109,12 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                 << "out vec4 color;\n\n"
                 << "void main()\n"
                 << "{\n"
-                << "    vec3 ambientLightLinear = clamp(ambientLightColor, vec3(0.0), vec3(1.0)) * max(ambientLightIntensity, 0.0);\n"
+                << "    vec3 ambientLightLinear = clamp(ambientLightColor, vec3(0.0), vec3(1.0)) * max(ambientLightIntensity, 0.0);\n";
+            if (shareShadow)
+                shader << "    sgMeshShadow = 1.0;\n"
+                       << "    if (useDirectionalLight && CanisDirectLightVisible(directionalLightMode, false))\n"
+                       << "        sgMeshShadow = sgSampleShadow(normalize(normalize(fragmentNormal)), normalize(-directionalLightDirection));\n";
+            shader
                 << "    vec4 sgSurfaceColor = " << ConvertExpression(colorExpression, ShaderGraphValueType::VEC4) << ";\n"
                 << "    sgSurfaceColor *= albedoValue * fragmentInstanceColor;\n"
                 << "    float sgSurfaceAlpha = clamp(" << ConvertExpression(alphaExpression, ShaderGraphValueType::FLOAT, true) << ", 0.0, 1.0);\n"

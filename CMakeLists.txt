@@ -36,6 +36,7 @@ else()
     # Inspector/tool translation units also reference the panel helper when the
     # editor runtime is disabled, so keep that small ImGui helper linked.
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor.cpp")
+    list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderGraphEditor.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorRelease.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorScript.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorScriptTools.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/ScriptLanguageClient.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ScriptSync.cpp")
@@ -119,8 +120,8 @@ target_link_libraries(${CANIS_ENGINE_LIB}
     glm
     imgui
     SDL3::SDL3
-    PRIVATE
     yaml-cpp
+    PRIVATE
     SDL3_net::SDL3_net
     stb
     Jolt
@@ -303,6 +304,13 @@ target_compile_definitions(${PROJECT_NAME}
     PRIVATE
     CANIS_EDITOR=${CANIS_EDITOR_DEFINE}
 )
+
+if(CANIS_ENABLE_EDITOR AND NOT CANIS_PLATFORM_WEB AND NOT ANDROID)
+    add_executable(CanisPlayDebugger tools/PlayDebugger.cpp)
+    target_include_directories(CanisPlayDebugger PRIVATE include src)
+    target_link_libraries(CanisPlayDebugger PRIVATE SDL3::SDL3 imgui libglew_static)
+    add_dependencies(${PROJECT_NAME} CanisPlayDebugger)
+endif()
 
 if(CANIS_ENABLE_EDITOR)
     target_link_libraries(${PROJECT_NAME}

@@ -420,7 +420,18 @@ void CSharpRuntime::Tick(bool playSession, bool paused, float dt, bool executeCa
                         s.status="C#: discarded outdated build; newer save queued";
                     }
                     else if(!result.success)
-                    { s.failed=true;s.status="C#: compile failed; previous assembly retained";Debug::Warning("%s",s.output.c_str()); }
+                    {
+                        s.failed = true;
+                        s.status = "C#: compile failed; previous assembly retained";
+#if CANIS_EDITOR
+                        // The Console displays source diagnostics individually. Keep the
+                        // entire compiler transcript accessible through Build Output.
+                        if (s.output.find(": error CS") != std::string::npos)
+                            Debug::Log("%s", s.status.c_str());
+                        else
+#endif
+                            Debug::Warning("%s", s.output.c_str());
+                    }
                     else
                     {
                         if (!s.dispatch) s.InitializeHost();

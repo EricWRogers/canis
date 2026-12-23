@@ -117,6 +117,8 @@ namespace Canis
             Leave = 7,
             Error = 8,
             LobbyClosed = 9,
+            Ping = 10,
+            Pong = 11,
             ParticipantLeft = 12
         };
 
@@ -403,6 +405,8 @@ namespace Canis
         std::uint32_t relayParticipantId = 0;
         std::uint64_t relaySessionToken = 0;
         std::uint32_t nextRelayMessageId = 1;
+        std::uint32_t hostPingId = 0;
+        unsigned missedHostPings = 0;
 
         struct RelayFragments
         {
@@ -421,6 +425,8 @@ namespace Canis
             relayParticipantId = 0;
             relaySessionToken = 0;
             nextRelayMessageId = 1;
+            hostPingId = 0;
+            missedHostPings = 0;
             relayFragments.clear();
         }
 
@@ -561,8 +567,12 @@ namespace Canis
                         (kind == RelayPacketKind::Created ? "@RELAY_CREATED|" : "@RELAY_JOINED|") +
                             std::to_string(lobbyCode), "relay"});
                 }
+                else if (kind == RelayPacketKind::Pong && requestId == hostPingId && hostPingId != 0)
+                    missedHostPings = 0;
                 else if (kind == RelayPacketKind::Data)
                 {
+                    if (relayReady && lobbyCode == relayLobbyCode)
+                        missedHostPings = 0;
                     if (auto message = AcceptRelayFragment(participantId, payload))
                         packets.push_back({std::move(*message), "relay:" + std::to_string(participantId)});
                 }
@@ -830,6 +840,26 @@ namespace Canis
             if (m_relayKeepAliveTimer >= 5.0f)
             {
                 m_relayKeepAliveTimer = 0.0f;
+                // The browser gateway forwards session packets only. Its WebRTC
+                // and WebSocket links report closure through Status() above.
+                // Waiting for a raw UDP Pong would expire an idle browser host.
+#ifndef __EMSCRIPTEN__
+                // KeepAlive is one-way. A silent route can otherwise leave the
+                // host advertising an expired room forever. Guests already time
+                // out when they stop hearing from their authoritative host.
+                if (IsHost())
+                {
+                    if (m_impl->missedHostPings >= 3)
+                    {
+                        m_lastNetworkError = "Relay stopped responding. Check the relay address and reconnect.";
+                        Disconnect();
+                        return;
+                    }
+                    ++m_impl->missedHostPings;
+                    m_impl->hostPingId = ++m_relayRequestId;
+                    m_impl->SendRelayControl(RelayPacketKind::Ping, m_impl->hostPingId, 0);
+                }
+#endif
                 m_impl->SendRelaySessionPacket(RelayPacketKind::KeepAlive);
             }
         }
@@ -1560,6 +1590,11 @@ namespace Canis
 
     void NetworkSession::RememberDeparture(const NetworkPlayer &_player)
     {
+        // A single poll may receive a player's final datagrams and BYE together.
+        // Nothing queued by that peer should outlive its roster entry.
+        std::erase_if(m_gameActions, [&](const NetworkGameAction &action) {
+            return action.senderClientId == _player.id;
+        });
         if (m_departedPlayers.size() >= 32)
             m_departedPlayers.erase(m_departedPlayers.begin());
         m_departedPlayers.push_back(_player);

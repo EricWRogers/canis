@@ -929,9 +929,9 @@ inline void EncodeNativeComponent(PropertyRegistry& _registry, YAML::Node &_node
     Encode = [](YAML::Node &_node, Entity &_entity) -> void { EncodeNativeComponent<type>(config.registry, _node, _entity, type::ScriptName); } \
 
 template <typename T>    
-inline void DecodeComponent(PropertyRegistry& _registry, YAML::Node &_node, Canis::Entity &_entity, const std::string& _scriptName, bool _callCreate)
+inline void DecodeComponent(PropertyRegistry& _registry, const YAML::Node &_node, Canis::Entity &_entity, const std::string& _scriptName, bool _callCreate)
 {
-    if (auto componentNode = _node[_scriptName])
+    if (const auto componentNode = _node[_scriptName])
     {
         ScriptableEntity* script = static_cast<ScriptableEntity*>(_entity.AddScript<T>(false));
         if (script == nullptr)
@@ -954,9 +954,9 @@ inline void DecodeComponent(PropertyRegistry& _registry, YAML::Node &_node, Cani
     Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void { DecodeComponent<type>(config.registry, _node, _entity, type::ScriptName, _callCreate); } \
 
 template <typename T>
-inline void DecodeNativeComponent(PropertyRegistry& _registry, YAML::Node &_node, Canis::Entity &_entity, const std::string& _componentName, bool _callCreate)
+inline void DecodeNativeComponent(PropertyRegistry& _registry, const YAML::Node &_node, Canis::Entity &_entity, const std::string& _componentName, bool _callCreate)
 {
-    if (auto componentNode = _node[_componentName])
+    if (const auto componentNode = _node[_componentName])
     {
         ComponentCreateScope creates(_entity.scene, _callCreate);
         T* component = _entity.AddComponent<T>();

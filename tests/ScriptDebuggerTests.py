@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="canis debug ") as directory:
 """
     if language == "native":
         source = root / "Probe.cpp"
-        source.write_text("int main()\n{\n" + body + "}\n")
+        source.write_text("int globalCounter; int main()\n{\n" + body + "}\n")
         target = root / "probe"
         subprocess.run([compiler, "-g", "-O0", str(source), "-o", str(target)], check=True)
     else:

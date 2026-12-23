@@ -3542,6 +3542,46 @@ namespace Canis
         samplers.Apply(5, texture);
     }
 
+    bool ModelAsset::WarmTransparentShader(Shader &shader) const
+    {
+        // Some drivers specialize linked programs on the first draw with a real
+        // vertex layout. Submit one triangle with an empty scissor during loading.
+        if (!shader.IsLinked() || m_primitives.empty())
+            return false;
+        const auto &primitive = m_primitives.front();
+        if (!primitive.vao || primitive.indices.size() < 3)
+            return false;
+
+        GLint program, vao, box[4], srcRgb, dstRgb, srcAlpha, dstAlpha;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+        glGetIntegerv(GL_SCISSOR_BOX, box);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &srcRgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &dstRgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcAlpha);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &dstAlpha);
+        const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+        const bool blend = glIsEnabled(GL_BLEND);
+
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, 0, 0);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(shader.GetProgramID());
+        glBindVertexArray(primitive.vao);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_INT, nullptr);
+
+        glBindVertexArray(vao);
+        glUseProgram(program);
+        glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        if (!blend)
+            glDisable(GL_BLEND);
+        glScissor(box[0], box[1], box[2], box[3]);
+        if (!scissor)
+            glDisable(GL_SCISSOR_TEST);
+        return true;
+    }
+
     void ModelAsset::Draw(
         Shader &_shader,
         const Matrix4 &_modelMatrix,

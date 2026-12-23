@@ -43,8 +43,14 @@ with tempfile.TemporaryDirectory() as tmp:
  text='using Canis; public class Probe { Other field = new Other(); }'
  result=request('textDocument/definition',text,text.index('Other')+3)
  assert result and result[0]['uri']==bar.as_uri(),result
- edits=request('textDocument/formatting','class Probe{int speed=42;}',0)
- assert edits and any('speed = 42' in e['newText'] for e in edits),edits
+ unformatted='class Probe{int speed=42;}'
+ edits=request('textDocument/formatting',unformatted,0)
+ formatted=unformatted
+ for edit in reversed(edits):
+  span=edit['range']
+  assert span['end']['character']-span['start']['character']<len(unformatted),edit
+  formatted=formatted[:span['start']['character']]+edit['newText']+formatted[span['end']['character']:]
+ assert 'speed = 42' in formatted,edits
  issues=request('diagnostics','class Probe { int speed = 42 }',0)['diagnostics']
  assert any(f['edits'][0]['newText']==';' for d in issues for f in d['fixes']),issues
  result=request('diagnostics','public class Probe { unknown field; }',0)
