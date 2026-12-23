@@ -36,6 +36,7 @@ else()
     # Inspector/tool translation units also reference the panel helper when the
     # editor runtime is disabled, so keep that small ImGui helper linked.
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor.cpp")
+    list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ShaderGraphEditor.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorRelease.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorScript.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorScriptTools.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/ScriptLanguageClient.cpp")
     list(REMOVE_ITEM CANIS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ScriptSync.cpp")
@@ -104,8 +105,8 @@ target_link_libraries(${CANIS_ENGINE_LIB}
     glm
     imgui
     SDL3::SDL3
-    PRIVATE
     yaml-cpp
+    PRIVATE
     SDL3_net::SDL3_net
     stb
     Jolt
