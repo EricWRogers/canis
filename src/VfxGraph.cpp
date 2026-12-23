@@ -38,6 +38,8 @@ const std::map<std::string, Specs> modules = {
       {"restitution", .6f, 0, 1}}},
     {"flock", {{"radius", .6f, .02f, 10}, {"cohesion", 3, 0, 30},
                {"alignment", 2, 0, 30}, {"separation", 2, 0, 30}}},
+    {"debris", {{"contactRadius", .06f, .005f, 2}, {"mass", 1, .01f, 100},
+                {"restitution", .42f, 0, 1}, {"friction", .15f, 0, 1}}},
     {"speedLimit", {{"speed", 5, .01f, 100}}},
     {"drag", {{"amount", .4f, 0, 20}}},
     {"vortex", {{"strength", 5, -40, 40}, {"lift", 1, -10, 10}}},
@@ -60,13 +62,15 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
                       {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
                       {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12},
+                      {"transmission", 0, 0, 1}, {"ior", 1.36f, 1, 2.5f},
+                      {"shadow", 0, 0, 1}, {"distortion", 0, 0, 3},
                       {"spill", 0, 0, 5}, {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room };
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room, Debris };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
     {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
     {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
-    {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}, {"roomCollider", Room}};
+    {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}, {"roomCollider", Room}, {"debris", Debris}};
 struct Block {
     Op op;
     float p[5]{};
@@ -79,6 +83,7 @@ struct Emitter {
     int trailSamples;
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
     float wobble, lean, heat, flow, spill, dripLength, dripSpeed;
+    C effects{0};
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
@@ -93,6 +98,17 @@ struct Emitter {
     std::vector<float> weights;
     int sprite = -1;
     float carry = 0;
+    C body{0}; // Contact radius, mass, restitution and tangential friction.
+    float radiusAt(float t) const {
+        if (sizes.empty())
+            return .5f * (t < .5f ? glm::mix(size, mid, t * 2) : glm::mix(mid, end, t * 2 - 1));
+        size_t k = 1;
+        while (k + 1 < sizes.size() && sizes[k].first < t)
+            ++k;
+        auto &a = sizes[k - 1];
+        auto &b = sizes[k];
+        return .5f * glm::mix(a.second, b.second, (t - a.first) / (b.first - a.first));
+    }
 };
 struct Particle {
     V p, v;
@@ -258,7 +274,8 @@ struct VfxSystem::State {
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
     V room{0};
-    unsigned long long wallHits = 0;
+    unsigned long long wallHits = 0, debrisHits = 0, rockHits = 0;
+    float contactCell = 0;
     bool spatial = false;
     bool compute = false, gpu = false, hasFlock = false;
     int capacity = 0;
@@ -364,6 +381,108 @@ struct VfxSystem::State {
                 }
         return force / float(std::max(1, count));
     }
+    // Debris contacts are resolved once per unordered pair. Dynamic bodies use
+    // spheres, while rising basalt uses a moving, tapered capsule along its lean.
+    void contacts(float dt) {
+        std::map<Cell, std::vector<size_t>> buckets;
+        struct Column {
+            size_t index;
+            V axis;
+            float radius, growth;
+        };
+        // Build a conservative broad phase from this tick's animated geometry.
+        // A column fits inside a cell of the largest bound, so 27 cells suffice.
+        std::vector<Column> columns;
+        float span = contactCell;
+        const size_t count = particles.size();
+        for (size_t i = 0; i < count; ++i) {
+            auto &rock = particles[i];
+            auto &e = emitters[rock.emitter];
+            if (e.renderer != "basalt") continue;
+            float r = e.radiusAt(rock.age / rock.life);
+            if (r < .001f) continue;
+            float seed = 12.73f * rock.p.x + 5.21f * rock.p.z;
+            V axis(e.lean, 2 * e.aspect, .28f * sinf(seed));
+            float growth = (r - e.radiusAt(std::max(0.f, rock.age - dt) / rock.life)) / dt;
+            span = std::max(span, r * (glm::length(axis) + 1) + contactCell);
+            columns.push_back({i, axis, r, growth});
+        }
+        std::map<Cell, std::vector<Column>> obstacles;
+        for (auto &col : columns) {
+            auto key = cell(particles[col.index], span);
+            key[0] = 0;
+            auto &bucket = obstacles[key];
+            if (bucket.size() < 64) bucket.push_back(col);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            auto &p = particles[i];
+            C a = emitters[p.emitter].body;
+            if (a.x <= 0) continue;
+            auto collide = [&](const Column &col) {
+                auto &[index, axis, r, growth] = col;
+                if (i == index) return;
+                auto &rock = particles[index];
+                V delta = p.p - rock.p;
+                float u = std::clamp(glm::dot(delta, axis) / (r * glm::dot(axis, axis)), 0.f, 1.f);
+                V separation = delta - r * u * axis;
+                float width = .83f * (1 - .42f * u - .58f * std::pow(u, 8.f));
+                float distance = glm::length(separation);
+                float penetration = a.x + width * r - distance;
+                if (penetration <= 0) return;
+                V n = distance > 1.e-6f ? separation / distance : V(0,1,0);
+                p.p += n * penetration;
+                V surface = rock.v + growth * (axis * u + width * n);
+                V relative = p.v - surface;
+                float speed = glm::dot(relative, n);
+                if (speed >= 0) return;
+                p.v -= (1 + a.z) * speed * n + a.w * (relative - speed * n);
+                ++rockHits;
+                send(p.emitter, "collision", p.p, p.v);
+            };
+            if (!columns.empty()) {
+                auto base = cell(p, span);
+                for (int x = -1; x <= 1; ++x)
+                    for (int y = -1; y <= 1; ++y)
+                        for (int z = -1; z <= 1; ++z) {
+                            auto it = obstacles.find({0, base[1] + x, base[2] + y, base[3] + z});
+                            if (it != obstacles.end())
+                                for (auto &col : it->second) collide(col);
+                        }
+            }
+            auto key = cell(p, contactCell);
+            key[0] = 0;
+            for (int x = -1; x <= 1; ++x)
+                for (int y = -1; y <= 1; ++y)
+                    for (int z = -1; z <= 1; ++z) {
+                        auto it = buckets.find({0,key[1]+x,key[2]+y,key[3]+z});
+                        if (it == buckets.end()) continue;
+                        for (auto j : it->second) {
+                            auto &q = particles[j];
+                            C b = emitters[q.emitter].body;
+                            V d = p.p - q.p;
+                            float distance = glm::length(d);
+                            float overlap = a.x + b.x - distance;
+                            if (overlap <= 0) continue;
+                            V n = distance > 1.e-6f ? d / distance : V(1,0,0);
+                            float share = b.y / (a.y + b.y);
+                            p.p += n * (overlap * share);
+                            q.p -= n * (overlap * (1 - share));
+                            V relative = p.v - q.v;
+                            float speed = glm::dot(relative, n);
+                            if (speed >= 0) continue;
+                            V impulse = (1 + std::min(a.z,b.z)) * speed * n +
+                                        std::min(a.w,b.w) * (relative - speed * n);
+                            p.v -= share * impulse;
+                            q.v += (1 - share) * impulse;
+                            ++debrisHits;
+                            send(p.emitter, "collision", p.p, p.v);
+                            send(q.emitter, "collision", q.p, q.v);
+                        }
+                    }
+            auto &bucket = buckets[key];
+            if (bucket.size() < 64) bucket.push_back(i);
+        }
+    }
     void step() {
         constexpr float dt = 1.f / 60;
         double now = ticks / 60.;
@@ -413,6 +532,8 @@ struct VfxSystem::State {
                 auto q = b.p;
                 V point(q[0], q[1], q[2]);
                 switch (b.op) {
+                case Debris: // Resolve contacts after all particles have advanced.
+                    break;
                 case Curl: {
                     // Curl of a periodic vector potential. Each component omits its own axis.
                     auto x = p.p * q[1] + V(1, .73, .47) * float(now) * q[2];
@@ -527,6 +648,7 @@ struct VfxSystem::State {
                 particles.pop_back();
             }
         }
+        if (contactCell > 0) contacts(dt);
     }
 };
 VfxSystem::VfxSystem() : data(std::make_unique<State>()) {}
@@ -676,6 +798,7 @@ void VfxSystem::Load(const std::string &text) {
         e.projectionDepth = f["projectionDepth"];
         e.dripLength = f["dripLength"];
         e.dripSpeed = f["dripSpeed"];
+        e.effects = C(f["transmission"], f["ior"], f["shadow"], f["distortion"]);
         e.spill = f["spill"];
         e.wobble = f["wobble"];
         e.lean = f["lean"];
@@ -712,6 +835,11 @@ void VfxSystem::Load(const std::string &text) {
             for (auto &spec : modules.at(op))
                 b.p[k++] = read(mod, spec);
             if (mod.value("enabled", true)) {
+                if (b.op == Debris) {
+                    require(!e.body.x, "Only one active debris module per emitter");
+                    e.body = C(b.p[0], b.p[1], b.p[2], b.p[3]);
+                    s.contactCell = std::max(s.contactCell, 2 * b.p[0]);
+                }
                 if (b.op == Room && e.enabled) {
                     s.room = V(b.p[0], b.p[1], b.p[2]);
                     s.spatial = true;
@@ -727,7 +855,7 @@ void VfxSystem::Load(const std::string &text) {
         s.emitters.push_back(e);
     }
     auto &layer = s.emitters.front();
-    s.compute = !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
+    s.compute = !s.contactCell && !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
                              [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
     data.swap(next);
@@ -756,7 +884,7 @@ void VfxSystem::Restart() {
     s.particles.clear();
     s.rng = s.seed;
     s.remainder = 0;
-    s.ticks = s.spawned = s.dropped = s.events = s.wallHits = 0;
+    s.ticks = s.spawned = s.dropped = s.events = s.wallHits = s.debrisHits = s.rockHits = 0;
     for (auto &e : s.emitters) {
         e.carry = 0;
         e.sequence = 0;
@@ -783,6 +911,8 @@ std::string VfxSystem::Stats() const {
                 {"emitters", live},
                 {"events", s.events},
                 {"wallHits", s.wallHits},
+                {"debrisHits", s.debrisHits},
+                {"rockHits", s.rockHits},
                 {"dropped", s.dropped},
                 {"spawned", s.spawned},
                 {"ticks", s.ticks}}
@@ -791,6 +921,7 @@ std::string VfxSystem::Stats() const {
 namespace {
 #include "VfxLighting.inl"
 #include "VfxSurfaces.inl"
+#include "VfxOptics.inl"
 struct Batch {
     GLuint program = 0, vao = 0, buffer = 0, texture = 0;
     std::vector<unsigned char> uploaded;
@@ -880,8 +1011,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
         float t = p.age / p.life;
         C c = t < .5f ? glm::mix(e.startColor, e.midColor, 2 * t)
                       : glm::mix(e.midColor, e.endColor, 2 * t - 1);
-        float r = (t < .5f ? glm::mix(e.size, e.mid, 2 * t) : glm::mix(e.mid, e.end, 2 * t - 1)) *
-                  glm::length(V(model[0])) * .5f;
+        float r = e.radiusAt(t) * glm::length(V(model[0]));
         auto sample = [&](const auto &keys) {
             size_t k = 1;
             while (k + 1 < keys.size() && keys[k].first < t)
@@ -890,8 +1020,6 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             auto &b = keys[k];
             return glm::mix(a.second, b.second, (t - a.first) / (b.first - a.first));
         };
-        if (!e.sizes.empty())
-            r = .5f * glm::length(V(model[0])) * sample(e.sizes);
         if (!e.colors.empty())
             c = sample(e.colors);
         if (e.renderer == "decal" || e.renderer == "volume" || e.renderer == "gel" || e.renderer == "basalt") {
@@ -901,7 +1029,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
                 bool rock = e.renderer == "basalt";
                 (rock ? rocks : (localRadius < .22f ? drops : gels)).push_back({C(p.p, localRadius), c,
                     C(e.aspect, rock ? e.lean : e.wobble, rock ? e.heat : 0.f, p.age * e.flow + p.angle),
-                    C(p.v, e.spill)});
+                    C(p.v, e.spill), e.effects});
                 if (rock && e.spill > 0 && lighting.depth) {
                     // Ground spill uses the same depth reconstruction as projected decals.
                     C light = C(V(c) * e.heat * e.spill, c.a);
@@ -1031,15 +1159,29 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glEnable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);
+    static thread_local SurfaceBatch surfaces;
+    static thread_local Optics optics;
+    bool refract = false, cast = false, haze = false;
+    for (auto &e : data->emitters) {
+        if (!e.enabled) continue;
+        refract |= e.renderer == "gel" && e.effects.x > 0;
+        cast |= (e.renderer == "gel" || e.renderer == "basalt") && e.effects.z > 0;
+        haze |= e.renderer == "basalt" && e.effects.w > 0;
+    }
+    if (cast)
+        optics.shadows(surfaces, rocks, gels, drops, projection * view, model, lighting);
     if (!spatial.empty()) {
         static thread_local SpatialRenderer renderer;
         renderer.draw(spatial, projection * mv, model, lighting);
     }
     if (!rocks.empty() || !gels.empty() || !drops.empty()) {
-        static thread_local SurfaceBatch surfaces;
         surfaces.draw(rocks, true, projection, view, model, lighting);
-        surfaces.draw(gels, false, projection, view, model, lighting);
-        surfaces.draw(drops, false, projection, view, model, lighting, true);
+        if (!gels.empty() || !drops.empty()) {
+            OpticsBindings state;
+            bool captured = refract && optics.capture(state, lighting.depth);
+            surfaces.draw(gels, false, projection, view, model, lighting, false, false, captured);
+            surfaces.draw(drops, false, projection, view, model, lighting, true, false, captured);
+        }
     }
     if (!rocks.empty() || !gels.empty() || !drops.empty() || !spatial.empty()) {
         glBindVertexArray(gpu.vao);
@@ -1053,6 +1195,8 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glDrawArrays(GL_TRIANGLES, translucent, GLsizei(batch.size()) - translucent);
     }
+    if (haze && !rocks.empty() && lighting.depth)
+        optics.distort(surfaces, rocks, projection * mv, lighting.depth, float(data->ticks / 60.));
     if (!data->atlas.empty()) {
         glBindTexture(GL_TEXTURE_2D, previousTexture);
         glActiveTexture(active);

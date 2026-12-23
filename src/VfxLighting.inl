@@ -3,6 +3,7 @@
 // against the copied opaque depth, never the current draw attachment.
 struct SpatialParticle {
     C centerRadius, tint, shape, optical;
+    C effects{0}; // Transmission, index of refraction, shadow opacity, heat distortion.
 };
 static GLuint vfxProgram(const char *vertex, const char *fragment) {
 #ifdef __EMSCRIPTEN__

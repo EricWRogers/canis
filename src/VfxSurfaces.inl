@@ -10,18 +10,21 @@ layout(location=0) in vec4 centerRadius;
 layout(location=1) in vec4 tint;
 layout(location=2) in vec4 shape;
 layout(location=3) in vec4 motion;
+layout(location=4) in vec4 effects;
 uniform mat4 model, vp;
 uniform int sides, rows;
 uniform bool rock;
 out vec3 world, local, normal;
-flat out vec4 color, controls;
+flat out vec4 color, controls, optics;
+flat out float radius;
 float field(vec3 p,float t){
     return sin(4.*p.x+t)*sin(4.3*p.y-t)*cos(3.7*p.z+t)
           +.38*sin(dot(p,vec3(6.,-4.,5.))+t*1.7)
           +.23*cos(8.*p.z-t)*sin(7.*p.y+t);
 }
 void main(){
-    color=tint; controls=shape;
+    color=tint; controls=shape; optics=effects;
+    radius=centerRadius.w*length(model[0].xyz);
     int corners[6]=int[6](0,1,2,2,1,3);
     int k=corners[gl_VertexID%6], cell=gl_VertexID/6;
     float u=float(cell%sides+(k&1))/float(sides);
@@ -61,11 +64,21 @@ void main(){
 })",
                              R"(
 in vec3 world, local, normal;
-flat in vec4 color, controls;
+flat in vec4 color, controls, optics;
+flat in float radius;
+uniform bool shadowPass, captured;
+uniform mat4 vp;
+uniform sampler2D scene, opaqueDepth;
+uniform vec4 viewport;
 uniform vec3 eye, sun, sunlight, ambient;
 uniform bool rock;
 out vec4 result;
 void main(){
+    if(shadowPass){
+        if(optics.z*color.a<.01)discard;
+        result=vec4(optics.z*color.a,0.,0.,1.);
+        return;
+    }
     vec3 V=normalize(eye-world);
     vec3 N=rock?normalize(cross(dFdx(world),dFdy(world))):normalize(normal);
     if(dot(N,V)<0.) discard;
@@ -101,8 +114,23 @@ void main(){
         float ripples=sin(local.y*19.+controls.w+sin(11.*local.z))*cos(local.x*14.-controls.w);
         float transmission=pow(1.-clamp(dot(N,V),0.,1.),1.35);
         vec3 scatter=color.rgb*(ambient*.28+sunlight*(.055+.19*light)+transmission*.68);
-        rgb=scatter*(.91+.17*ripples)+sunlight*(spec*.76+panel*.34+strip*.16)
-            +vec3(.065,.22,.14)*edge+color.rgb*.085*max(0.,R.y);
+        rgb=scatter*(.91+.17*ripples)+color.rgb*.085*max(0.,R.y);
+        if(captured && optics.x>0.){
+            // Snell's law at entry, then estimate the chord through the local lobe.
+            vec3 ray=refract(-V,N,1./optics.y);
+            float chord=2.*radius*max(.08,-dot(ray,N));
+            vec4 exitClip=vp*vec4(world+ray*chord,1.);
+            vec2 uv=(gl_FragCoord.xy-viewport.xy)/viewport.zw;
+            vec2 q=.5+.5*exitClip.xy/max(.001,exitClip.w);
+            vec2 margin=min(q,1.-q);
+            q=mix(uv,q,smoothstep(0.,.055,min(margin.x,margin.y)));
+            if(texture(opaqueDepth,q).r<gl_FragCoord.z)q=uv;
+            vec3 absorption=exp(-chord*(vec3(1.)-clamp(color.rgb,0.,1.))*1.65);
+            float fresnel=.035+.965*pow(1.-clamp(dot(N,V),0.,1.),5.);
+            float amount=optics.x*(1.-fresnel);
+            rgb=rgb*(1.-.55*amount)+texture(scene,q).rgb*absorption*amount;
+        }
+        rgb+=sunlight*(spec*.76+panel*.34+strip*.16)+vec3(.065,.22,.14)*edge;
     }
     result=vec4(rgb,color.a);
 })");
@@ -110,7 +138,7 @@ void main(){
         glBindVertexArray(vao);
         glGenBuffers(1, &buffer);
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             glEnableVertexAttribArray(i);
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(SpatialParticle),
                                   reinterpret_cast<void *>(i * sizeof(C)));
@@ -118,7 +146,7 @@ void main(){
         }
     }
     void draw(const std::vector<SpatialParticle> &instances, bool rock, const Matrix4 &projection,
-              const Matrix4 &view, const Matrix4 &model, const VfxLighting &light, bool small = false) {
+              const Matrix4 &view, const Matrix4 &model, const VfxLighting &light, bool small = false, bool shadow = false, bool captured = false) {
         if (instances.empty() || std::abs(glm::determinant(model)) < 1.e-12f)
             return;
         init();
@@ -135,6 +163,13 @@ void main(){
         glUniform1i(u("sides"), sides);
         glUniform1i(u("rows"), rows);
         glUniform1i(u("rock"), rock);
+        glUniform1i(u("shadowPass"), shadow);
+        glUniform1i(u("captured"), captured);
+        glUniform1i(u("scene"), 3);
+        glUniform1i(u("opaqueDepth"), 4);
+        GLint viewport[4];
+        glGetIntegerv(GL_VIEWPORT,viewport);
+        glUniform4f(u("viewport"),viewport[0],viewport[1],viewport[2],viewport[3]);
         glUniform3fv(u("eye"), 1, glm::value_ptr(V(glm::inverse(view)[3])));
         V sun = glm::length(light.sunDirection) > .0001f ? glm::normalize(-light.sunDirection) : V(0, 1, 0);
         glUniform3fv(u("sun"), 1, glm::value_ptr(sun));

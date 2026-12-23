@@ -500,6 +500,8 @@ struct VfxEditor::State : GE::Delegate {
                 ui::SameLine();
                 bool remove = ui::SmallButton("X");
                 if (open) {
+                    if (op == "debris")
+                        ui::TextWrapped("Collide with debris and moving basalt in this system. Add bounce for a floor.");
                     for (auto &[k, s] : schema["modules"][op].items())
                         scalar(m, k, s);
                     ui::TreePop();
@@ -524,11 +526,13 @@ struct VfxEditor::State : GE::Delegate {
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
             string renderer = n.value("renderer", "glow");
-            if (renderer == "gel")
-                fields({"aspect", "wobble", "flow"});
-            else if (renderer == "basalt")
-                fields({"aspect", "lean", "heat", "flow", "spill"});
-            else if (renderer == "volume") {
+            if (renderer == "gel") {
+                fields({"aspect", "wobble", "flow", "transmission", "ior", "shadow"});
+                ui::TextWrapped("Transmission lets the background show through. IOR controls bending. Set it to 1 for a straight view.");
+            } else if (renderer == "basalt") {
+                fields({"aspect", "lean", "heat", "flow", "spill", "shadow", "distortion"});
+                ui::TextWrapped("Distortion bends the view above hot rock. Shadow follows the directional light.");
+            } else if (renderer == "volume") {
                 fields({"density", "noiseScale", "steps", "anisotropy"});
                 ui::TextWrapped("Light scatters inside the particle. More steps improve quality and cost more GPU time.");
             } else if (renderer == "decal") {
