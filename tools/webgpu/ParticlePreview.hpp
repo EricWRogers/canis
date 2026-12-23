@@ -1,16 +1,18 @@
 #pragma once
 #include "Renderer.hpp"
+#include "EditorGPU.hpp"
 #include <Canis/OpenGL.hpp>
 #include <Canis/VfxGraph.hpp>
 #include <SDL3/SDL.h>
 #include <cstring>
 
 namespace Canis::WebGPU {
-// ImGui still consumes GL texture names. Keep the readback isolated to the
-// optional graph preview and never submit the same effect to both renderers.
+// A WebGPU editor samples the render target directly. Only the legacy GL
+// editor needs the readback and upload below.
 class ParticlePreview {
     std::unique_ptr<Renderer> renderer;
     GLuint texture = 0;
+    WGPUDevice shared = nullptr;
     std::vector<Renderer::ParticleVertex> vertices;
   public:
     ParticlePreview() = default;
@@ -21,11 +23,11 @@ class ParticlePreview {
             glDeleteTextures(1, &texture);
     }
 
-    GLuint render(const VfxSystem &sim, const Matrix4 &projection, const Matrix4 &view) {
+    uintptr_t render(const VfxSystem &sim, const Matrix4 &projection, const Matrix4 &view) {
         if (sim.NeedsDepth())
             return 0;
         bool supported = sim.VisitParticleBatch(view, [&](const auto &batch, unsigned alpha, const auto &atlas) {
-            if (!renderer) {
+            if (!renderer || shared != editorDevice()) {
                 auto gpu = std::make_unique<Renderer>();
 #if defined(_WIN32)
                 constexpr auto backend = WGPUBackendType_D3D12;
@@ -34,7 +36,9 @@ class ParticlePreview {
 #else
                 constexpr auto backend = WGPUBackendType_Vulkan;
 #endif
-                gpu->initializeParticles(CANIS_PARTICLE_SHADER, backend);
+                const auto device = editorDevice();
+                gpu->initializeParticles(CANIS_PARTICLE_SHADER, backend, device);
+                shared = device;
                 renderer = std::move(gpu);
             }
             using Vertex = Renderer::ParticleVertex;
@@ -50,6 +54,8 @@ class ParticlePreview {
         });
         if (!supported)
             return 0;
+        if (shared)
+            return reinterpret_cast<uintptr_t>(renderer->particleOutput());
         auto pixels = renderer->capture();
         GLint previous, buffer, row, rows, offset, alignment;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);

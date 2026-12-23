@@ -35,7 +35,7 @@ struct VfxEditor::State : GE::Delegate {
     VfxPreview target;
 #ifdef CANIS_WEBGPU_PREVIEW
     WebGPU::ParticlePreview gpu;
-    bool useWebGPU = false, renderedWebGPU = false;
+    bool useWebGPU = WebGPU::editorActive(), renderedWebGPU = false;
     string previewError;
 #endif
     float sun = -.8f;
@@ -222,7 +222,7 @@ struct VfxEditor::State : GE::Delegate {
         auto eye = focus + distance * sim.PreviewScale() * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
         auto projection = glm::perspective(.75f, float(w) / h, .03f, 200.f);
         auto camera = glm::lookAt(eye, focus, Vector3(0, 1, 0));
-        unsigned texture = 0;
+        uintptr_t texture = 0;
 #ifdef CANIS_WEBGPU_PREVIEW
         if (useWebGPU && !sim.NeedsDepth() && previewError.empty()) {
             try {

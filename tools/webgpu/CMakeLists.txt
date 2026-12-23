@@ -73,3 +73,21 @@ if(CANIS_WEBGPU_SCENE AND CANIS_WEBGPU_COMBAT AND CANIS_WEBGPU_SPRITES)
         DEPENDS WebGPUCombatPixels
         ENVIRONMENT "CANIS_WEBGPU_POST_STUDY=${CMAKE_CURRENT_SOURCE_DIR}/PostProcess.wgsl")
 endif()
+
+set(CANIS_EDITOR_IMGUI "" CACHE PATH "ImGui source directory for the standalone native editor test")
+if(CANIS_EDITOR_IMGUI)
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 CONFIG REQUIRED)
+    endif()
+    set(im "${CANIS_EDITOR_IMGUI}")
+    add_executable(CanisWebGPUEditorTest EditorGPU.cpp EditorSmoke.cpp
+        "${im}/imgui.cpp" "${im}/imgui_draw.cpp" "${im}/imgui_widgets.cpp"
+        "${im}/imgui_tables.cpp" "${im}/backends/imgui_impl_sdl3.cpp")
+    target_include_directories(CanisWebGPUEditorTest PRIVATE "${im}" "${im}/backends")
+    target_link_libraries(CanisWebGPUEditorTest PRIVATE CanisWebGPURenderer SDL3::SDL3)
+    if(WIN32)
+        add_custom_command(TARGET CanisWebGPUEditorTest POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${WGPU_ROOT}/lib/wgpu_native.dll" "$<TARGET_FILE_DIR:CanisWebGPUEditorTest>")
+    endif()
+    add_test(NAME WebGPUEditorSurface COMMAND CanisWebGPUEditorTest)
+endif()

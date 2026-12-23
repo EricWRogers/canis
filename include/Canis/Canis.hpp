@@ -59,8 +59,8 @@ namespace Canis
         //int width = 1280;
         //int heigth = 720;
         bool useFrameLimit = false;
-        int frameLimit = 120.0f;
-        int frameLimitEditor = 120.0f;
+        int frameLimit = 120;
+        int frameLimitEditor = 120;
         bool overrideSeed = false;
         unsigned int seed = 0;
         float volume = 1.0f;

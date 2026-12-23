@@ -15,6 +15,7 @@ enum class Path
 };
 class Renderer
 {
+    friend struct EditorSurface;
   public:
     Renderer() = default;
     Renderer(const Renderer &) = delete;
@@ -32,7 +33,9 @@ class Renderer
         float position[3], coord[2], tint[4], softness;
     };
     static constexpr uint32_t maxParticleVertices = 393216, atlasBytes = 64 * 8192 * 4;
-    void initializeParticles(const char *shaderFile, WGPUBackendType backend = WGPUBackendType_Undefined);
+    void initializeParticles(const char *shaderFile, WGPUBackendType backend = WGPUBackendType_Undefined,
+                             WGPUDevice shared = nullptr);
+    WGPUTextureView particleOutput() const { return color; }
     void drawParticles(const float *projection, const ParticleVertex *data, uint32_t count,
                        uint32_t alphaCount, const uint8_t *atlas, uint32_t bytes, bool editorBackground = false);
     // Same light budget and cone convention as DirectLightingGLSL.hpp.

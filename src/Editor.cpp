@@ -1,3 +1,4 @@
+#include <Canis/EditorGraphics.hpp>
 #include <Canis/EditorWorkspace.hpp>
 #include <Canis/VfxGraph.hpp>
 #include <Canis/MaterialDesigner.hpp>
@@ -5800,8 +5801,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         RefreshEditorFontOptions();
 
         // Setup Platform/Renderer backends
-        ImGui_ImplSDL3_InitForOpenGL((SDL_Window *)_window->GetSDLWindow(), (SDL_GLContext)_window->GetGLContext());
-        ImGui_ImplOpenGL3_Init(OPENGLVERSION);
+        if (!EditorGraphics::Initialize(static_cast<SDL_Window *>(_window->GetSDLWindow()), _window->GetGLContext()))
+            throw std::runtime_error("Cannot initialize editor graphics");
 
         const std::string initialFontPath =
             (m_editorFontSelection > 0 && m_editorFontSelection < static_cast<int>(m_editorFontPaths.size())) ?
@@ -5868,6 +5869,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_csharp.reset();
 #endif
 #if CANIS_EDITOR
+        if (EditorGraphics::UsesWebGPU())
+            EditorGraphics::Shutdown();
         SaveScriptSession();
         m_panelMaximizer.Restore();
 #endif
@@ -6351,8 +6354,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         const int uiFrameTiming=Profiler::Get().Begin("Editor UI frame setup",Profiler::Category::Editor,Profiler::Now());
         // Start the Dear ImGui frame
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL3_NewFrame();
+        EditorGraphics::NewFrame();
         if (gameplayOwnsEditorInput)
         {
             captureIo.ClearInputMouse();
@@ -6517,7 +6519,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::Render();
         {
         RenderMetrics::Scope timing("Editor UI", true);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        EditorGraphics::Render();
         }
 
         ImGuiIO &io = ImGui::GetIO();
@@ -17495,7 +17497,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     bool Editor::GetScenePreviewTexture(
         const std::string &_scenePath,
-        unsigned int &_textureId,
+        uint64_t &_textureId,
         int &_width,
         int &_height)
     {
@@ -17511,21 +17513,26 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             return false;
 
         ScenePreviewCacheEntry &cache = m_scenePreviewCache[_scenePath];
-        if (cache.texture.id == 0 || cache.writeTime != writeTime)
+        if (!cache.image || cache.writeTime != writeTime)
         {
-            GLTexture replacement = LoadImageToGLTexture(cachePath.string(), GL_RGBA, GL_RGBA);
-            if (replacement.id == 0)
+            int width = 0, height = 0;
+            stbi_set_flip_vertically_on_load(false);
+            std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+                stbi_load(cachePath.string().c_str(), &width, &height, nullptr, 4), stbi_image_free);
+            if (!pixels)
                 return false;
 
-            if (cache.texture.id != 0)
-                glDeleteTextures(1, &cache.texture.id);
-            cache.texture = replacement;
+            const auto replacement = EditorGraphics::CreateImage(width, height, pixels.get());
+            EditorGraphics::ReleaseImage(cache.image);
+            cache.image = replacement;
+            cache.width = width;
+            cache.height = height;
             cache.writeTime = writeTime;
         }
 
-        _textureId = cache.texture.id;
-        _width = std::max(cache.texture.width, 1);
-        _height = std::max(cache.texture.height, 1);
+        _textureId = cache.image;
+        _width = cache.width;
+        _height = cache.height;
         return _textureId != 0;
     }
 
@@ -17540,10 +17547,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_modelPreviewCache.clear();
 
         for (auto &entry : m_scenePreviewCache)
-        {
-            if (entry.second.texture.id != 0)
-                glDeleteTextures(1, &entry.second.texture.id);
-        }
+            EditorGraphics::ReleaseImage(entry.second.image);
         m_scenePreviewCache.clear();
     }
 
@@ -17576,7 +17580,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const ImVec2 previewMax(cardMax.x - padding, cardMax.y - labelHeight - padding);
         drawList->AddRectFilled(previewMin, previewMax, IM_COL32(14, 18, 25, 255), 3.0f);
 
-        unsigned int textureId = 0;
+        uint64_t textureId = 0;
         bool flipVertically = false;
         int sourceWidth = 1;
         int sourceHeight = 1;
@@ -17638,7 +17642,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 previewMin.y + (availableHeight - imageSize.y) * 0.5f);
             const ImVec2 imageMax(imageMin.x + imageSize.x, imageMin.y + imageSize.y);
             drawList->AddImage(
-                (ImTextureID)(intptr_t)textureId,
+                ImTextureID(textureId),
                 imageMin,
                 imageMax,
                 flipVertically ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f),

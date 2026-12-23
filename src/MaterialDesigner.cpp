@@ -2,7 +2,8 @@
 #if CANIS_EDITOR
 #include <Canis/EditorPanelMaximizer.hpp>
 #include <Canis/External/tinygltf/json.hpp>
-#include <Canis/OpenGL.hpp>
+#include <Canis/EditorGraphics.hpp>
+#include <memory>
 #include <Canis/ShaderGraphGraphEditor.hpp>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -92,7 +93,7 @@ struct MaterialDesigner::State : GE::Delegate {
     std::vector<ImVec2> layout;
     std::vector<string> names;
     std::future<string> job;
-    GLuint atlas = 0;
+    ImTextureID atlas = 0;
     int selected = 0, channel = 0, res = 1, repeats = 2;
     int repetitions = 1;
     float turn = 0, light = 35;
@@ -103,8 +104,7 @@ struct MaterialDesigner::State : GE::Delegate {
     ImVec2 finalPos{};
     bool customPos = false;
     ~State() {
-        if (atlas && SDL_GL_GetCurrentContext())
-            glDeleteTextures(1, &atlas);
+        EditorGraphics::ReleaseImage(atlas);
     }
     J &nodes() { return doc.at("nodes"); }
     int count() { return int(nodes().size()); }
@@ -349,16 +349,10 @@ struct MaterialDesigner::State : GE::Delegate {
                                                         &h, nullptr, 4);
                     if (!pixels)
                         throw std::runtime_error("Invalid preview atlas");
-                    GLint prior;
-                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prior);
-                    if (!atlas)
-                        glGenTextures(1, &atlas);
-                    glBindTexture(GL_TEXTURE_2D, atlas);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-                    glBindTexture(GL_TEXTURE_2D, prior);
-                    stbi_image_free(pixels);
+                    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> decoded(pixels, stbi_image_free);
+                    const auto next = EditorGraphics::CreateImage(w, h, decoded.get());
+                    EditorGraphics::ReleaseImage(atlas);
+                    atlas = next;
                     rendered = submitted;
                 }
             } catch (std::exception &e) {

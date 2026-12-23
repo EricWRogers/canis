@@ -55,6 +55,21 @@ if(NOT CANIS_ENABLE_CSHARP OR NOT CANIS_PLATFORM_WEB)
 endif()
 
 add_library(${CANIS_ENGINE_LIB} ${CANIS_ENGINE_LIBRARY_TYPE} ${CANIS_HEADERS} ${CANIS_SOURCES})
+if(WIN32 AND MSVC AND CANIS_ENGINE_LIBRARY_TYPE STREQUAL "SHARED")
+    # Keep GameCode's automatic exports separate from the much larger engine DLL.
+    set(_exports "${CMAKE_CURRENT_BINARY_DIR}/exports-$<CONFIG>")
+    set(_filter "${CMAKE_CURRENT_SOURCE_DIR}/cmake/FilterExports.cmake")
+    file(GENERATE OUTPUT "${_exports}.objs"
+        CONTENT "$<JOIN:$<TARGET_OBJECTS:CanisEngine>,\n>\n")
+    set_target_properties(CanisEngine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+    set_property(TARGET CanisEngine APPEND PROPERTY LINK_DEPENDS "${_filter}")
+    add_custom_command(TARGET CanisEngine PRE_LINK
+        COMMAND "${CMAKE_COMMAND}" -E __create_def "${_exports}.raw.def" "${_exports}.objs"
+        COMMAND "${CMAKE_COMMAND}" "-DBASE=${_exports}" -P "${_filter}"
+        VERBATIM)
+    target_link_options(CanisEngine PRIVATE "/DEF:${_exports}.def")
+endif()
+
 if(CANIS_ENABLE_EDITOR)
     # Keep the typeface and its license outside the game's asset index.
     add_custom_command(TARGET ${CANIS_ENGINE_LIB} POST_BUILD
@@ -142,6 +157,8 @@ target_compile_definitions(${CANIS_ENGINE_LIB} PRIVATE CANIS_HAS_FREETYPE)
 message(STATUS "CanisEngine: using vendored FreeType submodule")
 
 if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
+    add_test(NAME CanisWindowsExportPolicy
+        COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestFilterExports.cmake")
     add_executable(CanisWeatherTransitionTests tests/WeatherTransitionTests.cpp)
     target_link_libraries(CanisWeatherTransitionTests PRIVATE CanisEngine)
     add_test(NAME CanisWeatherTransitionTests COMMAND CanisWeatherTransitionTests)
@@ -562,6 +579,10 @@ if(CANIS_WEBGPU_PREVIEW)
     add_subdirectory(tools/webgpu EXCLUDE_FROM_ALL)
     set_target_properties(CanisWebGPURenderer PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_sources(CanisEngine PRIVATE tools/webgpu/Preview.cpp)
+    if(CANIS_ENABLE_EDITOR)
+        target_sources(CanisEngine PRIVATE tools/webgpu/EditorGPU.cpp)
+        set_property(SOURCE src/EditorGraphics.cpp APPEND PROPERTY COMPILE_DEFINITIONS CANIS_WEBGPU_PREVIEW=1)
+    endif()
     set_property(SOURCE src/VfxGraphEditor.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         CANIS_WEBGPU_PREVIEW=1 CANIS_PARTICLE_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/tools/webgpu/Particles.wgsl")
     set_property(SOURCE src/App.cpp src/ECS/Systems/SpriteRenderer2DSystem.cpp

@@ -305,7 +305,7 @@ namespace Canis
         bool GetModelPreviewTexture(const std::string &_modelPath, unsigned int &_textureId);
         bool GetScenePreviewTexture(
             const std::string &_scenePath,
-            unsigned int &_textureId,
+            uint64_t &_textureId,
             int &_width,
             int &_height);
         void DestroyAssetPreviewCache();
@@ -522,7 +522,8 @@ namespace Canis
         std::unordered_map<std::string, MaterialPreviewCacheEntry> m_modelPreviewCache = {};
         struct ScenePreviewCacheEntry
         {
-            GLTexture texture = {};
+            uint64_t image = 0;
+            int width = 0, height = 0;
             std::filesystem::file_time_type writeTime = std::filesystem::file_time_type::min();
         };
         std::unordered_map<std::string, ScenePreviewCacheEntry> m_scenePreviewCache = {};
