@@ -406,6 +406,8 @@ struct VfxEditor::State : GE::Delegate {
                     n[k] = v;
             }
             fields({"radius", "speed", "spread", "lifetime"});
+            if (n.value("shape", "") == "ring")
+                fields({"ringTilt", "ringStep", "phase", "radialSpeed", "tangentSpeed"});
         }
         if (ui::CollapsingHeader("Update stack", ImGuiTreeNodeFlags_DefaultOpen)) {
             if (!n.contains("modules"))
@@ -464,6 +466,8 @@ struct VfxEditor::State : GE::Delegate {
                     n.erase("sprite");
             }
             fields({"softness", "stretch"});
+            if (n.value("renderer", "") == "quad")
+                fields({"rotation", "spin"});
             curve(n, false);
             if (!n.contains("sizeCurve"))
                 fields({"size", "midSize", "endSize"});

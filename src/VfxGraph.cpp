@@ -45,7 +45,10 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"duration", 3, .05f, 60}, {"lifetime", 1.8f, .03f, 20}, {"radius", .12f, 0, 10},
                       {"speed", 3, 0, 40},       {"spread", .42f, 0, 3.142f},  {"size", .09f, .001f, 3},
                       {"endSize", .005f, 0, 3},  {"midSize", .058f, 0, 3},     {"inherit", 0, -2, 2},
-                      {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 64},     {"softness", .8f, 0, 1}};
+                      {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 64},     {"softness", .8f, 0, 1},
+                      {"ringTilt", 0, -180, 180}, {"ringStep", 0, -360, 360}, {"phase", 0, -360, 360},
+                      {"radialSpeed", 0, -40, 40}, {"tangentSpeed", 0, -40, 40},
+                      {"rotation", 0, -360, 360}, {"spin", 0, -1440, 1440}};
 enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
@@ -59,6 +62,8 @@ struct Block {
 struct Emitter {
     std::string name, shape, renderer, event, source;
     float rate, delay, duration, life, radius, speed, spread, size, end, mid, inherit, stretch, softness;
+    float ringTilt, ringStep, phase, radialSpeed, tangentSpeed, rotation, spin;
+    unsigned int sequence = 0;
     int burst, count;
     bool loop, enabled;
     V offset, direction;
@@ -268,9 +273,15 @@ struct VfxSystem::State {
             V p = pos + e.offset;
             if (e.shape == "sphere")
                 p += direction(3.141593f, V(0, 1, 0)) * e.radius * std::cbrt(unit());
+            V launch(0);
             if (e.shape == "ring") {
-                float a = unit() * 6.283185f;
-                p += V(std::cos(a), 0, std::sin(a)) * e.radius;
+                // Step zero preserves the original random sampling and RNG sequence.
+                float a = e.phase + (e.ringStep == 0 ? unit() * 6.283185f : e.sequence++ * e.ringStep);
+                V axis(0, std::sin(e.ringTilt), std::cos(e.ringTilt));
+                V radial = V(std::cos(a), 0, 0) + axis * std::sin(a);
+                V tangent = V(-std::sin(a), 0, 0) + axis * std::cos(a);
+                p += radial * e.radius;
+                launch = radial * e.radialSpeed + tangent * e.tangentSpeed;
             }
             if (e.shape == "surface") {
                 size_t k =
@@ -283,7 +294,7 @@ struct VfxSystem::State {
             if (e.shape == "box")
                 p += V{unit() * 2 - 1, unit() * 2 - 1, unit() * 2 - 1} * e.radius;
             V dir = direction(e.spread, e.direction);
-            V v = velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
+            V v = launch + velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
             Particle particle{p, v, 0, e.life, i, {}};
             particle.history.fill(p);
             particles.push_back(particle);
@@ -537,6 +548,13 @@ void VfxSystem::Load(const std::string &text) {
         std::map<std::string, float> f;
         for (auto &spec : fields)
             f[spec.key] = read(j, spec);
+        e.ringTilt = glm::radians(f["ringTilt"]);
+        e.ringStep = glm::radians(f["ringStep"]);
+        e.phase = glm::radians(f["phase"]);
+        e.radialSpeed = f["radialSpeed"];
+        e.tangentSpeed = f["tangentSpeed"];
+        e.rotation = glm::radians(f["rotation"]);
+        e.spin = glm::radians(f["spin"]);
         e.rate = f["rate"];
         e.burst = int(f["burst"]);
         e.delay = f["delay"];
@@ -598,8 +616,10 @@ void VfxSystem::Restart() {
     s.rng = s.seed;
     s.remainder = 0;
     s.ticks = s.spawned = s.dropped = s.events = 0;
-    for (auto &e : s.emitters)
+    for (auto &e : s.emitters) {
         e.carry = 0;
+        e.sequence = 0;
+    }
 }
 void VfxSystem::Trigger(const std::string &name, V p) {
     for (int i = 0; i < int(data->emitters.size()); ++i)
@@ -752,7 +772,8 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             }
         } else {
             auto dot = [&](float w, C tint, float softness) {
-                V side(w, 0, 0), up(0, w, 0);
+                float a = e.rotation + p.age * e.spin;
+                V side(w * std::cos(a), w * std::sin(a), 0), up(-side.y, side.x, 0);
                 quad(q - up, q + up, side, side, tint, softness);
             };
             if (e.renderer == "glow")
