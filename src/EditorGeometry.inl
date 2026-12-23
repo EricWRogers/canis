@@ -66,6 +66,15 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     frame.effects.push_back(stage);
                 }
             }
+            struct TranslucentPart
+            {
+                int priority;
+                float distanceSquared;
+                bool writeDepth;
+                std::vector<uint32_t> indices;
+            };
+            std::vector<TranslucentPart> translucent;
+            size_t indexCount = 0;
             std::vector<ModelAsset::PrimitiveBuild3D> primitives;
             for (const auto &candidate : m_batchCache->candidates)
             {
@@ -79,7 +88,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 if (candidate.cullable && BoundsOutsideFrustum(vp * matrix, candidate.minimum, candidate.maximum))
                     continue;
                 auto *asset = AssetManager::GetModel(id);
-                if (!entity || !asset || candidate.transparent) return 0;
+                if (!entity || !asset) return 0;
                 const auto index = scene->GetEntityIndex(*entity);
                 if (index < 0) return 0;
                 const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(handle), model, *asset);
@@ -123,11 +132,12 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 {
                     if (part.indices.empty()) continue;
                     if (frame.vertices.size() + part.vertices.size() > 4000000 ||
-                        frame.indices.size() + part.indices.size() > 16000000)
+                        indexCount + part.indices.size() > 16000000)
                         return 0;
                     auto tint = LODColor(handle, model.color) * part.baseColor;
                     if (bareTerrain)
                         tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
+                    const MaterialAsset *surface = nullptr;
                     if (material)
                     {
                         tint *= material->color;
@@ -136,21 +146,73 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                         if (slot >= 0 && size_t(slot) < material->materialIds.size() && material->materialIds[slot] >= 0)
                             id = material->materialIds[slot];
                         if (id >= 0)
-                            if (auto *surface = AssetManager::GetMaterial(id))
-                                tint *= surface->color;
+                            surface = AssetManager::GetMaterial(id);
+                        if (surface)
+                            tint *= surface->color;
                     }
                     const auto first = static_cast<uint32_t>(frame.vertices.size());
+                    bool blend = false;
                     for (const auto &v : part.vertices)
                     {
                         const auto world = matrix * Vector4(v.position, 1);
                         const auto color = tint * v.color;
-                        frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b}, uint32_t(index + 1)});
+                        const float alpha = std::clamp(color.a, 0.f, 1.f);
+                        blend |= alpha < .999f;
+                        frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
+                                                  uint32_t(index + 1), alpha});
                     }
+                    auto *destination = &frame.indices;
+                    if (blend)
+                    {
+                        const auto delta = Vector3(matrix[3]) - cameraPosition;
+                        translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
+                                               surface && surface->transparentDepthWrite, {}});
+                        destination = &translucent.back().indices;
+                        destination->reserve(part.indices.size());
+                    }
+                    indexCount += part.indices.size();
                     for (auto i : part.indices)
                     {
                         if (i >= part.vertices.size()) return 0;
-                        frame.indices.push_back(first + i);
+                        destination->push_back(first + i);
                     }
+                }
+            }
+            // Match the authored camera's priority and far-to-near ordering.
+            std::stable_sort(translucent.begin(), translucent.end(), [](const auto &a, const auto &b) {
+                if (a.priority != b.priority) return a.priority < b.priority;
+                return a.distanceSquared > b.distanceSquared;
+            });
+            frame.indices.reserve(indexCount);
+            for (const auto &part : translucent)
+            {
+                frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth});
+                frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
+            }
+
+            auto lineVertex = [&](const Vector3 &v, const Color &color) {
+                frame.vertices.push_back({{v.x, v.y, v.z}, {color.r, color.g, color.b}, 0, color.a});
+            };
+            if (scene->GetShowColliders())
+            {
+                const auto lines = CollectColliderLines(_registry);
+                if (frame.vertices.size() + lines.size() > 4000000) return 0;
+                for (const auto &v : lines)
+                    lineVertex(v, Color(.15f, .85f, 1.f, .9f));
+                const auto *xray = std::getenv("CANIS_COLLIDER_XRAY");
+                if (xray && std::string_view(xray) == "0")
+                    frame.depthLineVertices = uint32_t(lines.size());
+                else
+                    frame.overlayVertices = uint32_t(lines.size());
+            }
+            if (request->scenePass)
+            {
+                for (const auto &line : scene->GetDebugGizmoLines())
+                {
+                    if (frame.vertices.size() + 2 > 4000000) return 0;
+                    lineVertex(line.start, line.color);
+                    lineVertex(line.end, line.color);
+                    frame.overlayVertices += 2;
                 }
             }
             effectCount = frame.effects.size();
