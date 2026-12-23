@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 #include <webgpu/wgpu.h>
 
@@ -32,6 +33,9 @@ struct ImageSettings
 std::shared_ptr<MaterialImage> uploadMaterialImage(WGPUDevice, unsigned, unsigned,
                                                     const uint8_t *, ImageSettings = {});
 using Maps = std::array<std::shared_ptr<MaterialImage>, 6>; // color, normal, specular, roughness, metal, emission
+std::shared_ptr<MaterialImage> uploadSky(WGPUDevice, unsigned side, const uint8_t *rgba);
+std::shared_ptr<MaterialImage> inspectionSky(const std::string &path);
+std::shared_ptr<MaterialImage> &cachedSky(const std::string &path);
 struct ViewportVertex
 {
     float position[3], color[3];
@@ -51,11 +55,14 @@ struct ViewportCamera
     uint32_t lightCount, cascades, shadowSize;
     float softness, viewDepth[4], ranges[4], scale[4];
     ViewportLight lights[32];
+    float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
 };
 struct ViewportFrame
 {
     ViewportCamera camera{};
     WGPUColor clear{};
+    std::shared_ptr<MaterialImage> sky, targetSky;
+    const uint8_t *cloudNoise = nullptr; // Shared 64³ RG8 volume.
     float inverseProjection[16]{}, inverseView[16]{};
     std::vector<Renderer::PostPass> effects;
     std::vector<ViewportVertex> vertices;
@@ -76,11 +83,12 @@ class EditorViewport
     std::unique_ptr<Renderer> post;
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, Material, MaterialAlpha, MaterialDepth, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, PassCount };
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
-    std::shared_ptr<MaterialImage> white;
+    std::shared_ptr<MaterialImage> white, blackSky, noise, emptyNoise;
+    void drawSky(WGPURenderPassEncoder, const ViewportFrame &);
     WGPUTexture shadowMap{};
     WGPUTextureView shadowArray{}, slices[2]{};
     uint32_t mapSize{}, layers{};

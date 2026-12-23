@@ -994,10 +994,10 @@ namespace Canis
         return true;
     }
 
-    bool SkyboxAsset::Load(std::string _path)
+    // Both backends consume the same face ordering and authored rotations.
+    template<class Upload>
+    static bool DecodeSkyFaces(const std::string &_path, Upload upload)
     {
-        Free();
-
         if (!FileExists(_path.c_str()))
         {
             Debug::Warning("Skybox file not found: %s", _path.c_str());
@@ -1017,9 +1017,6 @@ namespace Canis
                 return false;
             }
         }
-
-        glGenTextures(1, &m_cubemapTexture);
-        glBindTexture(GL_TEXTURE_CUBE_MAP, m_cubemapTexture);
 
         stbi_set_flip_vertically_on_load(false);
         bool loadedAllFaces = true;
@@ -1069,6 +1066,41 @@ namespace Canis
                 pixels = rotated.data();
             }
 
+            loadedAllFaces = upload(i, outputWidth, outputHeight, pixels);
+            stbi_image_free(data);
+            if (!loadedAllFaces) break;
+        }
+        stbi_set_flip_vertically_on_load(true);
+        return loadedAllFaces;
+    }
+
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+    std::shared_ptr<WebGPU::MaterialImage> WebGPU::inspectionSky(const std::string &path)
+    {
+        auto &cached = cachedSky(path);
+        if (cached) return cached;
+        int side = 0;
+        std::vector<uint8_t> faces;
+        if (!DecodeSkyFaces(path, [&](int i, int w, int h, const uint8_t *pixels) {
+            if (w != h || w < 1 || w > 8192 || (i && w != side)) return false;
+            side = w;
+            if (!i) faces.reserve(size_t(w) * h * 24);
+            faces.insert(faces.end(), pixels, pixels + size_t(w) * h * 4);
+            return true;
+        })) return {};
+        cached = uploadSky(editorDevice(), side, faces.data());
+        return cached;
+    }
+#endif
+
+    bool SkyboxAsset::Load(std::string _path)
+    {
+        Free();
+        glGenTextures(1, &m_cubemapTexture);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_cubemapTexture);
+
+        const bool loadedAllFaces = DecodeSkyFaces(_path, [](int i, int outputWidth, int outputHeight,
+                                                             const unsigned char *pixels) {
             glTexImage2D(
                 GL_TEXTURE_CUBE_MAP_POSITIVE_X + i,
                 0,
@@ -1079,11 +1111,8 @@ namespace Canis
                 GL_RGBA,
                 GL_UNSIGNED_BYTE,
                 pixels);
-            stbi_image_free(data);
-        }
-
-        stbi_set_flip_vertically_on_load(true);
-
+            return true;
+        });
         if (!loadedAllFaces)
         {
             glBindTexture(GL_TEXTURE_CUBE_MAP, 0);

@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <cstdio>
+#include <cstdlib>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <vector>
@@ -148,6 +149,55 @@ static bool checkMaterials(ViewportFrame frame)
     const uint8_t red[] = {255, 0, 0, 255};
     frame.materials[1][4] = image(red);
     return render() && smooth > rough + 5 && rough > at(32, 0) + 5;
+}
+
+// A constant ray selects one cube face without relying on the camera UI.
+static bool checkSky(ViewportFrame frame)
+{
+    frame.camera.eyeSpacing[3] = 0;
+    uint8_t faces[24]{};
+    for (int i = 0; i < 6; ++i)
+    {
+        faces[i*4] = uint8_t(30 + i*35);
+        faces[i*4+3] = 255;
+    }
+    frame.sky = uploadSky(editorDevice(), 1, faces);
+    frame.camera.skyMix[0] = 1;
+    std::vector<unsigned char> pixels(64 * 64 * 4);
+    auto render = [&]() {
+        const auto view = drawViewport(true, 64, 64, frame);
+        return view && captureEditor(nullptr, view, 64, 64, pixels.data()) &&
+               pickViewport(1,1) == 0 && pickViewport(32,32) == 17;
+    };
+    for (int i = 0; i < 6; ++i)
+    {
+        auto &ray = frame.camera.skyRay[12+i/2];
+        ray = i%2 ? -1.f : 1.f;
+        if (!render() || std::abs(int(pixels[0])-faces[4*i]) > 2) return false;
+        ray = 0;
+    }
+    frame.camera.skyRay[12] = 1;
+    frame.camera.skyMix[0] = 0;
+    frame.camera.skyMix[1] = 1;
+    frame.camera.skyMix[2] = .5f;
+    faces[0] = 255;
+    frame.targetSky = uploadSky(editorDevice(), 1, faces);
+    // Half the radiance of white maps to approximately 186 in display space.
+    if (!render() || pixels[0] < 184 || pixels[0] > 188) return false;
+    std::vector<uint8_t> volume(64*64*64*2, 255);
+    frame.cloudNoise = volume.data();
+    frame.camera.skyRay[12] = 0;
+    frame.camera.skyRay[13] = 1;
+    frame.camera.skyMix[3] = 16;
+    frame.camera.cloudMin[0] = frame.camera.cloudMin[2] = -100;
+    frame.camera.cloudMin[1] = 1;
+    frame.camera.cloudMin[3] = .01f;
+    frame.camera.cloudMax[0] = frame.camera.cloudMax[2] = 100;
+    frame.camera.cloudMax[1] = 60;
+    frame.camera.cloudMax[3] = .2f;
+    frame.camera.cloudWind[2] = frame.camera.cloudWind[3] = 1;
+    frame.camera.ambient[1] = 1;
+    return render() && pixels[1] > 50 && pixels[0] < 60;
 }
 
 static bool checkLayers(ViewportFrame frame)
@@ -323,6 +373,8 @@ int main(int, char **)
             return 9;
         if (i == 3 && !checkMaterials(frame))
             return 10;
+        if (i == 4 && !checkSky(frame))
+            return 11;
     }
     std::printf("WebGPU editor presented=%d resizes=2 GLcontext=%d\n", presented,
                 SDL_GL_GetCurrentContext() != nullptr);
