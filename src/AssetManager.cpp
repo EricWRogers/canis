@@ -1057,7 +1057,15 @@ namespace Canis
                 if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".tga"||ext==".bmp")textures.push_back(path);
                 else if(ext==".material"||ext==".scene"||ext==".terrain")
                 {
-                    try {collect(YAML::LoadFile(path));}
+                    try
+                    {
+                        const auto dependency = YAML::LoadFile(path);
+                        // Level selectors reference entire worlds. Preload their textures
+                        // when Scene::Load opens them, while still following prefab files.
+                        if (ext == ".scene" && dependency.IsMap() && dependency["Environment"])
+                            continue;
+                        collect(dependency);
+                    }
                     catch(const YAML::Exception &error){Debug::Warning("Asset preload dependency '%s': %s",path.c_str(),error.what());}
                 }
             }

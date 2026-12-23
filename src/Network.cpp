@@ -1590,6 +1590,11 @@ namespace Canis
 
     void NetworkSession::RememberDeparture(const NetworkPlayer &_player)
     {
+        // A single poll may receive a player's final datagrams and BYE together.
+        // Nothing queued by that peer should outlive its roster entry.
+        std::erase_if(m_gameActions, [&](const NetworkGameAction &action) {
+            return action.senderClientId == _player.id;
+        });
         if (m_departedPlayers.size() >= 32)
             m_departedPlayers.erase(m_departedPlayers.begin());
         m_departedPlayers.push_back(_player);

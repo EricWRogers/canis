@@ -2339,6 +2339,7 @@ namespace Canis
         EndGameCodeRegistration();
         runtime.gameCodeInitialized = true;
 
+        const auto startupLoadStart = SDL_GetTicksNS();
         scene.Load(startupScenePath);
         if(runtime.launch.prepareLightingScenarios) {
             std::string error;
@@ -2397,6 +2398,8 @@ namespace Canis
                 runtime.timeline.size(),
                 runtime.launch.offscreen ? "true" : "false");
         }
+        Debug::Log("Startup scene ready in %.1f ms", (SDL_GetTicksNS() - startupLoadStart) / 1e6);
+        Time::ResetFrameClock();
     }
 
     bool App::RunFrame()
@@ -2579,6 +2582,8 @@ namespace Canis
         // Commit scene changes before ticking: a newly loaded scene must run
         // Ready() and its first update before any renderer can see it. Loads
         // requested during this tick are committed at the next frame boundary.
+        const bool loadingScene = !m_pendingScenePath.empty();
+        const auto loadStart = SDL_GetTicksNS();
         ProcessPendingSceneLoad();
 
         bool runGameTick = true;
@@ -3011,6 +3016,17 @@ namespace Canis
 
         // Keep replay input and stop events reachable when gameplay pauses.
         runtime.simulationTime += static_cast<double>(Time::UnscaledDeltaTime());
+        // Scene activation includes Ready callbacks, GPU uploads and first presentation.
+        // Report slow loads separately so they never become the next simulation step.
+        if ((loadingScene || runtime.simulationFrame == 1) && !runtime.editorRuntimeEnabled)
+        {
+            const auto elapsed = SDL_GetTicksNS() - loadStart;
+            if (elapsed > 250000000)
+            {
+                Debug::Log("First presentation of '%s' took %.1f ms", scene.GetPath().c_str(), elapsed / 1e6);
+                Time::ResetFrameClock();
+            }
+        }
 
         return true;
     }
