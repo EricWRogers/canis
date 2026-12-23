@@ -1,6 +1,7 @@
 #include <Canis/External/tinygltf/json.hpp>
 #include <Canis/OpenGL.hpp>
 #include <Canis/VfxGraph.hpp>
+#include "TextureSamplerBinding.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -52,7 +53,10 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"radialSpeed", 0, -40, 40}, {"tangentSpeed", 0, -40, 40},
                       {"rotation", 0, -360, 360}, {"spin", 0, -1440, 1440},
                       {"pivotX", 0, -1, 1}, {"pivotY", 0, -1, 1}, {"aspect", 1, .05f, 8},
-                      {"ringAlignment", 0, 0, 1}, {"trailSamples", 10, 2, 32}};
+                      {"ringAlignment", 0, 0, 1}, {"trailSamples", 10, 2, 32},
+                      {"density", 3, .01f, 24}, {"noiseScale", 3, .1f, 16}, {"steps", 12, 4, 32},
+                      {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
+                      {"normalCutoff", .3f, 0, 1}};
 enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
@@ -69,6 +73,7 @@ struct Emitter {
     float ringTilt, ringStep, phase, radialSpeed, tangentSpeed, rotation, spin;
     float pivotX, pivotY, aspect, ringAlignment;
     int trailSamples;
+    float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
@@ -133,13 +138,13 @@ std::string VfxControls() {
                                "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
                    {"shapes", {"point", "sphere", "ring", "box", "surface"}},
-                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal"}},
+                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal"}},
                    {"blends", {"additive", "alpha"}},
                    {"events", {"birth", "death", "collision", "manual"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
                    {"emitters", {1, 16}},
-                   {"sprite", "Optional 64x64 RGBA8 image as hex, top row first. Used by quad output."},
+                   {"sprite", "Optional 64x64 RGBA8 image as hex, top row first. Used by quad and decal outputs."},
                    {"sizeCurve", "2..16 sorted [normalizedAge,size] keys, endpoints 0 and 1"},
                    {"gradient", "2..16 sorted [normalizedAge,r,g,b,a] keys, endpoints 0 and 1"},
                    {"surface", "Array of 3..12288 XYZ positions grouped by triangles. Sampled by area."},
@@ -246,6 +251,7 @@ struct VfxSystem::State {
     std::vector<unsigned char> atlas;
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
+    bool spatial = false;
     bool compute = false, gpu = false, hasFlock = false;
     int capacity = 0;
     uint32_t seed = 1, rng = 1;
@@ -544,7 +550,8 @@ void VfxSystem::Load(const std::string &text) {
                     e.shape == "surface",
                 "Invalid shape");
         require(e.renderer == "glow" || e.renderer == "quad" || e.renderer == "ribbon" ||
-                    e.renderer == "streak" || e.renderer == "crystal",
+                    e.renderer == "streak" || e.renderer == "crystal" ||
+                    e.renderer == "volume" || e.renderer == "decal",
                 "Invalid renderer");
         if (j.contains("sprite")) {
             auto &hex = j.at("sprite").get_ref<const std::string &>();
@@ -624,9 +631,16 @@ void VfxSystem::Load(const std::string &text) {
         e.aspect = f["aspect"];
         e.ringAlignment = f["ringAlignment"];
         e.trailSamples = int(f["trailSamples"]);
+        e.density = f["density"];
+        e.noiseScale = f["noiseScale"];
+        e.steps = std::round(f["steps"]);
+        e.anisotropy = f["anisotropy"];
+        e.projectionDepth = f["projectionDepth"];
+        e.normalCutoff = f["normalCutoff"];
+        s.spatial |= e.enabled && (e.renderer == "volume" || e.renderer == "decal");
         auto blend = j.value("blend", "additive");
         require(blend == "alpha" || blend == "additive", "Invalid VFX blend mode");
-        e.alpha = blend == "alpha";
+        e.alpha = blend == "alpha" || e.renderer == "volume" || e.renderer == "decal";
         e.rate = f["rate"];
         e.burst = int(f["burst"]);
         e.delay = f["delay"];
@@ -725,6 +739,7 @@ std::string VfxSystem::Stats() const {
         .dump();
 }
 namespace {
+#include "VfxLighting.inl"
 struct Batch {
     GLuint program = 0, vao = 0, buffer = 0, texture = 0;
     std::vector<unsigned char> uploaded;
@@ -787,12 +802,16 @@ result=vec4(c.rgb,c.a*a);})");
     }
 };
 } // namespace
-void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model) const {
+bool VfxSystem::NeedsDepth() const { return data->spatial; }
+void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
+                     const VfxLighting &lighting) const {
     if (data->particles.empty())
         return;
     static thread_local Batch gpu;
     static thread_local std::vector<VfxVertex> batch;
     batch.clear();
+    static thread_local std::vector<SpatialParticle> spatial;
+    spatial.clear();
     auto mv = view * model;
     auto project = [&](V p) { return V(mv * C(p, 1)); };
     auto quad = [&](V a, V b, V left, V right, C color, float soft) {
@@ -819,6 +838,20 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             r = .5f * glm::length(V(model[0])) * sample(e.sizes);
         if (!e.colors.empty())
             c = sample(e.colors);
+        if (e.renderer == "decal" || e.renderer == "volume") {
+            float localRadius = r / std::max(1.e-7f, glm::length(V(model[0])));
+            if (localRadius <= .0001f || c.a <= 0.f) return;
+            if (e.renderer == "decal") {
+                if (lighting.depth)
+                    spatial.push_back({C(p.p, localRadius), c,
+                        C(e.projectionDepth, e.aspect, e.rotation + p.age * e.spin + p.angle, float(e.sprite)),
+                        C(e.normalCutoff, 0, 0, 0)});
+            } else {
+                spatial.push_back({C(p.p, localRadius), c, C(0, 0, 0, p.age * .12f + p.angle),
+                                   C(e.density, e.noiseScale, e.steps, e.anisotropy)});
+            }
+            return;
+        }
         auto q = project(p.p);
         if (e.renderer == "crystal") {
             // An octahedral mesh oriented along the velocity.
@@ -874,7 +907,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
         for (size_t i = 0; i < data->particles.size(); ++i) {
             auto &p = data->particles[i];
             if (data->emitters[p.emitter].alpha)
-                sorted.emplace_back(project(p.p).z, i);
+                sorted.emplace_back(data->emitters[p.emitter].renderer == "decal" ? -1.e30f : project(p.p).z, i);
         }
         std::sort(sorted.begin(), sorted.end());
         for (auto &entry : sorted)
@@ -898,6 +931,8 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     gpu.init();
     glUseProgram(gpu.program);
     GLint active = 0, previousTexture = 0;
+    GLint sampler0 = TextureSamplerBinding(0);
+    glBindSampler(0, 0);
     if (!data->atlas.empty()) {
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
         glActiveTexture(GL_TEXTURE0);
@@ -919,6 +954,12 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glEnable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);
+    if (!spatial.empty()) {
+        static thread_local SpatialRenderer renderer;
+        renderer.draw(spatial, projection * mv, model, lighting);
+        glBindVertexArray(gpu.vao);
+        glUseProgram(gpu.program);
+    }
     if (translucent) {
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glDrawArrays(GL_TRIANGLES, 0, translucent);
@@ -931,6 +972,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
         glBindTexture(GL_TEXTURE_2D, previousTexture);
         glActiveTexture(active);
     }
+    glBindSampler(0, sampler0);
     glDepthMask(mask);
     glBlendFuncSeparate(src, dst, sa, da);
     if (!blend)
@@ -941,4 +983,5 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glUseProgram(program);
 }
+#include "VfxPreview.inl"
 } // namespace Canis

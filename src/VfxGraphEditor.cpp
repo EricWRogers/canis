@@ -29,14 +29,9 @@ struct VfxEditor::State : GE::Delegate {
     string error, param;
     bool playing = true;
     float yaw = .3f, pitch = .12f, distance = 7, speed = 1;
-    GLuint buffer = 0, texture = 0;
-    int width = 0, height = 0;
-    ~State() {
-        if (SDL_GL_GetCurrentContext()) {
-            glDeleteFramebuffers(1, &buffer);
-            glDeleteTextures(1, &texture);
-        }
-    }
+    VfxPreview target;
+    float sun = -.8f;
+    bool warmup = true;
     string uniqueName() {
         for (int i = 1;; i++) {
             string name = "Layer " + std::to_string(i);
@@ -207,41 +202,14 @@ struct VfxEditor::State : GE::Delegate {
         options.mDefaultSlotColor = IM_COL32(144, 195, 220, 255);
         GE::Show(*this, options, view, true, &fit);
     }
-    void preview() {
-        ImVec2 size = ui::GetContentRegionAvail();
+    void preview(ImVec2 size) {
         int w = int(size.x), h = int(size.y);
         if (w < 2 || h < 2)
             return;
-        GLint prev, vp[4], tex;
-        float clear[4];
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
-        glGetIntegerv(GL_VIEWPORT, vp);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
-        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-        if (!buffer) {
-            glGenFramebuffers(1, &buffer);
-            glGenTextures(1, &texture);
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, buffer);
-        if (w != width || h != height) {
-            width = w;
-            height = h;
-            glBindTexture(GL_TEXTURE_2D, texture);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-            glBindTexture(GL_TEXTURE_2D, tex);
-        }
-        glViewport(0, 0, w, h);
-        glClearColor(.025, .04, .08, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        Vector3 target(0, 1.5, 0),
-            eye = target + distance * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
-        sim.Draw(glm::perspective(.75f, float(w) / h, .01f, 200.f),
-                 glm::lookAt(eye, target, Vector3(0, 1, 0)));
-        glBindFramebuffer(GL_FRAMEBUFFER, prev);
-        glViewport(vp[0], vp[1], vp[2], vp[3]);
-        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        Vector3 focus(0, sim.NeedsDepth() ? 1.08f : 1.5f, 0);
+        auto eye = focus + distance * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
+        auto texture = target.Render(sim, w, h, glm::perspective(.75f, float(w) / h, .03f, 200.f),
+                                     glm::lookAt(eye, focus, Vector3(0, 1, 0)), sun);
         ui::Image((ImTextureID)(uintptr_t)texture, size, {0, 1}, {1, 0});
         if (ui::IsItemHovered()) {
             auto &io = ui::GetIO();
@@ -555,15 +523,24 @@ struct VfxEditor::State : GE::Delegate {
         }
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
-            combo("blend", "additive", "blends");
+            string renderer = n.value("renderer", "glow");
+            if (renderer == "volume") {
+                fields({"density", "noiseScale", "steps", "anisotropy"});
+                ui::TextWrapped("Light scatters inside the particle. More steps improve quality and cost more GPU time.");
+            } else if (renderer == "decal") {
+                fields({"projectionDepth", "normalCutoff", "aspect", "rotation", "spin"});
+                ui::TextWrapped("Projects down local Y onto opaque surfaces. Depth is the half-height of the projector.");
+            } else
+                combo("blend", "additive", "blends");
             if (n.value("renderer", "") == "ribbon")
                 fields({"trailSamples"});
             if (n.contains("sprite")) {
-                ui::TextDisabled("Embedded sprite   64 x 64   /   Quad");
+                ui::TextDisabled("Embedded sprite   64 x 64");
                 if (ui::Button("Remove sprite"))
                     n.erase("sprite");
             }
-            fields({"softness", "stretch"});
+            if (renderer != "decal" && renderer != "volume")
+                fields({"softness", "stretch"});
             if (n.value("renderer", "") == "quad")
                 fields({"rotation", "spin", "pivotX", "pivotY", "aspect", "ringAlignment"});
             curve(n, false);
@@ -587,6 +564,12 @@ VfxEditor::~VfxEditor() = default;
 void VfxEditor::Open(const string &text) {
     auto &s = *data;
     s.sim.Load(text);
+    s.warmup = true;
+    s.playing = true;
+    s.sun = -.8f;
+    s.pitch = s.sim.NeedsDepth() ? .44f : .12f;
+    s.yaw = .3f;
+    s.distance = 7;
     s.doc = J::parse(text);
     if (!s.doc.contains("parameters"))
         s.doc["parameters"] = J::object();
@@ -614,6 +597,30 @@ void VfxEditor::Replace(const string &text) {
     s.error.clear();
 }
 string VfxEditor::Document() const { return data->doc.dump(2); }
+void VfxEditor::InspectorPreview(float size) {
+    auto &s = *data;
+    if (s.warmup) {
+        s.sim.Advance(.85f);
+        s.warmup = false;
+    }
+    if (s.playing)
+        s.sim.Advance(std::min(.1f, ui::GetIO().DeltaTime));
+    s.preview({size, size});
+    ui::SetItemTooltip("Drag to orbit, scroll to zoom");
+    if (ui::Button(s.playing ? "Pause" : "Play"))
+        s.playing = !s.playing;
+    ui::SameLine();
+    if (ui::Button("Restart")) {
+        s.sim.Restart();
+        s.playing = true;
+    }
+    ui::SameLine();
+    ui::TextDisabled("%d live", J::parse(s.sim.Stats()).at("live").get<int>());
+    if (s.sim.NeedsDepth()) {
+        ui::SetNextItemWidth(-1);
+        ui::SliderAngle("##sun", &s.sun, -180, 180, "Light %.0f deg");
+    }
+}
 void VfxEditor::Draw() {
     auto &s = *data;
     J before = s.doc;
@@ -692,7 +699,11 @@ void VfxEditor::Draw() {
         s.sim.Restart();
         s.sim.Advance(seconds);
     }
-    s.preview();
+    if (s.sim.NeedsDepth()) {
+        ui::SetNextItemWidth(-1);
+        ui::SliderAngle("##sun", &s.sun, -180, 180, "Light %.0f deg");
+    }
+    s.preview(ui::GetContentRegionAvail());
     ui::EndChild();
     ui::SameLine();
     ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);

@@ -3086,6 +3086,13 @@ void main()
         // Copy opaque scene textures only for shaders that request them. Separate
         // textures avoid sampling the active framebuffer attachments.
         bool wantsDepth=false, wantsColor=false;
+        if (!m_capturingProbe && m_stereoPass != 1)
+            for (auto [handle,player,transform] : _registry.view<VfxPlayer,Transform>().each())
+                if (player.playing && player.simulation && transform.IsActiveInHierarchy() &&
+                    player.simulation->NeedsDepth()) {
+                    wantsDepth = true;
+                    break;
+                }
         for(const auto& entry:transparentEntities) {
             auto* material=_registry.try_get<Material>(entry.entityHandle);
             if(!material || material->materialId<0) continue;
@@ -3176,9 +3183,19 @@ void main()
 
         if (!m_capturingProbe && m_stereoPass != 1) {
         DrawTrails(_registry, projection, view, cameraPosition);
+        VfxLighting vfxLight;
+        vfxLight.depth = softDepthReady ? m_softDepthTexture : 0;
+        vfxLight.ambient = Vector3(scene->GetEnvironmentAmbientLight()) * scene->GetEnvironmentAmbientLightIntensity();
+        vfxLight.sunDirection = directionalLight.direction;
+        vfxLight.sunColor = directionalLight.enabled ? directionalLight.color * directionalLight.intensity : Vector3(0);
+        for (auto &point : pointLights) {
+            if (vfxLight.count == 4) break;
+            if (point.cone.x > -1.f || point.range <= 0) continue;
+            vfxLight.points[vfxLight.count++] = {point.position, point.color * point.intensity, point.range};
+        }
         for (auto [handle,player,transform] : _registry.view<VfxPlayer,Transform>().each())
             if (player.playing && player.simulation && transform.IsActiveInHierarchy())
-                player.simulation->Draw(projection,view,transform.GetModelMatrix());
+                player.simulation->Draw(projection,view,transform.GetModelMatrix(),vfxLight);
         {
         RenderMetrics::Scope timing("Debug geometry");
         if (scene && scene->HasEditorCamera3DOverride())
