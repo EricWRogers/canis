@@ -7,6 +7,68 @@
 #include <imgui_impl_sdl3.h>
 #include <vector>
 using namespace Canis::WebGPU;
+// Render only the rear triangle in the color pass. The front triangle
+// casts a shadow without writing a selection ID into the camera view.
+static bool checkLighting(ViewportFrame frame)
+{
+    auto &camera = frame.camera;
+    camera.eyeSpacing[3] = 0;
+    frame.indices = {3, 4, 5};
+    for (auto &v : frame.vertices)
+        for (float &channel : v.color) channel = 1;
+    std::vector<unsigned char> pixels(64 * 64 * 4);
+    auto red = [&]() -> int {
+        auto view = drawViewport(true, 64, 64, frame);
+        if (!view || pickViewport(32, 32) != 23 ||
+            !captureEditor(nullptr, view, 64, 64, pixels.data())) return -1;
+        return pixels[(32 * 64 + 32) * 4];
+    };
+    if (red() < 240) return false;
+    frame.shadowIndices = {0, 1, 2};
+    for (auto &matrix : camera.shadowVP)
+        for (int i = 0; i < 4; ++i) matrix[5 * i] = 1;
+    camera.cascades = 1;
+    camera.shadowSize = 64;
+    camera.ranges[0] = 3;
+    camera.ranges[1] = 4;
+    camera.ranges[2] = 8;
+    camera.ranges[3] = 10;
+    camera.scale[0] = camera.scale[2] = .1f;
+    camera.scale[1] = camera.scale[3] = 10;
+    if (red() != 0) return false;
+    camera.cascades = 2;
+    camera.shadowSize = 128;
+    camera.shadowVP[0][12] = 3; // Only the near cascade covers the receiver.
+    if (red() != 0) return false;
+    camera.softness = .05f;
+    camera.viewDepth[3] = 3.5f;
+    const int transition = red();
+    if (transition < 125 || transition > 145) return false;
+    camera.shadowVP[0][12] = 0;
+    camera.viewDepth[3] = 10;
+    if (red() < 240) return false;
+    camera.viewDepth[3] = 0;
+    frame.shadowIndices.clear();
+    if (red() < 240) return false;
+
+    camera.cascades = 0;
+    camera.sun[0] = 0;
+    camera.lightCount = 1;
+    auto &light = camera.lights[0];
+    light.positionRange[2] = 1.25f;
+    light.positionRange[3] = 2;
+    light.colorIntensity[0] = light.colorIntensity[3] = 1;
+    light.directionOuter[3] = -2;
+    const int point = red();
+    if (point < 60 || point > 67) return false;
+    light.directionOuter[3] = .8f;
+    light.cone[0] = .95f;
+    light.directionOuter[2] = 1;
+    if (red() != 0) return false;
+    light.directionOuter[2] = -1;
+    return red() == point;
+}
+
 static bool checkLayers(ViewportFrame frame)
 {
     frame.camera.eyeSpacing[3] = 0;
@@ -176,6 +238,8 @@ int main(int, char **)
             ++presented;
         if (i == 1 && !checkLayers(frame))
             return 8;
+        if (i == 2 && !checkLighting(frame))
+            return 9;
     }
     std::printf("WebGPU editor presented=%d resizes=2 GLcontext=%d\n", presented,
                 SDL_GL_GetCurrentContext() != nullptr);

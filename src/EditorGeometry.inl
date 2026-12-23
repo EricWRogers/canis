@@ -6,6 +6,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
     if (request && request->requested)
     {
         size_t effectCount = 0;
+        unsigned localLights = 0, cascades = 0;
         auto renderGeometry = [&]() -> uint64_t {
             WebGPU::ViewportFrame frame;
             const auto vp = projection * view;
@@ -13,6 +14,64 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             const auto background = window->GetClearColor();
             frame.clear = {background.r, background.g, background.b, 1};
             auto sun = GatherDirectionalLight(_registry);
+            const auto &settings = GetGraphicsSettings();
+            Matrix4 shadowFit[2]{Matrix4(1), Matrix4(1)};
+            if (!request->normals)
+            {
+                static_assert(MaxRuntimePointLights <= 32);
+                for (const auto &light : GatherPointLights(_registry, cameraPosition))
+                {
+                    auto &out = frame.camera.lights[frame.camera.lightCount++];
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        out.positionRange[i] = light.position[i];
+                        out.colorIntensity[i] = light.color[i];
+                        out.directionOuter[i] = light.direction[i];
+                    }
+                    out.positionRange[3] = light.range;
+                    out.colorIntensity[3] = light.intensity;
+                    out.directionOuter[3] = light.cone.y;
+                    out.cone[0] = light.cone.x;
+                }
+                localLights = frame.camera.lightCount;
+                if (sun.enabled && settings.shadowMapSize > 0)
+                {
+                    const auto size = std::min(settings.shadowMapSize, 2048);
+                    const float distance = settings.shadowDistance;
+                    const float reach = std::min(cameraFarClip, std::isfinite(distance) && distance > 0
+                        ? std::max(1.f, distance) : std::clamp(cameraFarClip * .5f, 40.f, 120.f));
+                    const auto invP = glm::inverse(projection);
+                    const auto invV = glm::inverse(view);
+                    const auto farFit = FitDirectionalShadow(invP, invV, cameraPosition, sun.direction,
+                                                             reach, 20.f, 8.f, 50.f, size);
+                    shadowFit[0] = farFit.matrix;
+                    cascades = settings.shadowCascades > 1 && reach >= 12.f ? 2 : 1;
+                    const float nearEnd = std::min(24.f, reach / 3.f);
+                    frame.camera.scale[0] = farFit.scale.x;
+                    frame.camera.scale[1] = farFit.scale.y;
+                    if (cascades == 2)
+                    {
+                        const auto nearFit = FitDirectionalShadow(invP, invV, cameraPosition, sun.direction,
+                            nearEnd, 4.f, 2.f, (farFit.scale.y + .1f) * .5f, size);
+                        shadowFit[1] = nearFit.matrix;
+                        frame.camera.scale[2] = nearFit.scale.x;
+                        frame.camera.scale[3] = nearFit.scale.y;
+                    }
+                    for (int i = 0; i < 4; ++i)
+                        frame.camera.viewDepth[i] = -view[i][2];
+                    frame.camera.ranges[0] = nearEnd * .75f;
+                    frame.camera.ranges[1] = nearEnd;
+                    frame.camera.ranges[2] = reach * .85f;
+                    frame.camera.ranges[3] = reach;
+                    frame.camera.softness = std::isfinite(settings.shadowSoftness)
+                        ? std::clamp(settings.shadowSoftness, 0.f, .1f) : 0.f;
+                    frame.camera.cascades = cascades;
+                    frame.camera.shadowSize = size;
+                    for (unsigned layer = 0; layer < cascades; ++layer)
+                        for (int i = 0; i < 16; ++i)
+                            frame.camera.shadowVP[layer][i] = shadowFit[layer][i / 4][i % 4];
+                }
+            }
             // Blockout maps often get their sun from a different runtime scene.
             // Provide a neutral inspection light without editing the environment.
             if (!sun.enabled)
@@ -85,7 +144,15 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 const auto id = RenderModelId(handle, model);
                 if (id < 0) continue;
                 const auto &matrix = RenderMatrix(handle, transform);
-                if (candidate.cullable && BoundsOutsideFrustum(vp * matrix, candidate.minimum, candidate.maximum))
+                // Keep off-camera casters whose shadows can fall into the view.
+                auto outside = [&](const Vector3 &low, const Vector3 &high) {
+                    if (!BoundsOutsideFrustum(vp * matrix, low, high)) return false;
+                    if (model.castShadow)
+                        for (unsigned layer = 0; layer < cascades; ++layer)
+                            if (!BoundsOutsideFrustum(shadowFit[layer] * matrix, low, high)) return false;
+                    return true;
+                };
+                if (candidate.cullable && outside(candidate.minimum, candidate.maximum))
                     continue;
                 auto *asset = AssetManager::GetModel(id);
                 if (!entity || !asset) return 0;
@@ -109,7 +176,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     std::vector<ModelAsset::PrimitiveBuild3D> detail;
                     for (const auto &tile : stream->tiles)
                     {
-                        if (BoundsOutsideFrustum(vp * matrix, tile.low, tile.high)) continue;
+                        if (outside(tile.low, tile.high)) continue;
                         if (tile.detail)
                         {
                             if (!tile.detail->ExportStaticPrimitives(detail)) return 0;
@@ -175,6 +242,8 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     {
                         if (i >= part.vertices.size()) return 0;
                         destination->push_back(first + i);
+                        if (cascades && model.castShadow && !blend)
+                            frame.shadowIndices.push_back(first + i);
                     }
                 }
             }
@@ -225,8 +294,8 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             static bool reported[2]{};
             if (!reported[request->scenePass])
             {
-                Debug::Log("WebGPU native geometry: %s (%s), effects=%u", request->scenePass ? "Scene" : "Game",
-                           request->normals ? "normals" : "solid", unsigned(effectCount));
+                Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u", request->scenePass ? "Scene" : "Game",
+                           request->normals ? "normals" : "solid", unsigned(effectCount), localLights, cascades);
                 reported[request->scenePass] = true;
             }
             glDisable(GL_CULL_FACE);
