@@ -783,6 +783,8 @@ namespace Canis
             const std::vector<std::string> &_maskBones,
             const std::vector<AnimatorMaskBoneWeight> &_maskWeights,
             bool _additive) const;
+        // Render thread only. Prepare a linked static transparent shader before play.
+        bool WarmTransparentShader(Shader &shader) const;
         void ResetPose();
         void ResetPose(Pose3D &_pose) const;
         void Draw(

@@ -170,6 +170,23 @@ int main() {
         BuildShaderGraphSources(gloss, vertex, fragment);
         Check(fragment.find("vec4(sgSpecularLighting(normalize(fragmentNormal), 28.0000), 0.0)") != std::string::npos,
             "Specular highlight power or alpha was lost in compilation");
+        {
+            auto mixed = gloss;
+            mixed.nodes.push_back(CreateShaderGraphNode("ToonLighting", 3, {300, 200}));
+            auto sum = CreateShaderGraphNode("Add", 4, {600, 100});
+            sum.inputA = {2, "color"};
+            sum.inputB = {3, "value"};
+            mixed.nodes.push_back(sum);
+            mixed.outputColor = {4, "value"};
+            BuildShaderGraphSources(mixed, vertex, fragment);
+            Check(fragment.find("sgMeshShadow = sgSampleShadow(") != std::string::npos,
+                  "Diffuse and specular mesh lighting duplicated shadow filtering");
+            mixed.nodes[2].inputA = {1, "value"};
+            BuildShaderGraphSources(mixed, vertex, fragment);
+            Check(fragment.find("sgMeshShadow") == std::string::npos &&
+                  fragment.find("return sgSampleShadow(n, l)") != std::string::npos,
+                  "A custom normal incorrectly reused the mesh shadow bias");
+        }
         gloss.vertexPosition = {2, "color"};
         Check(!GenerateShaderGraphAssets(path, gloss, &error) && error.find("fragment stage") != std::string::npos,
             "Specular lighting was allowed in the vertex stage");

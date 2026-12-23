@@ -1187,6 +1187,17 @@ Shader Graph materials receive the shared shadow filter. The default filter
 weights each depth comparison by the receiver's sub-texel position for smooth
 shadow edges, and uses the receiver plane slope when comparing depth.
 
+To prepare a costly model during map loading, call
+`MeshRenderer3DSystem::QueueMaterialWarmup(modelPath, materialPath, pass)` once
+after the scene is ready. This loads the two assets and queues a single
+scissored triangle on the next normal camera pass. Duplicate pending requests
+are coalesced. The draw uses the map's actual framebuffer, shadows and probes
+because a driver can specialize a linked program again when these change.
+Select `MaterialPass::Opaque` or `MaterialPass::Transparent` to match the depth write state. Queue both for a fading object.
+Look for **Material warmup** under **Transparent geometry**.
+This adds time to the first draw. Use it selectively for static meshes with
+a measured first-use stall. Reflection capture and stereo passes skip the queue.
+
 Set `GraphicsSettings::shadowDistance` to override the automatic shadow range.
 Set `CANIS_SHADOW_CASCADES=1` to compare with the single-map path. Set
 `CANIS_SHADOW_SOFTNESS=0.025` to enable optional contact-hardening soft shadows.

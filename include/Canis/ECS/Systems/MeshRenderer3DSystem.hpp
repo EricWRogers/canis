@@ -30,6 +30,9 @@ namespace Canis
         const std::string& LightingScenariosError() const { return m_scenarioError; }
         void InvalidateStaticShadowCache() { m_farShadow.cacheValid = m_nearShadow.cacheValid = false; }
         bool HasStaticShadowCache() const { return m_farShadow.cacheValid; }
+        // Prepare a static material on the next normal camera pass.
+        enum class MaterialPass { Opaque, Transparent };
+        bool QueueMaterialWarmup(const std::string& modelPath, const std::string& materialPath, MaterialPass pass);
         void Create() override;
         void Ready() override;
         void Update(entt::registry &_registry, float _deltaTime) override;

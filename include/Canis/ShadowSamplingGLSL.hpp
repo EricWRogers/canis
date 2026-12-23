@@ -132,23 +132,26 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
     }
 
     float biasInTexels = 0.55 * clamp(bias / 0.0006, 1.0, 3.0);
+    // Keep one far-filter call site. Some drivers inline every nine-tap filter,
+    // even on mutually exclusive branches of the cascade transition.
+    float nearShadow = 0.0;
+    float farWeight = 1.0;
     if (useNear && viewDepth < canisShadowRanges.y &&
         all(greaterThanEqual(nearCoordinates, vec3(0.0))) && all(lessThan(nearCoordinates, vec3(1.0))))
     {
         float nearBias = biasInTexels * canisShadowScale.z / canisShadowScale.w;
-        float nearShadow = CanisFilterDirectionalShadow(
+        nearShadow = CanisFilterDirectionalShadow(
             canisNearShadowMap, nearCoordinates, nearSlope, nearBias, canisShadowScale.zw);
         if (viewDepth <= canisShadowRanges.x)
             return nearShadow * fade;
 
-        float farBias = biasInTexels * canisShadowScale.x / canisShadowScale.y;
-        float farShadow = CanisFilterDirectionalShadow(shadowMap, uvDepth, farSlope, farBias, canisShadowScale.xy);
-        return mix(nearShadow, farShadow, smoothstep(canisShadowRanges.x, canisShadowRanges.y, viewDepth)) * fade;
+        farWeight = smoothstep(canisShadowRanges.x, canisShadowRanges.y, viewDepth);
     }
 
     float farBias = canisShadowScale.x > 0.0 && canisShadowScale.y > 0.0
         ? biasInTexels * canisShadowScale.x / canisShadowScale.y : bias;
-    return CanisFilterDirectionalShadow(shadowMap, uvDepth, farSlope, farBias, canisShadowScale.xy) * fade;
+    float farShadow = CanisFilterDirectionalShadow(shadowMap, uvDepth, farSlope, farBias, canisShadowScale.xy);
+    return mix(nearShadow, farShadow, farWeight) * fade;
 }
 )GLSL";
 }

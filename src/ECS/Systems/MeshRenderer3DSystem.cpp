@@ -601,13 +601,14 @@ namespace Canis
 
     struct MeshRendererCache
     {
+        std::vector<std::tuple<int, int, MeshRenderer3DSystem::MaterialPass>> materialWarmups;
         std::unique_ptr<Shader> sceneGridShader;
         struct TransformRecord {
             uint64_t frame = 0, revision = 0, parentRevision = 0;
             entt::entity parent = entt::null;
             Vector3 position{0}, scale{1};
             Quaternion rotation{1,0,0,0};
-            bool prefixEnabled = false;
+            bool prefixEnabled = false, activeInHierarchy = false;
             Matrix4 prefix{1}, matrix{1};
             uint64_t boundsRevision=0;
             Vector3 localMinimum{0},localMaximum{0},worldMinimum{0},worldMaximum{0};
@@ -736,12 +737,23 @@ namespace Canis
         const Matrix4* parentMatrix = nullptr;
         entt::entity parentHandle = entt::null;
         uint64_t parentRevision = 0;
-        if (transform.parent)
-            if (auto* parent = transform.parent->TryGetComponent<Transform>()) {
-                parentHandle = transform.parent.GetHandle();
+        // Siblings share the same ancestor chain. Resolve activity alongside
+        // the matrix once per preparation, including changes with no movement.
+        record.activeInHierarchy = transform.active && transform.qualityActive &&
+            (!transform.entity || transform.entity->Active());
+        if (auto* parentEntity = transform.parent.TryGet())
+        {
+            parentHandle = parentEntity->GetHandle();
+            if (auto* parent = scene->GetRegistry().try_get<Transform>(parentHandle))
+            {
                 parentMatrix = &RenderMatrix(parentHandle, *parent);
-                parentRevision = cache.frameMatrices.at(parentHandle).revision;
+                const auto& parentRecord = cache.frameMatrices.at(parentHandle);
+                parentRevision = parentRecord.revision;
+                record.activeInHierarchy &= parentRecord.activeInHierarchy;
             }
+            else
+                parentHandle = entt::null;
+        }
         if (!record.revision || record.parent != parentHandle || record.parentRevision != parentRevision ||
             record.position != transform.position || record.rotation != transform.rotation ||
             record.scale != transform.scale || record.prefixEnabled != transform.useLocalMatrixPrefix ||
@@ -892,6 +904,22 @@ namespace Canis
             RenderMetrics::LOD(chosen,culled);
         }
         for(auto it=states.begin();it!=states.end();)if(it->second.frame!=cache.preparationFrame)it=states.erase(it);else++it;
+    }
+
+    bool MeshRenderer3DSystem::QueueMaterialWarmup(const std::string& modelPath, const std::string& materialPath, MaterialPass pass)
+    {
+        const int model = AssetManager::LoadModel(modelPath);
+        const int material = AssetManager::LoadMaterial(materialPath);
+        if (model < 0 || material < 0)
+            return false;
+
+        if (!m_batchCache)
+            m_batchCache = std::make_shared<MeshRendererCache>();
+        auto& pending = m_batchCache->materialWarmups;
+        const auto entry = std::make_tuple(model, material, pass);
+        if (std::find(pending.begin(), pending.end(), entry) == pending.end())
+            pending.push_back(entry);
+        return true;
     }
 
     void MeshRenderer3DSystem::Ready() {}
@@ -1888,12 +1916,14 @@ void main()
                 auto& model = models.get<Model>(handle);
                 if(m_capturingProbe && !StaticRenderTransform(_registry, handle, model))continue;
                 Entity* entity = model.entity ? model.entity : transform.entity;
-                if ((entity && !entity->Active()) || !transform.IsActiveInHierarchy() || model.modelId < 0) continue;
+                if (model.modelId < 0 || !transform.active || !transform.qualityActive ||
+                    (entity && entity != transform.entity && !entity->Active())) continue;
                 if (auto* blockout = _registry.try_get<BlockoutShape>(handle))
                     if (!blockout->active || (!blockout->visibleInGame && !scene->HasEditorCamera3DOverride())) continue;
                 auto* asset = AssetManager::GetModel(model.modelId);
                 if (!asset) continue;
                 const auto& matrix=RenderMatrix(handle, transform);
+                if (!cache.frameMatrices.at(handle).activeInHierarchy) continue;
                 Vector3 minimum{0},maximum{0};
                 const bool cullable=CullBounds(_registry,handle,*asset,model,m_shader,minimum,maximum);
                 const bool hasLODBounds=cullable && LODBounds(handle,model,minimum,maximum);
@@ -3150,6 +3180,44 @@ void main()
             if(currentShader){currentShader->UnUse();currentShader=nullptr;}
         }
         glDepthMask(GL_FALSE);
+        // On macOS the driver can specialize the program again if the framebuffer,
+        // shadow maps or reflection samplers differ from those used during loading.
+        auto& pending = m_batchCache->materialWarmups;
+        if (!pending.empty() && !m_capturingProbe && m_stereoPass == 0)
+        {
+            RenderMetrics::Scope warmup("Material warmup");
+            for (const auto& [modelId, materialId, pass] : pending)
+            {
+                auto* model = AssetManager::GetModel(modelId);
+                auto* material = AssetManager::GetMaterial(materialId);
+                if (!model || !material || material->shaderId < 0)
+                    continue;
+                glDepthMask(pass == MaterialPass::Opaque || material->transparentDepthWrite ? GL_TRUE : GL_FALSE);
+                Shader* shader = useShaderForMaterial(material);
+                shader->SetInt("albedoMap", 0);
+                shader->SetInt("specularMap", 1);
+                shader->SetInt("roughnessMap", 2);
+                shader->SetInt("metallicMap", 3);
+                shader->SetInt("emissionMap", 4);
+                shader->SetInt("normalMap", 5);
+                // A textured decal and an untextured tracer share a program,
+                // but drivers can specialize it for different sampler formats.
+                bindSurfaceTexture(1, material->specularId);
+                bindSurfaceTexture(2, material->roughnessId);
+                bindSurfaceTexture(3, material->metallicId);
+                bindSurfaceTexture(4, material->emissionId);
+                auto bindMap = [](GLenum unit, int id)
+                {
+                    auto* texture = id >= 0 ? AssetManager::GetTexture(id) : nullptr;
+                    glActiveTexture(unit);
+                    glBindTexture(GL_TEXTURE_2D, texture ? texture->GetGLTexture().id : 0);
+                };
+                bindMap(GL_TEXTURE5, material->normalId);
+                bindMap(GL_TEXTURE0, material->albedoId);
+                model->WarmTransparentShader(*shader);
+            }
+            pending.clear();
+        }
         for (const TransparentModelEntry &entry : transparentEntities) {
             glDepthMask(entry.depthWrite ? GL_TRUE : GL_FALSE);
             drawEntity(entry.entityHandle);
