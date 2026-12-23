@@ -34,6 +34,7 @@ class VfxSystem {
     void Trigger(const std::string &emitter, Vector3 at = {});
     std::string Stats() const;
     bool NeedsDepth() const;
+    float PreviewScale() const;
     Vector3 PreviewRoom() const;
     void Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model = Matrix4(1),
               const VfxLighting &lighting = {}) const;

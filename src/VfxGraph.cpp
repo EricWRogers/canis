@@ -22,8 +22,10 @@ struct Spec {
 };
 using Specs = std::vector<Spec>;
 const std::map<std::string, Specs> modules = {
+    {"spiral", {{"turns", 1, -10, 10}, {"endRadius", 0, 0, 20}, {"rise", 1, -20, 20},
+                {"bulge", 0, -10, 10}, {"power", 1, .25f, 5}}},
     {"travel", {{"x", 3, -50, 50}, {"y", 0, -50, 50}, {"z", 0, -50, 50},
-                {"arc", 0, -20, 20}, {"bend", 0, -20, 20}}},
+                {"arc", 0, -20, 20}, {"bend", 0, -20, 20}, {"sweep", 0, -20, 20}}},
     {"gravity", {{"x", 0, -50, 50}, {"y", -4, -50, 50}, {"z", 0, -50, 50}}},
     {"curl",
      {{"strength", 4, -60, 60},
@@ -69,15 +71,15 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"transmission", 0, 0, 1}, {"ior", 1.36f, 1, 2.5f},
                       {"shadow", 0, 0, 1}, {"distortion", 0, 0, 3},
                       {"spill", 0, 0, 5}, {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room, Debris, Travel };
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room, Debris, Travel, Spiral };
 const std::map<std::string, Op> opcodes = {
-    {"travel", Travel}, {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
+    {"spiral", Spiral}, {"travel", Travel}, {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
     {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
     {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
     {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}, {"roomCollider", Room}, {"debris", Debris}};
 struct Block {
     Op op;
-    float p[5]{};
+    float p[6]{};
 };
 struct Emitter {
     std::string name, shape, renderer, event, source;
@@ -95,7 +97,7 @@ struct Emitter {
     float flockRadius = 0;
     unsigned int sequence = 0;
     int burst, count, eventDelay, trailEvery;
-    bool travel = false;
+    bool travel = false, spiral = false;
     bool loop, enabled;
     V offset, direction;
     C startColor, midColor, endColor;
@@ -129,6 +131,7 @@ struct Particle {
     int samples = 1, pending = 0;
     V origin{0};
     int flightTicks = 0;
+    float azimuth = 0;
 };
 #include "VfxCompute.inl"
 void require(bool ok, const std::string &error) {
@@ -175,6 +178,7 @@ std::string VfxControls() {
                    {"events", {"birth", "death", "collision", "manual", "trail", "arrival"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
+                   {"previewScale", {.25, 8}},
                    {"emitters", {1, 32}},
                    {"sprite", "Optional 64x64 RGBA8 image as hex, top row first. Used by quad and decal outputs."},
                    {"sizeCurve", "2..16 sorted [normalizedAge,size] keys, endpoints 0 and 1"},
@@ -284,6 +288,7 @@ struct VfxSystem::State {
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
     V room{0};
+    float previewScale = 1;
     unsigned long long wallHits = 0, debrisHits = 0, rockHits = 0;
     float contactCell = 0;
     bool spatial = false;
@@ -336,11 +341,12 @@ struct VfxSystem::State {
             if (e.shape == "sphere")
                 p += direction(3.141593f, V(0, 1, 0)) * e.radius * std::cbrt(unit());
             V launch(0);
-            float angle = 0;
+            float angle = 0, azimuth = 0;
             if (e.shape == "ring") {
                 // Step zero preserves the original random sampling and RNG sequence.
                 float a = e.phase + (e.ringStep == 0 ? unit() * 6.283185f : e.sequence++ * e.ringStep);
-                angle = std::remainder(a, 6.2831853f) * e.ringAlignment;
+                azimuth = std::remainder(a, 6.2831853f);
+                angle = azimuth * e.ringAlignment;
                 V axis(0, std::sin(e.ringTilt), std::cos(e.ringTilt));
                 V radial = V(std::cos(a), 0, 0) + axis * std::sin(a);
                 V tangent = V(-std::sin(a), 0, 0) + axis * std::cos(a);
@@ -360,7 +366,8 @@ struct VfxSystem::State {
             V dir = direction(e.spread, e.direction);
             V v = launch + velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
             Particle particle{p, v, 0, e.life, i, {}};
-            particle.origin = p;
+            particle.origin = e.spiral ? pos + e.offset : p;
+            particle.azimuth = azimuth;
             particle.angle = angle;
             particle.wall = wall;
             particle.history[0] = p;
@@ -560,6 +567,19 @@ struct VfxSystem::State {
                 auto q = b.p;
                 V point(q[0], q[1], q[2]);
                 switch (b.op) {
+                case Spiral: {
+                    // Sweep the original horizontal ring around its spawn point.
+                    float t = std::min(1.f, ++p.flightTicks / (60.f * p.life));
+                    float u = std::pow(t, q[4]);
+                    float a = p.azimuth + 6.2831853f * q[0] * u;
+                    float r = glm::mix(e.radius, q[1], u) + 4 * u * (1 - u) * q[3];
+                    V next = p.origin + V(r * std::cos(a), q[2] * u, r * std::sin(a));
+                    p.v = (next - p.p) / dt;
+                    p.p = next;
+                    p.age = t * p.life;
+                    send(p.emitter, "trail", next, p.v, 0, p.flightTicks);
+                    break;
+                }
                 case Travel: {
                   // Sample the authored curve in absolute time, without
                   // integrating drift.
@@ -569,6 +589,8 @@ struct VfxSystem::State {
                   p.age = t * p.life;
                   V next = p.origin + t * point +
                            (4.f * t * (1.f - t)) * V(0, q[3], q[4]);
+                  // Antisymmetric arc with stationary endpoints for water whips.
+                  if (q[5] != 0) next.y += q[5] * 4.f * t * (1.f - t) * sinf(6.2831853f * t);
                   p.v = (next - p.p) / dt;
                   p.p = next;
                   send(p.emitter, "trail", next, p.v, 0, p.flightTicks);
@@ -689,7 +711,7 @@ struct VfxSystem::State {
                     break;
                 }
             }
-            if (!e.travel) p.p += p.v * dt;
+            if (!e.travel && !e.spiral) p.p += p.v * dt;
             if (p.age >= p.life) {
                 send(p.emitter, "death", p.p, p.v);
                 p = particles.back();
@@ -705,7 +727,8 @@ void VfxSystem::Load(const std::string &text) {
     auto doc = Json::parse(text);
     auto next = std::make_unique<State>();
     auto &s = *next;
-    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters", "compute"});
+    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters", "compute", "previewScale"});
+    s.previewScale = numeric(doc.value("previewScale", 1.), .25, 8, "previewScale");
     require(doc.at("seed").is_number_integer() && doc.at("capacity").is_number_integer(),
             "Use integer seed and capacity");
     require(doc.at("version") == 1, "Expected VFX version 1");
@@ -890,6 +913,7 @@ void VfxSystem::Load(const std::string &text) {
                 b.p[k++] = read(mod, spec);
             if (mod.value("enabled", true)) {
                 if (b.op == Travel) e.travel = true;
+                if (b.op == Spiral) e.spiral = true;
                 if (b.op == Debris) {
                     require(!e.body.x, "Only one active debris module per emitter");
                     e.body = C(b.p[0], b.p[1], b.p[2], b.p[3]);
@@ -907,13 +931,14 @@ void VfxSystem::Load(const std::string &text) {
                 e.blocks.push_back(b);
             }
         }
-        require(!e.travel || e.blocks.size() == 1, "Travel replaces the force stack. Apply forces to trail or arrival children.");
+        require(!e.spiral || (e.shape == "ring" && e.ringTilt == 0), "Spiral requires a horizontal ring");
+        require(!(e.travel || e.spiral) || e.blocks.size() == 1, "Path motion replaces the force stack. Apply forces to trail or arrival children.");
         s.emitters.push_back(e);
     }
     auto &layer = s.emitters.front();
     s.compute = !s.contactCell && !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
-                             [](auto &b) { return b.op == Travel || b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
+                             [](auto &b) { return b.op == Spiral || b.op == Travel || b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
     data.swap(next);
 }
 void VfxSystem::Advance(float dt) {
@@ -1045,6 +1070,7 @@ result=vec4(c.rgb,c.a*a);})");
     }
 };
 } // namespace
+float VfxSystem::PreviewScale() const { return data->previewScale; }
 Vector3 VfxSystem::PreviewRoom() const { return data->room; }
 bool VfxSystem::NeedsDepth() const { return data->spatial; }
 void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,

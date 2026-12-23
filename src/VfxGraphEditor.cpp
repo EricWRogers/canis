@@ -207,7 +207,8 @@ struct VfxEditor::State : GE::Delegate {
         if (w < 2 || h < 2)
             return;
         Vector3 focus(0, sim.NeedsDepth() ? 1.08f : 1.5f, 0);
-        auto eye = focus + distance * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
+        focus *= sim.PreviewScale();
+        auto eye = focus + distance * sim.PreviewScale() * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
         auto texture = target.Render(sim, w, h, glm::perspective(.75f, float(w) / h, .03f, 200.f),
                                      glm::lookAt(eye, focus, Vector3(0, 1, 0)), sun);
         ui::Image((ImTextureID)(uintptr_t)texture, size, {0, 1}, {1, 0});
@@ -368,6 +369,9 @@ struct VfxEditor::State : GE::Delegate {
                 doc["compute"] = compute;
             ui::SetItemTooltip("OpenGL 4.3, one emitter, no ribbon, flock, collision or kill modules. Other "
                                "graphs run on CPU.");
+            float framing = doc.value("previewScale", 1.f);
+            if (ui::DragFloat("Preview scale", &framing, .02f, .25f, 8.f))
+                doc["previewScale"] = framing;
             for (auto k : {"seed", "capacity"}) {
                 int v = doc[k];
                 if (ui::DragInt(k, &v, 1, 1, k == string("seed") ? 10000000 : 32768, "%d",
@@ -729,7 +733,7 @@ void VfxEditor::Draw() {
     ui::SameLine();
     ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);
     ui::TextWrapped("Connect birth, death or collision to a later spawn pin. "
-                    "Travel emits trail along the path and arrival at the target.");
+                    "Travel emits trail and arrival. Spiral uses a horizontal ring and emits trail.");
     if (ui::Button("+ Emitter") && s.nodes().size() < 32) {
         s.nodes().push_back({{"name", s.uniqueName()}, {"modules", J::array()}});
         s.systemSelected = false;
