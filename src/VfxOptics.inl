@@ -74,7 +74,7 @@ struct Optics {
                     continue;
                 V center = V(model * C(V(p.centerRadius), 1));
                 float radius = p.centerRadius.w * scale *
-                               (group == &rocks ? 2 * p.shape.x + std::abs(p.shape.y) + 1
+                               (group == &rocks || p.shape.z == 1 ? 2 * p.shape.x + std::abs(p.shape.y) + 1
                                                 : 1.8f * std::max(p.shape.x, 1.f));
                 lo = glm::min(lo, center - V(radius));
                 hi = glm::max(hi, center + V(radius));

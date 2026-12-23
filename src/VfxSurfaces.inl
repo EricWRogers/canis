@@ -22,6 +22,13 @@ float field(vec3 p,float t){
           +.38*sin(dot(p,vec3(6.,-4.,5.))+t*1.7)
           +.23*cos(8.*p.z-t)*sin(7.*p.y+t);
 }
+// A rolling, uneven crest around a circular wave front.
+vec3 breaker(float a,float b){
+    float t=shape.w, h=.5+.5*sin(b);
+    float crest=shape.y*(sin(5.*a-t)+.45*cos(9.*a+2.*t)+.22*sin(17.*a-3.*t));
+    float r=.81+.155*cos(b)+.16*h*h+.12*crest;
+    return vec3(cos(a)*r,h*shape.x*(1.+crest),sin(a)*r);
+}
 void main(){
     color=tint; controls=shape; optics=effects;
     radius=centerRadius.w*length(model[0].xyz);
@@ -39,6 +46,18 @@ void main(){
         p=vec3(r*cos(a)+v*shape.y,2.*v*shape.x,r*sin(a)+.28*v*sin(seed));
         p.y*=1.+(.18*sin(2.*a+seed)+.12*cos(3.*a+v*6.))*(1.-v);
         normal=vec3(0.);
+    }else if(shape.z==1.){
+        // Eight planar faces, bevelled foot and a long asymmetric point.
+        a=6.2831853*floor(u*8.+.01)/8.;
+        float r=(.84+.16*smoothstep(0.,.1,v))*(1.-.31*v)*(1.-smoothstep(.66,1.,v));
+        p=vec3(cos(a)*r+shape.y*v,2.*shape.x*v,sin(a)*r);
+        p.xz=mat2(cos(motion.x),sin(motion.x),-sin(motion.x),cos(motion.x))*p.xz;
+        normal=vec3(0.);
+    }else if(shape.z==2.){
+        float b=v*6.2831853;
+        p=breaker(a,b);
+        normal=normalize(cross(breaker(a,b+.003)-p,breaker(a+.003,b)-p));
+        normal=transpose(inverse(mat3(model)))*normal;
     }else{
         float b=3.14159265*(v-.5);
         vec3 n=vec3(cos(a)*cos(b),sin(b),sin(a)*cos(b));
@@ -80,7 +99,7 @@ void main(){
         return;
     }
     vec3 V=normalize(eye-world);
-    vec3 N=rock?normalize(cross(dFdx(world),dFdy(world))):normalize(normal);
+    vec3 N=(rock||controls.z==1.)?normalize(cross(dFdx(world),dFdy(world))):normalize(normal);
     if(dot(N,V)<0.) discard;
     float light=max(0.,dot(N,sun));
     float edge=pow(1.-clamp(dot(N,V),0.,1.),3.);
@@ -130,6 +149,16 @@ void main(){
             float amount=optics.x*(1.-fresnel);
             rgb=rgb*(1.-.55*amount)+texture(scene,q).rgb*absorption*amount;
         }
+        if(controls.z==1.){
+            float h=local.y/(2.*controls.x);
+            float vein=abs(sin(14.*local.y+2.*sin(local.x*7.)+local.z*9.));
+            vec3 ice=color.rgb*(.23+light*.47+.65*edge+.44*h);
+            rgb=.31*rgb+.73*ice+vec3(.44,.85,1.)*(.11*(1.-smoothstep(.01,.065,vein))+.4*pow(h,5.));
+        }else if(controls.z==2.){
+            float h=local.y/controls.x;
+            float foam=smoothstep(.81,1.15,h+.23*ripples+.1*cos(43.*local.z+19.*local.x+controls.w));
+            rgb+=color.rgb*(.18+.29*h)+vec3(.62,.89,1.)*foam;
+        }
         rgb+=sunlight*(spec*.76+panel*.34+strip*.16)+vec3(.065,.22,.14)*edge;
     }
     result=vec4(rgb,color.a);
@@ -158,7 +187,9 @@ void main(){
         auto u = [&](const char *name) { return glGetUniformLocation(program, name); };
         glUniformMatrix4fv(u("vp"), 1, GL_FALSE, glm::value_ptr(projection * view));
         glUniformMatrix4fv(u("model"), 1, GL_FALSE, glm::value_ptr(model));
-        int sides = rock ? 7 : (small ? 12 : 40);
+        bool wave = !rock && std::any_of(instances.begin(), instances.end(),
+                                        [](auto &p) { return p.shape.z == 2; });
+        int sides = rock ? 7 : (small ? 12 : wave ? 120 : 40);
         int rows = rock ? 4 : (small ? 8 : 24);
         glUniform1i(u("sides"), sides);
         glUniform1i(u("rows"), rows);

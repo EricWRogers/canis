@@ -63,7 +63,7 @@ struct VfxEditor::State : GE::Delegate {
         auto p = positions[selected];
         nodes()[selected]["editorPosition"] = {p.x + delta.x, p.y + delta.y};
     }
-    const char *outputs[3] = {"birth", "death", "collision"};
+    const char *outputs[5] = {"birth", "death", "collision", "trail", "arrival"};
     const char *inputs[1] = {"spawn"};
     const char *triggers[2] = {"Timeline", "Manual"};
     void AddLink(size_t a, size_t slot, size_t b, size_t) override {
@@ -73,7 +73,7 @@ struct VfxEditor::State : GE::Delegate {
             disconnect(nodes()[b]);
             if (slot == 1)
                 nodes()[b]["event"] = "manual";
-        } else if (slot < 3) {
+        } else if (slot < 5) {
             nodes()[b]["source"] = nodes()[a]["name"];
             nodes()[b]["event"] = outputs[slot];
         }
@@ -109,7 +109,7 @@ struct VfxEditor::State : GE::Delegate {
                     2,
                     triggers,
                     nullptr};
-        return {IM_COL32(44, 104, 153, 255), 0xff39291e, 0xff473425, 1, inputs, nullptr, 3, outputs, nullptr};
+        return {IM_COL32(44, 104, 153, 255), 0xff39291e, 0xff473425, 1, inputs, nullptr, 5, outputs, nullptr};
     }
     const size_t GetNodeCount() override { return nodes().size() + 1; }
     const GE::Node GetNode(size_t i) override {
@@ -171,7 +171,7 @@ struct VfxEditor::State : GE::Delegate {
                 if (n.value("source", "") == nodes()[k]["name"]) {
                     from = k;
                     depth[i] = depth[k] + 1;
-                    for (size_t j = 0; j < 3; ++j)
+                    for (size_t j = 0; j < 5; ++j)
                         if (n.value("event", "") == outputs[j])
                             slot = j;
                     break;
@@ -447,14 +447,15 @@ struct VfxEditor::State : GE::Delegate {
                     n["event"] = "manual";
                 }
                 for (size_t i = 0; i < selected; i++)
-                    for (size_t k = 0; k < 3; k++)
+                    for (size_t k = 0; k < 5; k++)
                         if (ui::Selectable((a[i]["name"].get<string>() + " / " + outputs[k]).c_str()))
                             AddLink(i, k, selected, 0);
                 ui::EndCombo();
             }
             if (n.value("event", "").empty())
                 fields({"rate", "burst", "delay", "duration"});
-            fields({"eventCount", "inherit"});
+            fields({"eventCount", "inherit", "eventDelay"});
+            if (n.value("event", "") == "trail") fields({"trailEvery"});
         }
         if (ui::CollapsingHeader("Initialize", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("shape", "point", "shapes");
@@ -526,7 +527,12 @@ struct VfxEditor::State : GE::Delegate {
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
             string renderer = n.value("renderer", "glow");
-            if (renderer == "gel") {
+            if (renderer == "bolt") {
+                fields({"boltLength", "jaggedness", "forks", "flow", "rotation", "spin", "ringAlignment"});
+                ui::TextWrapped("Direction aims the strike. Flow sets flashes per second. Size controls thickness.");
+            } else if (renderer == "ice") {
+                fields({"aspect", "lean", "rotation", "ringAlignment", "transmission", "ior", "shadow"});
+            } else if (renderer == "gel" || renderer == "wave") {
                 fields({"aspect", "wobble", "flow", "transmission", "ior", "shadow"});
                 ui::TextWrapped("Transmission lets the background show through. IOR controls bending. Set it to 1 for a straight view.");
             } else if (renderer == "basalt") {
@@ -547,7 +553,8 @@ struct VfxEditor::State : GE::Delegate {
                 if (ui::Button("Remove sprite"))
                     n.erase("sprite");
             }
-            if (renderer != "decal" && renderer != "volume" && renderer != "gel" && renderer != "basalt")
+            if (renderer != "decal" && renderer != "volume" && renderer != "gel" && renderer != "basalt" &&
+                renderer != "wave" && renderer != "ice" && renderer != "bolt")
                 fields({"softness", "stretch"});
             if (n.value("renderer", "") == "quad")
                 fields({"rotation", "spin", "pivotX", "pivotY", "aspect", "ringAlignment"});
@@ -608,7 +615,13 @@ string VfxEditor::Document() const { return data->doc.dump(2); }
 void VfxEditor::InspectorPreview(float size) {
     auto &s = *data;
     if (s.warmup) {
-        s.sim.Advance(.85f);
+        // Preserve the wind-up on first selection of a traveling attack.
+        bool attack = false;
+        for (const auto &e : s.nodes())
+            if (e.contains("modules"))
+                for (const auto &block : e["modules"])
+                    attack |= block.value("op", "") == "travel" && block.value("enabled", true);
+        if (!attack) s.sim.Advance(.85f);
         s.warmup = false;
     }
     if (s.playing)
@@ -715,8 +728,8 @@ void VfxEditor::Draw() {
     ui::EndChild();
     ui::SameLine();
     ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);
-    ui::TextWrapped("Timeline runs layers in parallel. Drag birth, death or "
-                    "collision to a later spawn pin to chain them.");
+    ui::TextWrapped("Connect birth, death or collision to a later spawn pin. "
+                    "Travel emits trail along the path and arrival at the target.");
     if (ui::Button("+ Emitter") && s.nodes().size() < 32) {
         s.nodes().push_back({{"name", s.uniqueName()}, {"modules", J::array()}});
         s.systemSelected = false;

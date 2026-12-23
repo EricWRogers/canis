@@ -22,6 +22,8 @@ struct Spec {
 };
 using Specs = std::vector<Spec>;
 const std::map<std::string, Specs> modules = {
+    {"travel", {{"x", 3, -50, 50}, {"y", 0, -50, 50}, {"z", 0, -50, 50},
+                {"arc", 0, -20, 20}, {"bend", 0, -20, 20}}},
     {"gravity", {{"x", 0, -50, 50}, {"y", -4, -50, 50}, {"z", 0, -50, 50}}},
     {"curl",
      {{"strength", 4, -60, 60},
@@ -52,7 +54,8 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"duration", 3, .05f, 60}, {"lifetime", 1.8f, .03f, 20}, {"radius", .12f, 0, 10},
                       {"speed", 3, 0, 40},       {"spread", .42f, 0, 3.142f},  {"size", .09f, .001f, 3},
                       {"endSize", .005f, 0, 3},  {"midSize", .058f, 0, 3},     {"inherit", 0, -2, 2},
-                      {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 64},     {"softness", .8f, 0, 1},
+                      {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 256},
+                      {"eventDelay", 0, 0, 20}, {"trailEvery", 1, 1, 120},     {"softness", .8f, 0, 1},
                       {"ringTilt", 0, -180, 180}, {"ringStep", 0, -360, 360}, {"phase", 0, -360, 360},
                       {"radialSpeed", 0, -40, 40}, {"tangentSpeed", 0, -40, 40},
                       {"rotation", 0, -360, 360}, {"spin", 0, -1440, 1440},
@@ -62,12 +65,13 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
                       {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
                       {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12},
+                      {"boltLength", 3, .01f, 30}, {"jaggedness", .15f, 0, 2}, {"forks", 3, 0, 8},
                       {"transmission", 0, 0, 1}, {"ior", 1.36f, 1, 2.5f},
                       {"shadow", 0, 0, 1}, {"distortion", 0, 0, 3},
                       {"spill", 0, 0, 5}, {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room, Debris };
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room, Debris, Travel };
 const std::map<std::string, Op> opcodes = {
-    {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
+    {"travel", Travel}, {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
     {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
     {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
     {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}, {"roomCollider", Room}, {"debris", Debris}};
@@ -83,11 +87,15 @@ struct Emitter {
     int trailSamples;
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
     float wobble, lean, heat, flow, spill, dripLength, dripSpeed;
+    float boltLength, jaggedness;
+    int forks;
+    bool liquid() const { return renderer == "gel" || renderer == "ice" || renderer == "wave"; }
     C effects{0};
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
-    int burst, count;
+    int burst, count, eventDelay, trailEvery;
+    bool travel = false;
     bool loop, enabled;
     V offset, direction;
     C startColor, midColor, endColor;
@@ -119,6 +127,8 @@ struct Particle {
     int wall = 0; // Signed inward normal, 1 for X and 2 for Z.
     int head = 0;
     int samples = 1, pending = 0;
+    V origin{0};
+    int flightTicks = 0;
 };
 #include "VfxCompute.inl"
 void require(bool ok, const std::string &error) {
@@ -160,9 +170,9 @@ std::string VfxControls() {
                                "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
                    {"shapes", {"point", "sphere", "ring", "box", "surface"}},
-                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal", "gel", "basalt"}},
+                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal", "gel", "basalt", "ice", "wave", "bolt"}},
                    {"blends", {"additive", "alpha"}},
-                   {"events", {"birth", "death", "collision", "manual"}},
+                   {"events", {"birth", "death", "collision", "manual", "trail", "arrival"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
                    {"emitters", {1, 32}},
@@ -281,6 +291,10 @@ struct VfxSystem::State {
     int capacity = 0;
     uint32_t seed = 1, rng = 1;
     unsigned long long ticks = 0, spawned = 0, dropped = 0, events = 0;
+    struct Pending { int target, wall; V position, velocity; };
+    std::multimap<unsigned long long, Pending> pending;
+    unsigned long long arrivals = 0;
+    V lastArrival{0};
     double remainder = 0;
     float unit() {
         rng ^= rng << 13;
@@ -294,12 +308,18 @@ struct VfxSystem::State {
         auto u = glm::normalize(glm::cross(axis, std::abs(axis.y) < .95f ? V(0, 1, 0) : V(1, 0, 0)));
         return axis * y + (u * std::cos(a) + glm::cross(axis, u) * std::sin(a)) * r;
     }
-    void send(int from, const char *event, V p, V v, int wall = 0) {
+    void send(int from, const char *event, V p, V v, int wall = 0, int trailTick = 0) {
         for (int i = from + 1; i < int(emitters.size()); ++i) {
             auto &target = emitters[i];
             if (target.source == emitters[from].name && target.event == event && target.enabled) {
+                if (trailTick % target.trailEvery) continue;
                 ++events;
-                spawn(i, target.count, p, v, wall);
+                if (!target.eventDelay)
+                    spawn(i, target.count, p, v, wall);
+                else if (pending.size() < size_t(capacity))
+                    pending.emplace(ticks + target.eventDelay, Pending{i, wall, p, v});
+                else
+                    dropped += target.count;
             }
         }
     }
@@ -340,6 +360,7 @@ struct VfxSystem::State {
             V dir = direction(e.spread, e.direction);
             V v = launch + velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
             Particle particle{p, v, 0, e.life, i, {}};
+            particle.origin = p;
             particle.angle = angle;
             particle.wall = wall;
             particle.history[0] = p;
@@ -487,16 +508,23 @@ struct VfxSystem::State {
         constexpr float dt = 1.f / 60;
         double now = ticks / 60.;
         ++ticks;
+        while (!pending.empty() && pending.begin()->first <= ticks) {
+            auto hit = pending.begin()->second;
+            pending.erase(pending.begin());
+            spawn(hit.target, emitters[hit.target].count, hit.position, hit.velocity, hit.wall);
+        }
         for (int i = 0; i < int(emitters.size()); ++i) {
             auto &e = emitters[i];
-            double t = now - e.delay;
+            // Use the same tolerance for eligibility and boundary crossings.
+            // A float delay such as 0.85 can otherwise skip its first burst.
+            double t = now - e.delay + 1.e-6;
             if (!e.enabled || !e.source.empty() || e.event == "manual" || t < 0 ||
                 (!e.loop && t >= e.duration))
                 continue;
             e.carry += e.rate * dt;
             int n = int(e.carry);
             e.carry -= n;
-            if (std::floor((t + 1e-7) / e.duration) > std::floor((t - 1. / 60 + 1e-7) / e.duration))
+            if (std::floor(t / e.duration) > std::floor((t - 1. / 60) / e.duration))
                 n += e.burst;
             spawn(i, n);
         }
@@ -532,8 +560,28 @@ struct VfxSystem::State {
                 auto q = b.p;
                 V point(q[0], q[1], q[2]);
                 switch (b.op) {
-                case Debris: // Resolve contacts after all particles have advanced.
-                    break;
+                case Travel: {
+                  // Sample the authored curve in absolute time, without
+                  // integrating drift.
+                  float t = std::min(1.f, ++p.flightTicks / (60.f * p.life));
+                  if (t > .999999f)
+                    t = 1.f;
+                  p.age = t * p.life;
+                  V next = p.origin + t * point +
+                           (4.f * t * (1.f - t)) * V(0, q[3], q[4]);
+                  p.v = (next - p.p) / dt;
+                  p.p = next;
+                  send(p.emitter, "trail", next, p.v, 0, p.flightTicks);
+                  if (t >= 1.f) {
+                    ++arrivals;
+                    lastArrival = next;
+                    send(p.emitter, "arrival", next, p.v);
+                  }
+                  break;
+                }
+                case Debris: // Resolve contacts after all particles have
+                             // advanced.
+                  break;
                 case Curl: {
                     // Curl of a periodic vector potential. Each component omits its own axis.
                     auto x = p.p * q[1] + V(1, .73, .47) * float(now) * q[2];
@@ -641,7 +689,7 @@ struct VfxSystem::State {
                     break;
                 }
             }
-            p.p += p.v * dt;
+            if (!e.travel) p.p += p.v * dt;
             if (p.age >= p.life) {
                 send(p.emitter, "death", p.p, p.v);
                 p = particles.back();
@@ -699,7 +747,8 @@ void VfxSystem::Load(const std::string &text) {
                 "Invalid or duplicate emitter");
         require((e.source.empty() && (e.event.empty() || e.event == "manual")) ||
                     (names.count(e.source) &&
-                     (e.event == "birth" || e.event == "collision" || e.event == "death")),
+                     (e.event == "birth" || e.event == "collision" || e.event == "death" ||
+                      e.event == "trail" || e.event == "arrival")),
                 "Events must reference an earlier emitter");
         names.insert(e.name);
         e.enabled = j.value("enabled", true);
@@ -710,8 +759,8 @@ void VfxSystem::Load(const std::string &text) {
                     e.shape == "surface",
                 "Invalid shape");
         require(e.renderer == "glow" || e.renderer == "quad" || e.renderer == "ribbon" ||
-                    e.renderer == "streak" || e.renderer == "crystal" ||
-                    e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal",
+                    e.renderer == "streak" || e.renderer == "crystal" || e.renderer == "bolt" ||
+                    e.liquid() || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal",
                 "Invalid renderer");
         if (j.contains("sprite")) {
             auto &hex = j.at("sprite").get_ref<const std::string &>();
@@ -798,6 +847,9 @@ void VfxSystem::Load(const std::string &text) {
         e.projectionDepth = f["projectionDepth"];
         e.dripLength = f["dripLength"];
         e.dripSpeed = f["dripSpeed"];
+        e.boltLength = f["boltLength"];
+        e.jaggedness = f["jaggedness"];
+        e.forks = int(f["forks"]);
         e.effects = C(f["transmission"], f["ior"], f["shadow"], f["distortion"]);
         e.spill = f["spill"];
         e.wobble = f["wobble"];
@@ -805,10 +857,10 @@ void VfxSystem::Load(const std::string &text) {
         e.heat = f["heat"];
         e.flow = f["flow"];
         e.normalCutoff = f["normalCutoff"];
-        s.spatial |= e.enabled && (e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal");
+        s.spatial |= e.enabled && (e.liquid() || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal");
         auto blend = j.value("blend", "additive");
         require(blend == "alpha" || blend == "additive", "Invalid VFX blend mode");
-        e.alpha = blend == "alpha" || e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal";
+        e.alpha = blend == "alpha" || e.liquid() || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal";
         e.rate = f["rate"];
         e.burst = int(f["burst"]);
         e.delay = f["delay"];
@@ -823,6 +875,8 @@ void VfxSystem::Load(const std::string &text) {
         e.inherit = f["inherit"];
         e.stretch = f["stretch"];
         e.count = int(f["eventCount"]);
+        e.trailEvery = int(f["trailEvery"]);
+        e.eventDelay = int(std::round(f["eventDelay"] * 60));
         e.softness = f["softness"];
         auto blocks = j.value("modules", Json::array());
         require(blocks.is_array() && blocks.size() <= 24, "Invalid module stack");
@@ -835,6 +889,7 @@ void VfxSystem::Load(const std::string &text) {
             for (auto &spec : modules.at(op))
                 b.p[k++] = read(mod, spec);
             if (mod.value("enabled", true)) {
+                if (b.op == Travel) e.travel = true;
                 if (b.op == Debris) {
                     require(!e.body.x, "Only one active debris module per emitter");
                     e.body = C(b.p[0], b.p[1], b.p[2], b.p[3]);
@@ -852,12 +907,13 @@ void VfxSystem::Load(const std::string &text) {
                 e.blocks.push_back(b);
             }
         }
+        require(!e.travel || e.blocks.size() == 1, "Travel replaces the force stack. Apply forces to trail or arrival children.");
         s.emitters.push_back(e);
     }
     auto &layer = s.emitters.front();
     s.compute = !s.contactCell && !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
-                             [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
+                             [](auto &b) { return b.op == Travel || b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
     data.swap(next);
 }
 void VfxSystem::Advance(float dt) {
@@ -884,6 +940,9 @@ void VfxSystem::Restart() {
     s.particles.clear();
     s.rng = s.seed;
     s.remainder = 0;
+    s.pending.clear();
+    s.arrivals = 0;
+    s.lastArrival = V(0);
     s.ticks = s.spawned = s.dropped = s.events = s.wallHits = s.debrisHits = s.rockHits = 0;
     for (auto &e : s.emitters) {
         e.carry = 0;
@@ -910,6 +969,8 @@ std::string VfxSystem::Stats() const {
                 {"capacity", s.capacity},
                 {"emitters", live},
                 {"events", s.events},
+                {"arrivals", s.arrivals},
+                {"lastArrival", {s.lastArrival.x, s.lastArrival.y, s.lastArrival.z}},
                 {"wallHits", s.wallHits},
                 {"debrisHits", s.debrisHits},
                 {"rockHits", s.rockHits},
@@ -1022,14 +1083,17 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
         };
         if (!e.colors.empty())
             c = sample(e.colors);
-        if (e.renderer == "decal" || e.renderer == "volume" || e.renderer == "gel" || e.renderer == "basalt") {
+        if (e.renderer == "decal" || e.renderer == "volume" || e.liquid() || e.renderer == "basalt") {
             float localRadius = r / std::max(1.e-7f, glm::length(V(model[0])));
             if (localRadius <= .0001f || c.a <= 0.f) return;
-            if (e.renderer == "gel" || e.renderer == "basalt") {
+            if (e.liquid() || e.renderer == "basalt") {
                 bool rock = e.renderer == "basalt";
-                (rock ? rocks : (localRadius < .22f ? drops : gels)).push_back({C(p.p, localRadius), c,
-                    C(e.aspect, rock ? e.lean : e.wobble, rock ? e.heat : 0.f, p.age * e.flow + p.angle),
-                    C(p.v, e.spill), e.effects});
+                bool ice = e.renderer == "ice", wave = e.renderer == "wave";
+                C shape(e.aspect, rock || ice ? e.lean : e.wobble,
+                        rock ? e.heat : (ice ? 1.f : wave ? 2.f : 0.f), p.age * e.flow + p.angle);
+                C motion = ice ? C(e.rotation + p.angle, 0, 0, 0) : C(p.v, e.spill);
+                (rock ? rocks : (localRadius < .22f && !ice && !wave ? drops : gels))
+                    .push_back({C(p.p, localRadius), c, shape, motion, e.effects});
                 if (rock && e.spill > 0 && lighting.depth) {
                     // Ground spill uses the same depth reconstruction as projected decals.
                     C light = C(V(c) * e.heat * e.spill, c.a);
@@ -1048,23 +1112,78 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             return;
         }
         auto q = project(p.p);
-        if (e.renderer == "crystal") {
-            // An octahedral mesh oriented along the velocity.
-            V axis = V(mv * C(p.v, 0));
-            axis = glm::length(axis) > .001f ? glm::normalize(axis) : V(0, 1, 0);
-            V x = glm::normalize(glm::cross(axis, fabs(axis.y) > .9 ? V(1, 0, 0) : V(0, 1, 0))) * r;
-            V y = glm::cross(axis, x);
-            V ring[] = {x, y, -x, -y, x};
-            for (int k = 0; k < 4; ++k)
-                for (int sign : {-1, 1}) {
-                    V top = axis * (r * 2.3f * float(sign));
-                    auto normal = glm::cross(ring[k] - top, ring[k + 1] - top);
-                    float light = .25f + .75f * fabs(glm::dot(normal, V(.4, .8, .44))) /
-                                             std::max(.000001f, glm::length(normal));
-                    for (V point : {top, ring[k], ring[k + 1]})
-                        batch.push_back({q + point, {}, c * C(light, light, light, 1), -1});
-                }
+        if (e.renderer == "bolt") {
+          // Hash the flash tick separately from simulation RNG. Pausing or
+          // orbiting keeps the exact same strike and branch locations.
+          if (r < .00001f || batch.size() > 2000000)
             return;
+          float angle = p.angle + e.rotation + p.age * e.spin;
+          V axis = e.direction;
+          axis = V(axis.x * cosf(angle) - axis.z * sinf(angle), axis.y,
+                   axis.x * sinf(angle) + axis.z * cosf(angle));
+          V across = glm::normalize(glm::cross(
+              axis, std::abs(axis.y) > .9f ? V(1, 0, 0) : V(0, 1, 0)));
+          V up = glm::cross(axis, across);
+          uint32_t seed = data->seed + 7919u * (p.emitter + 1) +
+                          2617u * uint32_t(p.age * e.flow) +
+                          uint32_t((p.angle + 4) * 131.f);
+          auto noise = [&]() {
+            seed = 1664525u * seed + 1013904223u;
+            return float(seed >> 8) / 8388608.f - 1.f;
+          };
+          auto segment = [&](V a, V b, float width) {
+            V start = project(a), stop = project(b), d = stop - start;
+            V side(-d.y, d.x, 0);
+            side *= width / std::max(.00001f, glm::length(side));
+            quad(start, stop, side * 5.f, side * 5.f, c * C(1, 1, 1, .23f), 1);
+            quad(start, stop, side, side, c * C(1.65f, 1.65f, 1.65f, 1), -1);
+          };
+          V last = p.p;
+          for (int k = 1; k <= 20; k++) {
+            float u = k * .05f;
+            V point = p.p + axis * (e.boltLength * u);
+            if (k < 20)
+              point += (across * noise() + up * noise()) * e.jaggedness *
+                       (.4f + sinf(u * 3.14159f));
+            segment(last, point, r * (1 - .42f * u));
+            if (k * (e.forks + 1) / 20 != (k - 1) * (e.forks + 1) / 20 &&
+                k < 20) {
+              V path = axis * .26f + across * (noise() > .0f ? .38f : -.38f) +
+                       up * (noise() * .27f);
+              V tip = point;
+              for (int j = 1; j <= 6; ++j) {
+                V next =
+                    point + path * (e.boltLength * j * .09f) +
+                    (across * noise() + up * noise()) * e.jaggedness * .63f;
+                segment(tip, next, r * (7 - j) * .098f);
+                tip = next;
+              }
+            }
+            last = point;
+          }
+          return;
+        }
+        if (e.renderer == "crystal") {
+          // An octahedral mesh oriented along the velocity.
+          V axis = V(mv * C(p.v, 0));
+          axis = glm::length(axis) > .001f ? glm::normalize(axis) : V(0, 1, 0);
+          V x = glm::normalize(glm::cross(
+                    axis, fabs(axis.y) > .9 ? V(1, 0, 0) : V(0, 1, 0))) *
+                r;
+          V y = glm::cross(axis, x);
+          V ring[] = {x, y, -x, -y, x};
+          for (int k = 0; k < 4; ++k)
+            for (int sign : {-1, 1}) {
+              V top = axis * (r * 2.3f * float(sign));
+              auto normal = glm::cross(ring[k] - top, ring[k + 1] - top);
+              float light = .25f + .75f *
+                                       fabs(glm::dot(normal, V(.4, .8, .44))) /
+                                       std::max(.000001f, glm::length(normal));
+              for (V point : {top, ring[k], ring[k + 1]})
+                batch.push_back(
+                    {q + point, {}, c * C(light, light, light, 1), -1});
+            }
+          return;
         }
         if (e.renderer == "ribbon" || e.renderer == "streak") {
             int n = e.renderer == "ribbon" ? p.samples : 1;
@@ -1164,8 +1283,8 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     bool refract = false, cast = false, haze = false;
     for (auto &e : data->emitters) {
         if (!e.enabled) continue;
-        refract |= e.renderer == "gel" && e.effects.x > 0;
-        cast |= (e.renderer == "gel" || e.renderer == "basalt") && e.effects.z > 0;
+        refract |= e.liquid() && e.effects.x > 0;
+        cast |= (e.liquid() || e.renderer == "basalt") && e.effects.z > 0;
         haze |= e.renderer == "basalt" && e.effects.w > 0;
     }
     if (cast)
