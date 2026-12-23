@@ -148,7 +148,25 @@ static bool checkMaterials(ViewportFrame frame)
     const int rough = at(32, 0);
     const uint8_t red[] = {255, 0, 0, 255};
     frame.materials[1][4] = image(red);
-    return render() && smooth > rough + 5 && rough > at(32, 0) + 5;
+    if (!render() || smooth <= rough + 5 || rough <= at(32, 0) + 5) return false;
+
+    // Blue baked irradiance must replace ambient and exclude mixed lights.
+    // Realtime lights still add red sun and green point lighting.
+    for (auto &v : frame.vertices) v.baked[2] = v.baked[3] = 1;
+    camera.sun[3] = 1;
+    camera.lightCount = 1;
+    auto &point = camera.lights[0];
+    point = {};
+    point.positionRange[2] = 3;
+    point.directionOuter[3] = -1;
+    point.colorIntensity[1] = point.colorIntensity[3] = 1;
+    point.cone[1] = 1;
+    if (!render() || at(32,0)>2 || at(32,1)>2 || at(32,2)<210) return false;
+    camera.sun[3] = point.cone[1] = 0;
+    if (!render() || at(32,0)<100 || at(32,1)<100 || pickViewport(32,33)!=17) return false;
+    camera.sun[3] = point.cone[1] = 1;
+    for (auto &v : frame.vertices) v.baked[3] = 0;
+    return render() && at(32,0)>100 && at(32,1)>100;
 }
 
 // A constant ray selects one cube face without relying on the camera UI.

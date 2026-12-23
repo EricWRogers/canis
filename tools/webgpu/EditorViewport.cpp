@@ -109,6 +109,7 @@ struct Vertex {
     @location(5) normal:vec3f,
     @location(6) surface:vec4f,
     @location(7) glow:vec4f,
+    @location(8) baked:vec4f,
 }
 fn project(world:vec3f) -> vec4f {
     let p = camera.vp * vec4f(world,1);
@@ -116,11 +117,11 @@ fn project(world:vec3f) -> vec4f {
 }
 @vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32,@location(3) alpha:f32,
                  @location(4) uv:vec2f,@location(5) normal:vec3f,@location(6) surface:vec4f,
-                 @location(7) glow:vec4f)->Vertex{
+                 @location(7) glow:vec4f,@location(8) baked:vec4f)->Vertex{
     var clip = project(p);
     // Line lists have no hardware depth bias. IDs start at one for meshes.
     if (id == 0u) { clip.z -= 0.00001 * clip.w; }
-    return Vertex(clip,p,color,id,alpha,uv,normal,surface,glow);
+    return Vertex(clip,p,color,id,alpha,uv,normal,surface,glow,baked);
 }
 struct Result { @location(0) color:vec4f, @location(1) id:u32 }
 @group(1) @binding(0) var skyA:texture_cube<f32>;
@@ -191,10 +192,16 @@ fn clouds(background:vec3f,ray:vec3f,pixel:vec2f)->vec3f {
     }
     return Result(vec4f(pow(max(radiance,vec3f(0)),vec3f(1./2.2)),1.),0u);
 }
+// Same light modes as CanisDirectLightVisible in DirectLightingGLSL.hpp.
+fn directVisible(mode:f32, baked:bool)->bool {
+    return mode == 0. || (mode == 1. && !baked);
+}
 fn localLighting(v:Vertex,normal:vec3f,view:vec3f,base:vec3f,params:vec3f,materials:bool)->vec3f {
     var lit = vec3f(0.);
     for (var i=0u; i<camera.lightCount; i++) {
         let light = camera.lights[i];
+        // Mixed lights are already present in baked irradiance.
+        if (materials && !directVisible(light.cone.y, v.baked.w > .5)) { continue; }
         let delta = light.positionRange.xyz - v.world;
         let dist = length(delta);
         let dir = delta / max(dist,.0001);
@@ -260,8 +267,12 @@ fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f
     let metal = textureSample(metalMap,metalSampler,v.uv).r;
     let params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
     let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,v.uv).rgb,vec3f(2.2));
-    var lit = base*camera.ambient.xyz + emission +
-        contribution(n,view,sun,params,base)*camera.sun.xyz*sunlight(v.world,dot(n,sun));
+    let baked = v.baked.w > .5;
+    let indirect = select(camera.ambient.xyz, max(v.baked.rgb,vec3f(0)), baked);
+    var lit = base*indirect + emission;
+    if (directVisible(camera.sun.w, baked)) {
+        lit += contribution(n,view,sun,params,base)*camera.sun.xyz*sunlight(v.world,dot(n,sun));
+    }
     lit += localLighting(v,n,view,base,params,true);
     let alpha = v.alpha*texel.a;
     if (alpha <= 0.) { discard; }
@@ -287,7 +298,7 @@ fn radius()->f32 {return max(64.,abs(camera.eyeSpacing.y)*12.);}
     let corner = vec2f(f32(i & 1u),f32((i>>1u)&1u));
     let xz = camera.eyeSpacing.xz + (corner*2.-1.)*radius();
     let p=vec3f(xz.x,0,xz.y);
-    return Vertex(project(p),p,vec3f(0),0u,1.,vec2f(0),vec3f(0),vec4f(0),vec4f(0));
+    return Vertex(project(p),p,vec3f(0),0u,1.,vec2f(0),vec3f(0),vec4f(0),vec4f(0),vec4f(0));
 }
 fn lines(world:vec2f,w:vec2f,step:f32)->f32{
     let cell=abs(fract(world/step+0.5)-0.5);
@@ -465,16 +476,18 @@ void EditorViewport::init(WGPUDevice d)
     WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm.nextInChain = &src.chain;
     auto module = wgpuDeviceCreateShaderModule(device, &sm);
-    WGPUVertexAttribute attrs[8]{};
+    WGPUVertexAttribute attrs[9]{};
     const size_t offsets[] = {offsetof(ViewportVertex, position), offsetof(ViewportVertex, color),
                               offsetof(ViewportVertex, id), offsetof(ViewportVertex, alpha),
                               offsetof(ViewportVertex, uv), offsetof(ViewportVertex, normal),
-                              offsetof(ViewportVertex, surface), offsetof(ViewportVertex, emission)};
+                              offsetof(ViewportVertex, surface), offsetof(ViewportVertex, emission),
+                              offsetof(ViewportVertex, baked)};
     const WGPUVertexFormat formats[] = {WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x3,
                                         WGPUVertexFormat_Uint32, WGPUVertexFormat_Float32,
                                         WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
-                                        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4};
-    for (unsigned i = 0; i < 8; ++i)
+                                        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4,
+                                        WGPUVertexFormat_Float32x4};
+    for (unsigned i = 0; i < std::size(attrs); ++i)
     {
         attrs[i].shaderLocation = i;
         attrs[i].offset = offsets[i];
@@ -482,7 +495,7 @@ void EditorViewport::init(WGPUDevice d)
     }
     WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     layout.arrayStride = sizeof(ViewportVertex);
-    layout.attributeCount = 8;
+    layout.attributeCount = std::size(attrs);
     layout.attributes = attrs;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
     // Keep the framebuffer opaque when compositing antialiased grid lines.

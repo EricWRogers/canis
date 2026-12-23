@@ -43,6 +43,7 @@ struct ViewportVertex
     float alpha = 1;
     float uv[2]{}, normal[3]{}, surface[4]{.5f, .5f, 0, 0};
     float emission[3]{}, normalScale = 0;
+    float baked[4]{}; // Linear irradiance. Alpha marks an active bake, including black.
 };
 struct ViewportLight
 {
