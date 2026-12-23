@@ -1089,7 +1089,13 @@ namespace Canis
         return entity;
     }
 
-    Scene::Scene() : m_physics2D(std::make_unique<Physics2DSystem>(*this)) {}
+    Scene::Scene() : m_physics2D(std::make_unique<Physics2DSystem>(*this))
+    {
+        // Unload resets the listener. Construct audio state before any static
+        // Scene (including Entity's empty scene) registers its destructor.
+        // This query does not open an audio device.
+        (void)Audio::IsInitialized();
+    }
 
     Scene::~Scene() { Unload(); }
 

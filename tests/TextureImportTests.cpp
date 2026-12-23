@@ -133,9 +133,12 @@ namespace
         const std::string metadata = path + ".meta";
         Check(LoadTextureImportSettings(path) == TextureImportSettings{}, "Missing metadata changed legacy defaults");
         Write(metadata,
-            "FileType: TEXTURE\nUUID: 983746182345\nname: atlas\nextension: png\nsize: 42\nmodified: 11\n"
+            "FileType: TEXTURE\nUUID: 983746182345\nname: atlas\nextension: png\n"
             "SpriteSheet: {Columns: 12, Rows: 3, Future: keep}\n"
             "Custom: {Nested: [one, two]}\nTextureImport: {FutureOption: preserve}\n");
+        MetaFileAsset legacy;
+        Check(legacy.LoadExisting(path) && legacy.size == 0 && legacy.modified == 0 &&
+              uint64_t(legacy.uuid) == 983746182345ull, "Missing file statistics invalidated the asset");
         TextureImportSettings settings;
         settings.filter = TextureFilter::Trilinear;
         settings.wrapU = TextureWrap::Clamp;
@@ -421,12 +424,16 @@ namespace
                 const std::vector<MaterialAsset*> slots{material};
                 model.Draw(shader,Matrix4(1),nullptr,-1,Color(1),&slots,-1,true,material);
             }
+            GLint activeTexture = 0;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
             for (GLuint i=0;i<8;++i)
             {
                 GLint sampler=0;
-                glGetIntegeri_v(GL_SAMPLER_BINDING,i,&sampler);
+                glActiveTexture(GL_TEXTURE0 + i);
+                glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
                 Check(sampler==static_cast<GLint>(smooth),"Model draw leaked an imported sampler override into the next material");
             }
+            glActiveTexture(activeTexture);
         };
 
         // Real shader readback covers all renderer-owned material map units,
@@ -516,6 +523,13 @@ int main(int argc, char **argv)
               "Could not write the PNG texture fixture");
         TestMetadata(path);
         Window window("Texture import tests", 320, 240, true);
+#ifdef _WIN32
+        // The executable links its own static GLEW table, separate from the
+        // engine DLL that created the current GL context.
+        glewExperimental = GL_TRUE;
+        Check(glewInit() == GLEW_OK && glActiveTexture != nullptr,
+              "Could not initialize OpenGL entry points in the test executable");
+#endif
         TestUpload(path, source);
         TestMaterialSampling(directory.path);
         Check(glGetError() == GL_NO_ERROR, "Texture import operations caused an OpenGL error");

@@ -39,18 +39,7 @@ namespace Canis
 
             int FindAssetIdForPath(const std::string &_path)
             {
-                auto &assetLibrary = GetAssetLibrary();
-
-                auto it = assetLibrary.assetPath.find(_path);
-                if (it != assetLibrary.assetPath.end())
-                    return it->second;
-
-                const std::string normalizedPath = NormalizeAssetLibraryPath(_path);
-                it = assetLibrary.assetPath.find(normalizedPath);
-                if (it != assetLibrary.assetPath.end())
-                    return it->second;
-
-                return -1;
+                return GetID(_path);
             }
 
             template <typename T>
@@ -660,13 +649,17 @@ namespace Canis
         int LoadTexture(const std::string &_path)
         {
             auto &assetLibrary = GetAssetLibrary();
-            if(const int cached=FindAssetIdForPath(_path);cached>=0)return cached;
+            // Use the same key for a native filename and a relative glTF URI,
+            // regardless of which spelling reaches the cache first.
+            const auto key = NormalizeAssetLibraryPath(_path);
+            if (auto cached = assetLibrary.assetPath.find(key); cached != assetLibrary.assetPath.end())
+                return cached->second;
 
             // create texture
             auto *texture = new TextureAsset();
 #if CANIS_EDITOR
             auto *preview = Browser::PreviewResources::active;
-            if (preview) preview->textures.push_back(_path);
+            if (preview) preview->textures.push_back(key);
             if (preview && preview->decoded.contains(_path))
                 texture->LoadDecoded(_path, preview->decoded.at(_path));
             else
@@ -678,7 +671,7 @@ namespace Canis
             assetLibrary.assets[id] = texture;
 
             // cache id
-            assetLibrary.assetPath[_path] = id;
+            assetLibrary.assetPath[key] = id;
 
             // increment id
             assetLibrary.nextId++;

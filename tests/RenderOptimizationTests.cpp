@@ -86,7 +86,9 @@ static void ImportedTextureLoading() {
       "images":[{"uri":"nested/../colors.png"},{"uri":"unused.png"}]
     })");
     std::ofstream(root/"external.gltf") << fixture.dump();
-    const int shared=AssetManager::LoadTexture((root/"colors.png").string());
+    const int shared=AssetManager::LoadTexture((root/"nested"/".."/"colors.png").string());
+    Check(AssetManager::LoadTexture((root/"colors.png").generic_string()) == shared,
+          "Native and normalized texture paths created different GPU assets");
     const auto count=AssetManager::GetAssetLibrary().assets.size();
     ModelAsset external;
     Check(external.Load((root/"external.gltf").string()),"External glTF texture fixture failed");
@@ -147,7 +149,7 @@ static void ImportedTextureLoading() {
     AssetManager::LoadMetadataParallel(metadata);
     auto *first=AssetManager::GetMetaFile(metadata[0]),*second=AssetManager::GetMetaFile(metadata[1]);
     Check((uint64_t)first->uuid==792111222333444555ull && first->uuid!=second->uuid,"Parallel metadata changed deterministic UUID collision repair");
-    Check(AssetManager::GetPath(second->uuid)==metadata[1],"Repaired metadata path missing from asset manager");
+    Check(AssetManager::GetPath(second->uuid)==std::filesystem::path(metadata[1]).generic_string(),"Repaired metadata path missing from asset manager");
     Check(std::filesystem::exists(metadata[2]+".meta"),"Missing metadata was not generated");
     AssetManager::LoadMetadataParallel(metadata);
     Check(AssetManager::GetMetaFile(metadata[0])==first,"Repeated metadata scan replaced cached objects");
@@ -180,7 +182,15 @@ static void ImportedTextureLoading() {
         glBindTexture(GL_TEXTURE_CUBE_MAP,0);
         sky.Free();
     }
-    external.Free();embedded.Free();std::filesystem::remove_all(root);
+    external.Free();
+    embedded.Free();
+    const auto alias = (root/"nested"/".."/"embedded_textures"/"colors.tga").string();
+    Check(AssetManager::GetID(alias) == extracted, "Texture lookup missed a native path alias");
+    AssetManager::Free<TextureAsset>(alias);
+    Check(!AssetManager::GetAssetLibrary().assets.contains(extracted) &&
+          AssetManager::GetID(alias) == -1 && pixels(shared) == expected,
+          "Releasing a texture alias removed the wrong asset");
+    std::filesystem::remove_all(root);
     std::cout << "Imported textures share GPU cache, ignore unused images, and retain external/embedded pixel orientation\n";
 }
 
@@ -417,6 +427,15 @@ static void SkinnedPoseBuffers(Window &window) {
     Check(first[(120*320+88)*4]>200&&first[(120*320+232)*4+1]>200,"Different skinned poses overlapped or lost their colours");
     Check(frame(true)==first&&RenderMetrics::Latest().skinUploadBytes==0&&RenderMetrics::Latest().skinCacheHits==2,
         "Unchanged poses were reuploaded or corrupted across passes");
+    std::vector<ModelAsset::PrimitiveBuild3D> inspection;
+    Check(!model.ExportStaticPrimitives(inspection), "Animated mesh entered the static authoring cache");
+    Check(model.ExportInspectionPrimitives(inspection, &left) && inspection.size() == 1 &&
+          inspection.front().vertices.front().position.x < -.2f, "Inspection lost the left pose");
+    Check(model.ExportInspectionPrimitives(inspection, &right) && inspection.size() == 1 &&
+          inspection.front().vertices.front().position.x > .2f, "Inspection reused another player's pose");
+    ModelAsset::Pose3D invalidPose;
+    Check(!model.ExportInspectionPrimitives(inspection, &invalidPose) && inspection.empty(),
+          "Inspection accepted a missing joint palette");
     const auto frozenRevision=left.skinRevision;
     model.BlendPoseFromLocalMatrices(left,left.localNodeMatrices,0);
     Check(left.skinRevision==frozenRevision,"Unchanged external pose was reskinned between physics ticks");
@@ -1474,7 +1493,7 @@ static void GraphicsShadowQuality(Window& window) {
         glActiveTexture(GL_TEXTURE12);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
         Check(binding == int(previousTexture), "Shadow cascade changed the caller's texture binding");
-        glGetIntegeri_v(GL_SAMPLER_BINDING, 12, &binding);
+        glGetIntegerv(GL_SAMPLER_BINDING, &binding);
         Check(binding == int(previousSampler), "Shadow cascade changed the caller's sampler binding");
         glActiveTexture(GL_TEXTURE0);
         Check(glGetError()==GL_NO_ERROR,"Changing shadow quality introduced a GL error");
@@ -2624,6 +2643,13 @@ int main(int argc,char** argv) {
         spatial.Query(projection,3,emptyVisibility);
         Check(emptyVisibility==std::vector<unsigned char>(3,0),"Cleared spatial tree retained stale rejection");
         Window window("Renderer tests",320,240,true);
+#ifdef _WIN32
+        // The executable links its own static GLEW table, separate from the
+        // engine DLL that created the current GL context.
+        glewExperimental = GL_TRUE;
+        Check(glewInit() == GLEW_OK && glActiveTexture != nullptr,
+              "Could not initialize OpenGL entry points in the test executable");
+#endif
         TerrainHeightTexture();
         ImportedTextureLoading();
         ImportedHierarchyGeometry();

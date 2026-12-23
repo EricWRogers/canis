@@ -6298,7 +6298,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
         }
 
-        // The inspection modes are explicit. Keep the authored renderer for play,
+        // Keep the authored renderer for the playing Game camera,
         // terrain tools, UI editing, VR and unsupported geometry.
         grid.sceneImage = grid.gameImage = 0;
         if (!grid.initialized)
@@ -6311,7 +6311,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
         }
         grid.normals = grid.mode == SceneGrid::Mode::Normals;
-        const bool inspect = EditorGraphics::UsesWebGPU() && m_mode == EditorMode::EDIT &&
+        const bool inspect = EditorGraphics::UsesWebGPU() && m_mode != EditorMode::HIDDEN &&
             !m_terrainToolEnabled && m_app->GetVR() == nullptr &&
             m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D &&
             grid.mode != SceneGrid::Mode::Authored;
@@ -6322,7 +6322,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             RenderMetrics::Scope timing("Game viewport");
             grid.scenePass = false;
-            grid.requested = inspect;
+            grid.requested = inspect && m_mode == EditorMode::EDIT;
             BeginPlayRender(m_window);
             m_scene->Render(_deltaTime, true);
             grid.requested = false;
@@ -8320,7 +8320,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         ImGui::SameLine();
         auto &views = m_scene->GetRegistry().ctx().emplace<SceneGrid>();
-        const bool geometryModes = EditorGraphics::UsesWebGPU() && m_mode == EditorMode::EDIT;
+        const bool geometryModes = EditorGraphics::UsesWebGPU();
         const char *labels[] = {"3D", "2D", "Solid", "Normals"};
         int mode = m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D ? 1 : 0;
         if (geometryModes && !mode && views.mode != SceneGrid::Mode::Authored)
@@ -8334,8 +8334,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             MarkSceneCameraConfigDirty();
         }
         if (geometryModes)
-            ImGui::SetItemTooltip("3D shows authored materials. Solid and Normals inspect rigid geometry in Scene and Game.\n"
-                                  "Animated models and unsupported effects use the standard renderer.");
+            ImGui::SetItemTooltip("Solid and Normals show meshes, current poses and terrain geometry.\n"
+                                  "During Play, only Scene uses inspection. Game keeps its authored materials and effects.");
 
         if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D && m_mode == EditorMode::EDIT)
         {
@@ -17057,7 +17057,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                     glActiveTexture(GL_TEXTURE0+static_cast<GLenum>(i));
                     glGetIntegerv(GL_TEXTURE_BINDING_2D,&textures[i].texture2D);
                     glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP,&textures[i].cube);
-                    glGetIntegeri_v(GL_SAMPLER_BINDING,static_cast<GLuint>(i),&textures[i].sampler);
+                    glGetIntegerv(GL_SAMPLER_BINDING, &textures[i].sampler);
                     // A scene shadow/comparison sampler must not filter a
                     // thumbnail's color/normal textures on the same unit.
                     glBindSampler(static_cast<GLuint>(i),0);

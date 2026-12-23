@@ -765,6 +765,11 @@ namespace Canis
         bool ExportStaticPrimitives(std::vector<PrimitiveBuild3D>& primitives,
                                     i32 nodeIndex = -1, bool applyNodeTransform = true) const;
 
+        // Snapshot for inspection. Posed vertices are already in model space.
+        bool ExportInspectionPrimitives(std::vector<PrimitiveBuild3D>& primitives,
+                                        const Pose3D* pose, i32 nodeIndex = -1,
+                                        bool applyNodeTransform = true) const;
+
         bool UpdateAnimation(i32 _clipIndex, float _timeSeconds);
         bool UpdateAnimation(
             Pose3D &_pose,
