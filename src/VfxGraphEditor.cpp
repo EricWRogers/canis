@@ -524,7 +524,11 @@ struct VfxEditor::State : GE::Delegate {
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
             string renderer = n.value("renderer", "glow");
-            if (renderer == "volume") {
+            if (renderer == "gel")
+                fields({"aspect", "wobble", "flow"});
+            else if (renderer == "basalt")
+                fields({"aspect", "lean", "heat", "flow"});
+            else if (renderer == "volume") {
                 fields({"density", "noiseScale", "steps", "anisotropy"});
                 ui::TextWrapped("Light scatters inside the particle. More steps improve quality and cost more GPU time.");
             } else if (renderer == "decal") {
@@ -539,7 +543,7 @@ struct VfxEditor::State : GE::Delegate {
                 if (ui::Button("Remove sprite"))
                     n.erase("sprite");
             }
-            if (renderer != "decal" && renderer != "volume")
+            if (renderer != "decal" && renderer != "volume" && renderer != "gel" && renderer != "basalt")
                 fields({"softness", "stretch"});
             if (n.value("renderer", "") == "quad")
                 fields({"rotation", "spin", "pivotX", "pivotY", "aspect", "ringAlignment"});

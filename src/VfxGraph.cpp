@@ -56,7 +56,8 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"ringAlignment", 0, 0, 1}, {"trailSamples", 10, 2, 32},
                       {"density", 3, .01f, 24}, {"noiseScale", 3, .1f, 16}, {"steps", 12, 4, 32},
                       {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
-                      {"normalCutoff", .3f, 0, 1}};
+                      {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
+                      {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12}};
 enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
@@ -74,6 +75,7 @@ struct Emitter {
     float pivotX, pivotY, aspect, ringAlignment;
     int trailSamples;
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
+    float wobble, lean, heat, flow;
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
@@ -138,7 +140,7 @@ std::string VfxControls() {
                                "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
                    {"shapes", {"point", "sphere", "ring", "box", "surface"}},
-                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal"}},
+                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal", "gel", "basalt"}},
                    {"blends", {"additive", "alpha"}},
                    {"events", {"birth", "death", "collision", "manual"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
@@ -551,7 +553,7 @@ void VfxSystem::Load(const std::string &text) {
                 "Invalid shape");
         require(e.renderer == "glow" || e.renderer == "quad" || e.renderer == "ribbon" ||
                     e.renderer == "streak" || e.renderer == "crystal" ||
-                    e.renderer == "volume" || e.renderer == "decal",
+                    e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal",
                 "Invalid renderer");
         if (j.contains("sprite")) {
             auto &hex = j.at("sprite").get_ref<const std::string &>();
@@ -636,11 +638,15 @@ void VfxSystem::Load(const std::string &text) {
         e.steps = std::round(f["steps"]);
         e.anisotropy = f["anisotropy"];
         e.projectionDepth = f["projectionDepth"];
+        e.wobble = f["wobble"];
+        e.lean = f["lean"];
+        e.heat = f["heat"];
+        e.flow = f["flow"];
         e.normalCutoff = f["normalCutoff"];
-        s.spatial |= e.enabled && (e.renderer == "volume" || e.renderer == "decal");
+        s.spatial |= e.enabled && (e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal");
         auto blend = j.value("blend", "additive");
         require(blend == "alpha" || blend == "additive", "Invalid VFX blend mode");
-        e.alpha = blend == "alpha" || e.renderer == "volume" || e.renderer == "decal";
+        e.alpha = blend == "alpha" || e.renderer == "gel" || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal";
         e.rate = f["rate"];
         e.burst = int(f["burst"]);
         e.delay = f["delay"];
@@ -740,6 +746,7 @@ std::string VfxSystem::Stats() const {
 }
 namespace {
 #include "VfxLighting.inl"
+#include "VfxSurfaces.inl"
 struct Batch {
     GLuint program = 0, vao = 0, buffer = 0, texture = 0;
     std::vector<unsigned char> uploaded;
@@ -812,6 +819,10 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     batch.clear();
     static thread_local std::vector<SpatialParticle> spatial;
     spatial.clear();
+    static thread_local std::vector<SpatialParticle> gels, drops, rocks;
+    gels.clear();
+    drops.clear();
+    rocks.clear();
     auto mv = view * model;
     auto project = [&](V p) { return V(mv * C(p, 1)); };
     auto quad = [&](V a, V b, V left, V right, C color, float soft) {
@@ -838,10 +849,14 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             r = .5f * glm::length(V(model[0])) * sample(e.sizes);
         if (!e.colors.empty())
             c = sample(e.colors);
-        if (e.renderer == "decal" || e.renderer == "volume") {
+        if (e.renderer == "decal" || e.renderer == "volume" || e.renderer == "gel" || e.renderer == "basalt") {
             float localRadius = r / std::max(1.e-7f, glm::length(V(model[0])));
             if (localRadius <= .0001f || c.a <= 0.f) return;
-            if (e.renderer == "decal") {
+            if (e.renderer == "gel" || e.renderer == "basalt") {
+                bool rock = e.renderer == "basalt";
+                (rock ? rocks : (localRadius < .22f ? drops : gels)).push_back({C(p.p, localRadius), c,
+                    C(e.aspect, rock ? e.lean : e.wobble, rock ? e.heat : 0.f, p.age * e.flow + p.angle), {}});
+            } else if (e.renderer == "decal") {
                 if (lighting.depth)
                     spatial.push_back({C(p.p, localRadius), c,
                         C(e.projectionDepth, e.aspect, e.rotation + p.age * e.spin + p.angle, float(e.sprite)),
@@ -957,6 +972,14 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     if (!spatial.empty()) {
         static thread_local SpatialRenderer renderer;
         renderer.draw(spatial, projection * mv, model, lighting);
+    }
+    if (!rocks.empty() || !gels.empty() || !drops.empty()) {
+        static thread_local SurfaceBatch surfaces;
+        surfaces.draw(rocks, true, projection, view, model, lighting);
+        surfaces.draw(gels, false, projection, view, model, lighting);
+        surfaces.draw(drops, false, projection, view, model, lighting, true);
+    }
+    if (!rocks.empty() || !gels.empty() || !drops.empty() || !spatial.empty()) {
         glBindVertexArray(gpu.vao);
         glUseProgram(gpu.program);
     }
