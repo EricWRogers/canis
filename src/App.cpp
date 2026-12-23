@@ -37,6 +37,7 @@
 #include <Canis/OpenGL.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/Editor.hpp>
+#include <Canis/EditorGraphics.hpp>
 #include <Canis/IOManager.hpp>
 #include <Canis/InputManager.hpp>
 #include <Canis/SteamInput.hpp>
@@ -883,23 +884,33 @@ namespace Canis
             if (error)
                 return false;
 
-            GLint previousReadFramebuffer = 0;
-            GLint previousReadBuffer = GL_BACK;
-            GLint previousPackAlignment = 4;
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
-            glGetIntegerv(GL_READ_BUFFER, &previousReadBuffer);
-            glGetIntegerv(GL_PACK_ALIGNMENT, &previousPackAlignment);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, _framebuffer);
-            glReadBuffer(_framebuffer == 0u ? GL_BACK : GL_COLOR_ATTACHMENT0);
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-
             const size_t rowBytes = static_cast<size_t>(_width) * 4u;
             std::vector<unsigned char> pixels(rowBytes * static_cast<size_t>(_height));
-            glReadPixels(0, 0, _width, _height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+#if CANIS_EDITOR
+            if (!_framebuffer && EditorGraphics::UsesWebGPU())
+            {
+                if (!EditorGraphics::Capture(0, _width, _height, pixels.data()))
+                    return false;
+            }
+            else
+#endif
+            {
+                GLint previousReadFramebuffer = 0;
+                GLint previousReadBuffer = GL_BACK;
+                GLint previousPackAlignment = 4;
+                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+                glGetIntegerv(GL_READ_BUFFER, &previousReadBuffer);
+                glGetIntegerv(GL_PACK_ALIGNMENT, &previousPackAlignment);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, _framebuffer);
+                glReadBuffer(_framebuffer == 0u ? GL_BACK : GL_COLOR_ATTACHMENT0);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
 
-            glPixelStorei(GL_PACK_ALIGNMENT, previousPackAlignment);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
-            glReadBuffer(previousReadBuffer);
+                glReadPixels(0, 0, _width, _height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+
+                glPixelStorei(GL_PACK_ALIGNMENT, previousPackAlignment);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
+                glReadBuffer(previousReadBuffer);
+            }
 
             std::vector<unsigned char> topDownPixels(pixels.size());
             for (int row = 0; row < _height; ++row)

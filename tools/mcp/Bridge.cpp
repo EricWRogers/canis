@@ -1,4 +1,6 @@
 #include "Bridge.hpp"
+#include <Canis/EditorGraphics.hpp>
+#include "../../src/SceneGrid.hpp"
 #include "Transport.hpp"
 #include <Canis/App.hpp>
 #include <Canis/AssetManager.hpp>
@@ -199,21 +201,32 @@ class McpBridge {
   Json capture(Editor &e, const Json &p, Mcp::Request &request) {
     auto source = p.at("source").get<std::string>();
     unsigned int target = 0;
+    uint64_t image = 0;
+    const auto *views = e.m_scene ? e.m_scene->GetRegistry().ctx().find<SceneGrid>() : nullptr;
     int w = e.m_window->GetWindowWidth(), h = e.m_window->GetWindowHeight();
     if (source == "game") {
       target = Mcp::gameOutput;
+      image = views ? views->gameImage : 0;
       w = e.m_playTextureWidth;
       h = e.m_playTextureHeight;
-      require(target && e.m_showGamePanel, "game_view_unavailable");
+      require((target || image) && e.m_showGamePanel, "game_view_unavailable");
     } else if (source == "scene") {
       target = Mcp::sceneOutput;
+      image = views ? views->sceneImage : 0;
       w = e.m_gameTextureWidth;
       h = e.m_gameTextureHeight;
-      require(target && e.m_showScenePanel, "scene_view_unavailable");
+      require((target || image) && e.m_showScenePanel, "scene_view_unavailable");
     } else
       require(source == "editor", "unknown_source");
     require(w > 0 && h > 0 && int64_t(w) * h <= 16777216, "invalid_size");
     request.pixels.resize(size_t(w) * h * 4);
+    if (image || (source == "editor" && EditorGraphics::UsesWebGPU())) {
+      if (!EditorGraphics::Capture(image, w, h, request.pixels.data())) {
+        request.pixels.clear();
+        throw std::runtime_error("capture_unavailable");
+      }
+      return {{"width", w}, {"height", h}, {"source", source}, {"frame", frame}};
+    }
     GLint previous, buffer, pack;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
     glGetIntegerv(GL_READ_BUFFER, &buffer);

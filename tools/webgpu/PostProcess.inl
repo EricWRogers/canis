@@ -51,13 +51,13 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
 {
     if (passes.size() > 16)
         throw std::runtime_error("Exceeded post-process pass budget");
-    if (!passes.empty() && !postModule)
+    if (!passes.empty() && !postLinear)
     {
-        postModule = loadShader(shader);
+        if (!postModule) postModule = loadShader(shader);
         const auto usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
         for (auto &image : postColors)
-            image = view(texture(width, height, colorFormat, usage));
-        postDepth = view(texture(width, height, WGPUTextureFormat_Depth32Float, usage));
+            image = view(texture(postWidth, postHeight, colorFormat, usage));
+        if (!postDepth) postDepth = view(texture(postWidth, postHeight, WGPUTextureFormat_Depth32Float, usage));
         WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;
         postNearest = own(wgpuDeviceCreateSampler(device, &desc), wgpuSamplerRelease);
         desc.minFilter = desc.magFilter = WGPUFilterMode_Linear;
@@ -109,9 +109,17 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
     activeStages = passes.size();
 }
 
-void Renderer::composite(WGPUCommandEncoder encoder, const Camera &cameraData, const Sprites::Frame *sprites)
+void Renderer::composite(WGPUCommandEncoder encoder, const Camera &cameraData, const Sprites::Frame *sprites,
+                         const float *inverseProjection, const float *inverseView)
 {
-    auto u = postCamera(cameraData);
+    PostUniforms u{};
+    if (inverseProjection && inverseView)
+    {
+        std::copy_n(inverseProjection, 16, u.projection);
+        std::copy_n(inverseView, 16, u.view);
+    }
+    else
+        u = postCamera(cameraData);
     auto viewport = [&](WGPURenderPassEncoder pass) {
         if (surface)
         {

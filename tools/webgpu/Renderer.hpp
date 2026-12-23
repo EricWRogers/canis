@@ -16,6 +16,7 @@ enum class Path
 class Renderer
 {
     friend struct EditorSurface;
+    friend class EditorViewport;
   public:
     Renderer() = default;
     Renderer(const Renderer &) = delete;
@@ -106,6 +107,7 @@ class Renderer
     }
     void initializeDevice(WGPUBackendType, WGPUChainedStruct *, uint32_t, uint32_t);
     WGPUShaderModule loadShader(const char *);
+    WGPUShaderModule compileShader(const char *);
     WGPURenderPipeline particlePipelines[2]{};
     WGPUBindGroup particleGroups[2]{};
     WGPUBuffer particleVertices{}, projectionBuffer{};
@@ -137,7 +139,9 @@ class Renderer
     WGPUTextureView postColors[2]{}, postDepth{};
     WGPUSampler postLinear{}, postNearest{};
     WGPUShaderModule postModule{};
-    void composite(WGPUCommandEncoder, const Camera &, const Sprites::Frame *);
+    uint32_t postWidth = width, postHeight = height;
+    void composite(WGPUCommandEncoder, const Camera &, const Sprites::Frame *,
+                   const float *inverseProjection = nullptr, const float *inverseView = nullptr);
     WGPUBuffer lighting{};
     WGPUBuffer vertices{}, indices{}, camera{}, nearCamera{}, compact{}, args{};
     WGPUTexture target{};

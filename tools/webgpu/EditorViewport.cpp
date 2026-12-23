@@ -1,0 +1,305 @@
+#include "EditorViewport.hpp"
+#include "EditorPostShader.hpp"
+#include <algorithm>
+#include <atomic>
+#include <stdexcept>
+namespace Canis::WebGPU
+{
+namespace
+{
+constexpr char shader[] = R"WGSL(
+struct Camera {
+    vp:mat4x4f, eyeSpacing:vec4f, light:vec4f, sun:vec4f, ambient:vec4f,
+}
+@group(0) @binding(0) var<uniform> camera:Camera;
+struct Vertex {
+    @builtin(position) clip:vec4f,
+    @location(0) world:vec3f,
+    @location(1) color:vec3f,
+    @location(2) @interpolate(flat) id:u32,
+}
+fn project(world:vec3f) -> vec4f {
+    let p = camera.vp * vec4f(world,1);
+    return vec4f(p.xy, (p.z+p.w)*0.5, p.w);
+}
+@vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32)->Vertex{
+    return Vertex(project(p),p,color,id);
+}
+struct Result { @location(0) color:vec4f, @location(1) id:u32 }
+@fragment fn shade(v:Vertex)->Result{
+    let normal = normalize(cross(dpdy(v.world),dpdx(v.world)));
+    let view = normalize(camera.eyeSpacing.xyz-v.world);
+    let sun = -camera.light.xyz;
+    let diffuse = max(dot(normal,sun),0.);
+    let spec = pow(max(dot(normal,normalize(view+sun)),0.),32.) * 0.08;
+    let lit = v.color * camera.ambient.xyz + (v.color * diffuse + spec) * camera.sun.xyz;
+    return Result(vec4f(select(lit, normal*0.5+0.5, camera.light.w>0.5),1),v.id);
+}
+fn radius()->f32 {return max(64.,abs(camera.eyeSpacing.y)*12.);}
+@vertex fn plane(@builtin(vertex_index) i:u32)->Vertex{
+    let corner = vec2f(f32(i & 1u),f32((i>>1u)&1u));
+    let xz = camera.eyeSpacing.xz + (corner*2.-1.)*radius();
+    let p=vec3f(xz.x,0,xz.y);
+    return Vertex(project(p),p,vec3f(0),0u);
+}
+fn lines(world:vec2f,w:vec2f,step:f32)->f32{
+    let cell=abs(fract(world/step+0.5)-0.5);
+    let coverage=(1.-smoothstep(vec2f(0),vec2f(1.05),cell*step/w))*
+                 (1.-smoothstep(vec2f(0.06),vec2f(0.23),w/step));
+    return max(coverage.x,coverage.y);
+}
+@fragment fn ground(v:Vertex)->Result{
+    let world=v.world.xz;
+    let w=max(fwidth(world),vec2f(0.000001));
+    let s=camera.eyeSpacing.w;
+    let a=max(0.16*lines(world,w,s),max(0.32*lines(world,w,s*10.),0.38*lines(world,w,s*100.)));
+    let axis=1.-smoothstep(vec2f(0.15),vec2f(1.4),abs(world)/w);
+    let base=mix(vec3f(0.48,0.55,0.65),vec3f(0.85,0.19,0.15),axis.y);
+    let tint=mix(base,vec3f(0.16,0.42,0.95),axis.x);
+    let fade=1.-smoothstep(0.25,1.,length(world-camera.eyeSpacing.xz)/radius());
+    return Result(vec4f(tint,max(a,0.76*max(axis.x,axis.y))*fade),0u);
+}
+)WGSL";
+}
+void EditorViewport::init(WGPUDevice d)
+{
+    device = d;
+    queue = wgpuDeviceGetQueue(device);
+    WGPUBufferDescriptor b = WGPU_BUFFER_DESCRIPTOR_INIT;
+    b.size = sizeof(ViewportCamera);
+    b.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    uniform = wgpuDeviceCreateBuffer(device, &b);
+    WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
+    src.code = {shader, WGPU_STRLEN};
+    WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    sm.nextInChain = &src.chain;
+    auto module = wgpuDeviceCreateShaderModule(device, &sm);
+    WGPUVertexAttribute attrs[3] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,
+                                    WGPU_VERTEX_ATTRIBUTE_INIT};
+    for (unsigned i = 0; i < 3; i++)
+    {
+        attrs[i].shaderLocation = i;
+        attrs[i].offset = i * 12;
+        attrs[i].format = i == 2 ? WGPUVertexFormat_Uint32 : WGPUVertexFormat_Float32x3;
+    }
+    WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    layout.arrayStride = sizeof(ViewportVertex);
+    layout.attributeCount = 3;
+    layout.attributes = attrs;
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    // Keep the framebuffer opaque when compositing antialiased grid lines.
+    blend.alpha.srcFactor = WGPUBlendFactor_Zero;
+    blend.alpha.dstFactor = WGPUBlendFactor_One;
+    blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blend.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+    for (bool plane : {false, true})
+    {
+        WGPUColorTargetState targets[2] = {WGPU_COLOR_TARGET_STATE_INIT, WGPU_COLOR_TARGET_STATE_INIT};
+        targets[0].format = WGPUTextureFormat_RGBA16Float;
+        targets[1].format = WGPUTextureFormat_R32Uint;
+        if (plane)
+        {
+            targets[0].blend = &blend;
+            targets[1].writeMask = WGPUColorWriteMask_None;
+        }
+        WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+        frag.module = module;
+        frag.entryPoint = {plane ? "ground" : "shade", WGPU_STRLEN};
+        frag.targetCount = 2;
+        frag.targets = targets;
+        WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
+        z.format = WGPUTextureFormat_Depth32Float;
+        z.depthWriteEnabled = plane ? WGPUOptionalBool_False : WGPUOptionalBool_True;
+        z.depthCompare = WGPUCompareFunction_Less;
+        WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        desc.vertex.module = module;
+        desc.vertex.entryPoint = {plane ? "plane" : "model", WGPU_STRLEN};
+        desc.vertex.bufferCount = plane ? 0 : 1;
+        desc.vertex.buffers = plane ? nullptr : &layout;
+        desc.primitive.topology =
+            plane ? WGPUPrimitiveTopology_TriangleStrip : WGPUPrimitiveTopology_TriangleList;
+        desc.depthStencil = &z;
+        desc.fragment = &frag;
+        auto &pipeline = plane ? grid : mesh;
+        pipeline = wgpuDeviceCreateRenderPipeline(device, &desc);
+        WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+        entry.buffer = uniform;
+        entry.size = sizeof(ViewportCamera);
+        WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        group.layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
+        group.entryCount = 1;
+        group.entries = &entry;
+        (plane ? gridGroup : meshGroup) = wgpuDeviceCreateBindGroup(device, &group);
+        wgpuBindGroupLayoutRelease(group.layout);
+    }
+    wgpuShaderModuleRelease(module);
+}
+void EditorViewport::releaseTargets()
+{
+    post.reset();
+    if (!color)
+        return;
+    for (auto v : {colorView, depthView, idView})
+        wgpuTextureViewRelease(v);
+    for (auto t : {color, depth, ids})
+        wgpuTextureRelease(t);
+}
+EditorViewport::~EditorViewport()
+{
+    releaseTargets();
+    for (auto b : {meshGroup, gridGroup})
+        if (b)
+            wgpuBindGroupRelease(b);
+    for (auto p : {mesh, grid})
+        if (p)
+            wgpuRenderPipelineRelease(p);
+    for (auto b : {uniform, vertices, indices})
+        if (b)
+            wgpuBufferRelease(b);
+    if (queue)
+        wgpuQueueRelease(queue);
+}
+void EditorViewport::resize(uint32_t w, uint32_t h)
+{
+    releaseTargets();
+    width = w;
+    height = h;
+    auto make =
+        [&](WGPUTextureFormat format, WGPUTextureUsage usage, WGPUTexture &texture, WGPUTextureView &view)
+    {
+        WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        desc.size = {w, h, 1};
+        desc.format = format;
+        desc.usage = WGPUTextureUsage_RenderAttachment | usage;
+        texture = wgpuDeviceCreateTexture(device, &desc);
+        view = wgpuTextureCreateView(texture, nullptr);
+    };
+    make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_TextureBinding, color, colorView);
+    make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding, depth, depthView);
+    make(WGPUTextureFormat_R32Uint, WGPUTextureUsage_CopySrc, ids, idView);
+}
+void EditorViewport::upload(WGPUBuffer &buffer, WGPUBufferUsage usage, const void *data, size_t bytes)
+{
+    if (!buffer || wgpuBufferGetSize(buffer) < bytes)
+    {
+        if (buffer)
+            wgpuBufferRelease(buffer);
+        WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+        desc.size = bytes;
+        desc.usage = usage | WGPUBufferUsage_CopyDst;
+        buffer = wgpuDeviceCreateBuffer(device, &desc);
+    }
+    wgpuQueueWriteBuffer(queue, buffer, 0, data, bytes);
+}
+void EditorViewport::submit(WGPUCommandEncoder encoder)
+{
+    auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
+    wgpuQueueSubmit(queue, 1, &commands);
+    wgpuCommandBufferRelease(commands);
+    wgpuCommandEncoderRelease(encoder);
+}
+uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const ViewportFrame &frame)
+{
+    if (!w || !h || w > 8192 || h > 8192 || frame.vertices.empty() || frame.indices.empty())
+        return 0;
+    if (!device)
+        init(d);
+    if (width != w || height != h)
+        resize(w, h);
+    upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
+           frame.vertices.size() * sizeof(ViewportVertex));
+    upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
+    wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
+    WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
+                                                WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    // Reuse the benchmark's effect implementations at the actual panel resolution.
+    const bool process = !frame.effects.empty();
+    if (process)
+    {
+        if (!post)
+        {
+            post = std::make_unique<Renderer>();
+            post->device = device;
+            post->queue = queue;
+            post->colorFormat = WGPUTextureFormat_RGBA16Float;
+            post->postWidth = w;
+            post->postHeight = h;
+            post->color = colorView;
+            post->postDepth = depthView;
+            post->postModule = post->compileShader(editorPostShader);
+        }
+        post->setPostProcess(nullptr, frame.effects);
+    }
+    outputs[0].view = process ? post->postColors[0] : colorView;
+    outputs[0].clearValue = frame.clear;
+    outputs[1].view = idView;
+    outputs[1].clearValue = {0, 0, 0, 0};
+    for (auto &out : outputs)
+    {
+        out.loadOp = WGPULoadOp_Clear;
+        out.storeOp = WGPUStoreOp_Store;
+    }
+    WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    z.view = depthView;
+    z.depthClearValue = 1;
+    z.depthLoadOp = WGPULoadOp_Clear;
+    z.depthStoreOp = process ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+    WGPURenderPassDescriptor pass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    pass.colorAttachmentCount = 2;
+    pass.colorAttachments = outputs;
+    pass.depthStencilAttachment = &z;
+    auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    auto p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
+    wgpuRenderPassEncoderSetPipeline(p, mesh);
+    wgpuRenderPassEncoderSetBindGroup(p, 0, meshGroup, 0, nullptr);
+    wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderDrawIndexed(p, static_cast<uint32_t>(frame.indices.size()), 1, 0, 0, 0);
+    if (frame.camera.eyeSpacing[3] > 0)
+    {
+        wgpuRenderPassEncoderSetPipeline(p, grid);
+        wgpuRenderPassEncoderSetBindGroup(p, 0, gridGroup, 0, nullptr);
+        wgpuRenderPassEncoderDraw(p, 4, 1, 0, 0);
+    }
+    wgpuRenderPassEncoderEnd(p);
+    wgpuRenderPassEncoderRelease(p);
+    if (process)
+        post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
+    submit(encoder);
+    return reinterpret_cast<uintptr_t>(colorView);
+}
+uint32_t EditorViewport::pick(uint32_t x, uint32_t y)
+{
+    if (x >= width || y >= height)
+        return 0;
+    WGPUBufferDescriptor b = WGPU_BUFFER_DESCRIPTOR_INIT;
+    b.size = 4;
+    b.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    auto buffer = wgpuDeviceCreateBuffer(device, &b);
+    auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture = ids;
+    from.origin = {x, y, 0};
+    WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    to.buffer = buffer;
+    WGPUExtent3D size{1, 1, 1};
+    wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size);
+    submit(encoder);
+    std::atomic<bool> ok{false};
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.userdata1 = &ok;
+    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *out, void *)
+    { *static_cast<std::atomic<bool> *>(out) = status == WGPUMapAsyncStatus_Success; };
+    wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, 4, cb);
+    wgpuDevicePoll(device, true, nullptr);
+    uint32_t result = 0;
+    if (ok)
+    {
+        result = *static_cast<const uint32_t *>(wgpuBufferGetConstMappedRange(buffer, 0, 4));
+        wgpuBufferUnmap(buffer);
+    }
+    wgpuBufferRelease(buffer);
+    return result;
+}
+} // namespace Canis::WebGPU

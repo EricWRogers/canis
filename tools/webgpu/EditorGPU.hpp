@@ -12,6 +12,7 @@ bool editorActive();
 WGPUDevice editorDevice();
 void editorFrame();
 bool presentEditor(ImDrawData *draw);
+bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, unsigned char *pixels);
 uint64_t createEditorImage(unsigned w, unsigned h, const void *rgba);
 void releaseEditorImage(uint64_t view);
 void stopEditor();

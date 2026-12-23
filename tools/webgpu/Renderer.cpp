@@ -378,8 +378,12 @@ WGPUShaderModule Renderer::loadShader(const char *shaderFile)
     if (!f)
         throw std::runtime_error("Cannot read shader file");
     std::string source((std::istreambuf_iterator<char>(f)), {});
+    return compileShader(source.c_str());
+}
+WGPUShaderModule Renderer::compileShader(const char *source)
+{
     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = str(source.c_str());
+    wgsl.code = str(source);
     WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm.nextInChain = &wgsl.chain;
     return own(wgpuDeviceCreateShaderModule(device, &sm), wgpuShaderModuleRelease);

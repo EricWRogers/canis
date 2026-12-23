@@ -1,5 +1,7 @@
 #include <Canis/EditorGraphics.hpp>
 #include "SceneGrid.hpp"
+#include <cstdlib>
+#include <string_view>
 #include "AnimatorMotion.hpp"
 #include "AnimatorConnections.hpp"
 #include <map>
@@ -6296,13 +6298,34 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
         }
 
+        // The inspection modes are explicit. Keep the authored renderer for play,
+        // terrain tools, UI editing, VR and unsupported geometry.
+        grid.sceneImage = grid.gameImage = 0;
+        if (!grid.initialized)
+        {
+            grid.initialized = true;
+            if (const auto *mode = std::getenv("CANIS_WEBGPU_VIEWPORT"))
+            {
+                if (std::string_view(mode) == "solid") grid.mode = SceneGrid::Mode::Solid;
+                if (std::string_view(mode) == "normals") grid.mode = SceneGrid::Mode::Normals;
+            }
+        }
+        grid.normals = grid.mode == SceneGrid::Mode::Normals;
+        const bool inspect = EditorGraphics::UsesWebGPU() && m_mode == EditorMode::EDIT &&
+            !m_terrainToolEnabled && m_app->GetVR() == nullptr &&
+            m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D &&
+            grid.mode != SceneGrid::Mode::Authored;
+
         // Pass 1: runtime/game camera (used by Game panel).
         m_scene->ClearEditorCameraOverrides();
         if (m_app->GetVR() == nullptr && m_panelMaximizer.ShouldRender("Game", m_showGamePanel))
         {
             RenderMetrics::Scope timing("Game viewport");
+            grid.scenePass = false;
+            grid.requested = inspect;
             BeginPlayRender(m_window);
             m_scene->Render(_deltaTime, true);
+            grid.requested = false;
             m_playRenderProjection = m_scene->GetLastRenderProjection();
             m_playRenderView = m_scene->GetLastRenderView();
             EndGameRender(m_window);
@@ -6312,12 +6335,18 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (m_panelMaximizer.ShouldRender("Scene", m_showScenePanel)) {
             RenderMetrics::Scope timing("Scene viewport", true);
             ApplyInternalSceneCamera(_deltaTime);
+            grid.scenePass = true;
+            grid.requested = inspect;
             BeginGameRender(m_window);
             m_scene->Render(_deltaTime, true);
+            grid.requested = false;
             m_gameRenderProjection = m_scene->GetLastRenderProjection();
             m_gameRenderView = m_scene->GetLastRenderView();
-            RenderGameDebug();
-            CacheSceneCameraFrameIfNeeded();
+            if (!grid.sceneImage)
+            {
+                RenderGameDebug();
+                CacheSceneCameraFrameIfNeeded();
+            }
             EndGameRender(m_window);
         }
         m_scene->ClearEditorCameraOverrides();
@@ -8290,14 +8319,23 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
 
         ImGui::SameLine();
-        int sceneCameraMode = static_cast<int>(m_sceneCameraMode);
-        const char* sceneCameraModeLabels[] = { "3D", "2D" };
-        ImGui::SetNextItemWidth(70.0f);
-        if (ImGui::Combo("##SceneCameraMode", &sceneCameraMode, sceneCameraModeLabels, IM_ARRAYSIZE(sceneCameraModeLabels)))
+        auto &views = m_scene->GetRegistry().ctx().emplace<SceneGrid>();
+        const bool geometryModes = EditorGraphics::UsesWebGPU() && m_mode == EditorMode::EDIT;
+        const char *labels[] = {"3D", "2D", "Solid", "Normals"};
+        int mode = m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D ? 1 : 0;
+        if (geometryModes && !mode && views.mode != SceneGrid::Mode::Authored)
+            mode = views.mode == SceneGrid::Mode::Solid ? 2 : 3;
+        ImGui::SetNextItemWidth(mode > 1 ? 94.0f : 70.0f);
+        if (ImGui::Combo("##SceneCameraMode", &mode, labels, geometryModes ? 4 : 2))
         {
-            m_sceneCameraMode = static_cast<SceneCameraMode>(sceneCameraMode);
+            m_sceneCameraMode = mode == 1 ? SceneCameraMode::SCENE_CAMERA_2D : SceneCameraMode::SCENE_CAMERA_3D;
+            views.mode = mode == 2 ? SceneGrid::Mode::Solid :
+                         mode == 3 ? SceneGrid::Mode::Normals : SceneGrid::Mode::Authored;
             MarkSceneCameraConfigDirty();
         }
+        if (geometryModes)
+            ImGui::SetItemTooltip("3D shows authored materials. Solid and Normals inspect rigid geometry in Scene and Game.\n"
+                                  "Animated models and unsupported effects use the standard renderer.");
 
         if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D && m_mode == EditorMode::EDIT)
         {
@@ -8450,26 +8488,32 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             if (m_gameColorTexture != 0)
             {
-                PostProcessResult renderResult = ApplyScenePostProcess(
-                    m_scene,
-                    m_gameFramebuffer,
-                    m_gameColorTexture,
-                    m_gameDepthRbo,
-                    m_gameTextureWidth,
-                    m_gameTextureHeight,
-                    m_gameRenderProjection,
-                    m_gameRenderView,
-                    &m_gameViewPostProcessTarget,true);
-                if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D)
+                const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
+                const auto nativeImage = views ? views->sceneImage : 0;
+                PostProcessResult renderResult{};
+                if (!nativeImage)
                 {
-                    ScopedSceneCanvasLayout canvasLayout(m_scene,m_window,true,m_gameTextureWidth,m_gameTextureHeight,
-                        m_editorCamera2DPosition,m_editorCamera2DScale);
-                    m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_gameTextureWidth,m_gameTextureHeight);
-                }
+                    renderResult = ApplyScenePostProcess(
+                        m_scene,
+                        m_gameFramebuffer,
+                        m_gameColorTexture,
+                        m_gameDepthRbo,
+                        m_gameTextureWidth,
+                        m_gameTextureHeight,
+                        m_gameRenderProjection,
+                        m_gameRenderView,
+                        &m_gameViewPostProcessTarget,true);
+                    if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D)
+                    {
+                        ScopedSceneCanvasLayout canvasLayout(m_scene,m_window,true,m_gameTextureWidth,m_gameTextureHeight,
+                            m_editorCamera2DPosition,m_editorCamera2DScale);
+                        m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_gameTextureWidth,m_gameTextureHeight);
+                    }
 
 #if CANIS_MCP
-                Mcp::ScenePresented(renderResult.framebuffer);
+                    Mcp::ScenePresented(renderResult.framebuffer);
 #endif
+                }
                 float targetW = static_cast<float>((m_gameTextureWidth > 0) ? m_gameTextureWidth : 1);
                 float targetH = static_cast<float>((m_gameTextureHeight > 0) ? m_gameTextureHeight : 1);
                 float targetAspect = targetW / targetH;
@@ -8490,11 +8534,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 m_gameViewportDrawHeight = drawSize.y;
                 ImGui::SetCursorPos(ImVec2(cursor.x + offset.x, cursor.y + offset.y));
 
-                ImGui::Image(
-                    (ImTextureID)(intptr_t)renderResult.colorTexture,
-                    drawSize,
-                    ImVec2(0.0f, 1.0f),
-                    ImVec2(1.0f, 0.0f));
+                if (nativeImage)
+                    ImGui::Image(ImTextureID(nativeImage), drawSize);
+                else
+                    ImGui::Image(ImTextureID(renderResult.colorTexture), drawSize, ImVec2(0, 1), ImVec2(1, 0));
                 hovered = ImGui::IsItemHovered();
                 if (hovered && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D && ImGui::GetIO().MouseWheel != 0)
                 {
@@ -8971,20 +9014,26 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             if (m_playColorTexture != 0)
             {
-                PostProcessResult renderResult = ApplyScenePostProcess(
-                    m_scene,
-                    m_playFramebuffer,
-                    m_playColorTexture,
-                    m_playDepthRbo,
-                    m_playTextureWidth,
-                    m_playTextureHeight,
-                    m_playRenderProjection,
-                    m_playRenderView,
-                    &m_playViewPostProcessTarget);
-                m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_playTextureWidth,m_playTextureHeight);
+                const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
+                const auto nativeImage = views ? views->gameImage : 0;
+                PostProcessResult renderResult{};
+                if (!nativeImage)
+                {
+                    renderResult = ApplyScenePostProcess(
+                        m_scene,
+                        m_playFramebuffer,
+                        m_playColorTexture,
+                        m_playDepthRbo,
+                        m_playTextureWidth,
+                        m_playTextureHeight,
+                        m_playRenderProjection,
+                        m_playRenderView,
+                        &m_playViewPostProcessTarget);
+                    m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_playTextureWidth,m_playTextureHeight);
 #if CANIS_MCP
-                Mcp::GamePresented(renderResult.framebuffer);
+                    Mcp::GamePresented(renderResult.framebuffer);
 #endif
+                }
 
                 ImVec2 cursorScreen = ImGui::GetCursorScreenPos();
                 float targetW = static_cast<float>((m_playTextureWidth > 0) ? m_playTextureWidth : 1);
@@ -9007,11 +9056,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 m_playViewportDrawHeight = drawSize.y;
                 ImGui::SetCursorPos(ImVec2(cursor.x + offset.x, cursor.y + offset.y));
 
-                ImGui::Image(
-                    (ImTextureID)(intptr_t)renderResult.colorTexture,
-                    drawSize,
-                    ImVec2(0.0f, 1.0f),
-                    ImVec2(1.0f, 0.0f));
+                if (nativeImage)
+                    ImGui::Image(ImTextureID(nativeImage), drawSize);
+                else
+                    ImGui::Image(ImTextureID(renderResult.colorTexture), drawSize, ImVec2(0, 1), ImVec2(1, 0));
                 m_playViewHovered = ImGui::IsItemHovered();
 
                 if (m_scene != nullptr)
@@ -20216,6 +20264,16 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const float scaleY = static_cast<float>(targetHeight) / m_gameViewportDrawHeight;
         const int pixelX = std::clamp(static_cast<int>(localX * scaleX), 0, targetWidth - 1);
         const int pixelY = std::clamp(targetHeight - 1 - static_cast<int>(localY * scaleY), 0, targetHeight - 1);
+
+        if (auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>(); views && views->sceneImage)
+        {
+            // WebGPU textures start at the top left. GL uses the opposite Y origin.
+            const auto id = EditorGraphics::PickViewport(pixelX, targetHeight - 1 - pixelY);
+            auto &entities = m_scene->GetEntities();
+            if (id && id <= entities.size() && entities[id - 1])
+                SelectEntity(entities[id - 1], ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift, ImGui::GetIO().KeyCtrl);
+            return;
+        }
 
         EnsureGamePickingRenderTarget(targetWidth, targetHeight);
         if (m_gamePickingFramebuffer == 0)
