@@ -840,6 +840,10 @@ namespace Canis
             if (m_relayKeepAliveTimer >= 5.0f)
             {
                 m_relayKeepAliveTimer = 0.0f;
+                // The browser gateway forwards session packets only. Its WebRTC
+                // and WebSocket links report closure through Status() above.
+                // Waiting for a raw UDP Pong would expire an idle browser host.
+#ifndef __EMSCRIPTEN__
                 // KeepAlive is one-way. A silent route can otherwise leave the
                 // host advertising an expired room forever. Guests already time
                 // out when they stop hearing from their authoritative host.
@@ -855,6 +859,7 @@ namespace Canis
                     m_impl->hostPingId = ++m_relayRequestId;
                     m_impl->SendRelayControl(RelayPacketKind::Ping, m_impl->hostPingId, 0);
                 }
+#endif
                 m_impl->SendRelaySessionPacket(RelayPacketKind::KeepAlive);
             }
         }
