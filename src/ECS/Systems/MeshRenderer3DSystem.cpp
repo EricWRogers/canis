@@ -24,6 +24,10 @@
 #include <Canis/OpenGL.hpp>
 #include "../../TextureSamplerBinding.hpp"
 #include "../../SceneGrid.hpp"
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
+#endif
 #include <Canis/Scene.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Time.hpp>
@@ -1973,6 +1977,9 @@ void main()
         SelectLODs(_registry,view,projection,lodViewKey);
         if(!m_capturingProbe)scene->SetLastRenderCamera(view, projection, cameraPosition, cameraNearClip, cameraFarClip);
 
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "../../EditorGeometry.inl"
+#endif
         const auto lighting=RenderLightingScenario();
         DirectionalLightState directionalLight = GatherDirectionalLight(_registry);
         if (lighting.from && lighting.to) {

@@ -7,6 +7,7 @@
 #include <imgui_impl_sdl3.h>
 #ifdef CANIS_WEBGPU_PREVIEW
 #include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -132,6 +133,14 @@ bool UsesWebGPU()
     return false;
 #endif
 }
+uint32_t PickViewport(uint32_t x, uint32_t y)
+{
+#ifdef CANIS_WEBGPU_PREVIEW
+    return WebGPU::pickViewport(x, y);
+#else
+    return 0;
+#endif
+}
 void NewFrame()
 {
 #ifdef CANIS_WEBGPU_PREVIEW
@@ -141,6 +150,24 @@ void NewFrame()
 #endif
         ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+}
+bool Capture(uint64_t image, unsigned w, unsigned h, unsigned char *pixels)
+{
+#ifdef CANIS_WEBGPU_PREVIEW
+    if (UsesWebGPU())
+    {
+        if (image)
+            return WebGPU::captureEditor(nullptr, image, w, h, pixels);
+
+        auto *draw = ImGui::GetDrawData();
+        if (!draw)
+            return false;
+        PanelImages images;
+        images.import(draw);
+        return WebGPU::captureEditor(draw, 0, w, h, pixels);
+    }
+#endif
+    return false;
 }
 void Render()
 {

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace Canis
 {
@@ -6,5 +7,10 @@ namespace Canis
     struct SceneGrid
     {
         float spacing = 0.0f;
+        enum class Mode { Authored, Solid, Normals };
+        Mode mode = Mode::Authored;
+        bool initialized = false;
+        bool requested = false, scenePass = false, normals = false;
+        uint64_t sceneImage = 0, gameImage = 0;
     };
 }

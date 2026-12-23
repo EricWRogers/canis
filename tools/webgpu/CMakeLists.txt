@@ -3,7 +3,13 @@ project(CanisWebGPUProbe LANGUAGES CXX)
 set(WGPU_ROOT "" CACHE PATH "Extracted wgpu-native v29.0.1.1 binary release")
 find_path(WGPU_INCLUDE webgpu/wgpu.h PATHS "${WGPU_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
 find_library(WGPU_LIBRARY NAMES wgpu_native.dll wgpu_native PATHS "${WGPU_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+# Embed the same WGSL used by the replay tests in relocatable desktop editors.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/PostProcess.wgsl")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/PostProcess.wgsl" editor_post_shader)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/EditorPostShader.hpp"
+    CONTENT [=[constexpr char editorPostShader[] = R"WGSL(@editor_post_shader@)WGSL";]=] @ONLY)
 add_library(CanisWebGPURenderer STATIC Renderer.cpp)
+set_property(SOURCE EditorViewport.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_features(CanisWebGPURenderer PUBLIC cxx_std_17)
 target_include_directories(CanisWebGPURenderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${WGPU_INCLUDE}")
 target_link_libraries(CanisWebGPURenderer PUBLIC "${WGPU_LIBRARY}")
@@ -80,7 +86,7 @@ if(CANIS_EDITOR_IMGUI)
         find_package(SDL3 CONFIG REQUIRED)
     endif()
     set(im "${CANIS_EDITOR_IMGUI}")
-    add_executable(CanisWebGPUEditorTest EditorGPU.cpp EditorSmoke.cpp
+    add_executable(CanisWebGPUEditorTest EditorGPU.cpp EditorViewport.cpp EditorSmoke.cpp
         "${im}/imgui.cpp" "${im}/imgui_draw.cpp" "${im}/imgui_widgets.cpp"
         "${im}/imgui_tables.cpp" "${im}/backends/imgui_impl_sdl3.cpp")
     target_include_directories(CanisWebGPUEditorTest PRIVATE "${im}" "${im}/backends")
