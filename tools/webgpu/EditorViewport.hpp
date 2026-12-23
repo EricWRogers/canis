@@ -11,6 +11,7 @@ struct ViewportVertex
 {
     float position[3], color[3];
     uint32_t id;
+    float alpha = 1;
 };
 struct ViewportCamera
 {
@@ -23,7 +24,12 @@ struct ViewportFrame
     float inverseProjection[16]{}, inverseView[16]{};
     std::vector<Renderer::PostPass> effects;
     std::vector<ViewportVertex> vertices;
+    // Opaque indices first, followed by sorted alpha batches. Debug lines
+    // occupy the tail of the vertex buffer and never write selection IDs.
     std::vector<uint32_t> indices;
+    struct AlphaBatch { uint32_t first, count; bool depthWrite; };
+    std::vector<AlphaBatch> alpha;
+    uint32_t depthLineVertices = 0, overlayVertices = 0;
 };
 // The two cameras can be visible simultaneously. Their images and ID buffers
 // must stay independent until ImGui submits all panels.
@@ -32,8 +38,9 @@ class EditorViewport
     std::unique_ptr<Renderer> post;
     WGPUDevice device{};
     WGPUQueue queue{};
-    WGPURenderPipeline mesh{}, grid{};
-    WGPUBindGroup meshGroup{}, gridGroup{};
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, PassCount };
+    WGPURenderPipeline pipelines[PassCount]{};
+    WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{};
     WGPUTexture color{}, depth{}, ids{};
     WGPUTextureView colorView{}, depthView{}, idView{};

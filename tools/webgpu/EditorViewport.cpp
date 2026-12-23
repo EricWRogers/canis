@@ -17,13 +17,17 @@ struct Vertex {
     @location(0) world:vec3f,
     @location(1) color:vec3f,
     @location(2) @interpolate(flat) id:u32,
+    @location(3) alpha:f32,
 }
 fn project(world:vec3f) -> vec4f {
     let p = camera.vp * vec4f(world,1);
     return vec4f(p.xy, (p.z+p.w)*0.5, p.w);
 }
-@vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32)->Vertex{
-    return Vertex(project(p),p,color,id);
+@vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32,@location(3) alpha:f32)->Vertex{
+    var clip = project(p);
+    // Line lists have no hardware depth bias. IDs start at one for meshes.
+    if (id == 0u) { clip.z -= 0.00001 * clip.w; }
+    return Vertex(clip,p,color,id,alpha);
 }
 struct Result { @location(0) color:vec4f, @location(1) id:u32 }
 @fragment fn shade(v:Vertex)->Result{
@@ -33,14 +37,18 @@ struct Result { @location(0) color:vec4f, @location(1) id:u32 }
     let diffuse = max(dot(normal,sun),0.);
     let spec = pow(max(dot(normal,normalize(view+sun)),0.),32.) * 0.08;
     let lit = v.color * camera.ambient.xyz + (v.color * diffuse + spec) * camera.sun.xyz;
-    return Result(vec4f(select(lit, normal*0.5+0.5, camera.light.w>0.5),1),v.id);
+    if (v.alpha <= 0.) { discard; }
+    return Result(vec4f(select(lit, normal*0.5+0.5, camera.light.w>0.5),v.alpha),v.id);
+}
+@fragment fn lineColor(v:Vertex)->Result{
+    return Result(vec4f(v.color,v.alpha),0u);
 }
 fn radius()->f32 {return max(64.,abs(camera.eyeSpacing.y)*12.);}
 @vertex fn plane(@builtin(vertex_index) i:u32)->Vertex{
     let corner = vec2f(f32(i & 1u),f32((i>>1u)&1u));
     let xz = camera.eyeSpacing.xz + (corner*2.-1.)*radius();
     let p=vec3f(xz.x,0,xz.y);
-    return Vertex(project(p),p,vec3f(0),0u);
+    return Vertex(project(p),p,vec3f(0),0u,1.);
 }
 fn lines(world:vec2f,w:vec2f,step:f32)->f32{
     let cell=abs(fract(world/step+0.5)-0.5);
@@ -74,17 +82,21 @@ void EditorViewport::init(WGPUDevice d)
     WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm.nextInChain = &src.chain;
     auto module = wgpuDeviceCreateShaderModule(device, &sm);
-    WGPUVertexAttribute attrs[3] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,
-                                    WGPU_VERTEX_ATTRIBUTE_INIT};
-    for (unsigned i = 0; i < 3; i++)
+    WGPUVertexAttribute attrs[4] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,
+                                    WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT};
+    const size_t offsets[] = {offsetof(ViewportVertex, position), offsetof(ViewportVertex, color),
+                              offsetof(ViewportVertex, id), offsetof(ViewportVertex, alpha)};
+    const WGPUVertexFormat formats[] = {WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x3,
+                                        WGPUVertexFormat_Uint32, WGPUVertexFormat_Float32};
+    for (unsigned i = 0; i < 4; ++i)
     {
         attrs[i].shaderLocation = i;
-        attrs[i].offset = i * 12;
-        attrs[i].format = i == 2 ? WGPUVertexFormat_Uint32 : WGPUVertexFormat_Float32x3;
+        attrs[i].offset = offsets[i];
+        attrs[i].format = formats[i];
     }
     WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     layout.arrayStride = sizeof(ViewportVertex);
-    layout.attributeCount = 3;
+    layout.attributeCount = 4;
     layout.attributes = attrs;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
     // Keep the framebuffer opaque when compositing antialiased grid lines.
@@ -92,35 +104,38 @@ void EditorViewport::init(WGPUDevice d)
     blend.alpha.dstFactor = WGPUBlendFactor_One;
     blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
     blend.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
-    for (bool plane : {false, true})
+    for (int pass = 0; pass < PassCount; ++pass)
     {
+        const bool plane = pass == Grid;
+        const bool lines = pass == DepthLines || pass == Overlay;
         WGPUColorTargetState targets[2] = {WGPU_COLOR_TARGET_STATE_INIT, WGPU_COLOR_TARGET_STATE_INIT};
         targets[0].format = WGPUTextureFormat_RGBA16Float;
         targets[1].format = WGPUTextureFormat_R32Uint;
-        if (plane)
-        {
+        if (pass != Opaque)
             targets[0].blend = &blend;
+        if (plane || lines)
             targets[1].writeMask = WGPUColorWriteMask_None;
-        }
         WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
         frag.module = module;
-        frag.entryPoint = {plane ? "ground" : "shade", WGPU_STRLEN};
+        frag.entryPoint = {plane ? "ground" : lines ? "lineColor" : "shade", WGPU_STRLEN};
         frag.targetCount = 2;
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float;
-        z.depthWriteEnabled = plane ? WGPUOptionalBool_False : WGPUOptionalBool_True;
-        z.depthCompare = WGPUCompareFunction_Less;
+        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        z.depthCompare = pass == Overlay ? WGPUCompareFunction_Always :
+                         lines ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Less;
         WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module = module;
         desc.vertex.entryPoint = {plane ? "plane" : "model", WGPU_STRLEN};
         desc.vertex.bufferCount = plane ? 0 : 1;
         desc.vertex.buffers = plane ? nullptr : &layout;
         desc.primitive.topology =
-            plane ? WGPUPrimitiveTopology_TriangleStrip : WGPUPrimitiveTopology_TriangleList;
+            plane ? WGPUPrimitiveTopology_TriangleStrip :
+            lines ? WGPUPrimitiveTopology_LineList : WGPUPrimitiveTopology_TriangleList;
         desc.depthStencil = &z;
         desc.fragment = &frag;
-        auto &pipeline = plane ? grid : mesh;
+        auto &pipeline = pipelines[pass];
         pipeline = wgpuDeviceCreateRenderPipeline(device, &desc);
         WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
         entry.buffer = uniform;
@@ -129,7 +144,7 @@ void EditorViewport::init(WGPUDevice d)
         group.layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
         group.entryCount = 1;
         group.entries = &entry;
-        (plane ? gridGroup : meshGroup) = wgpuDeviceCreateBindGroup(device, &group);
+        groups[pass] = wgpuDeviceCreateBindGroup(device, &group);
         wgpuBindGroupLayoutRelease(group.layout);
     }
     wgpuShaderModuleRelease(module);
@@ -147,10 +162,10 @@ void EditorViewport::releaseTargets()
 EditorViewport::~EditorViewport()
 {
     releaseTargets();
-    for (auto b : {meshGroup, gridGroup})
+    for (auto b : groups)
         if (b)
             wgpuBindGroupRelease(b);
-    for (auto p : {mesh, grid})
+    for (auto p : pipelines)
         if (p)
             wgpuRenderPipelineRelease(p);
     for (auto b : {uniform, vertices, indices})
@@ -200,15 +215,18 @@ void EditorViewport::submit(WGPUCommandEncoder encoder)
 }
 uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const ViewportFrame &frame)
 {
-    if (!w || !h || w > 8192 || h > 8192 || frame.vertices.empty() || frame.indices.empty())
+    if (!w || !h || w > 8192 || h > 8192 ||
+        frame.depthLineVertices + uint64_t(frame.overlayVertices) > frame.vertices.size())
         return 0;
     if (!device)
         init(d);
     if (width != w || height != h)
         resize(w, h);
-    upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
+    if (!frame.vertices.empty())
+        upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
            frame.vertices.size() * sizeof(ViewportVertex));
-    upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
+    if (!frame.indices.empty())
+        upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
     wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
     WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -250,16 +268,42 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     pass.depthStencilAttachment = &z;
     auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     auto p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
-    wgpuRenderPassEncoderSetPipeline(p, mesh);
-    wgpuRenderPassEncoderSetBindGroup(p, 0, meshGroup, 0, nullptr);
-    wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderDrawIndexed(p, static_cast<uint32_t>(frame.indices.size()), 1, 0, 0, 0);
+    auto bind = [&](Pass pass) {
+        wgpuRenderPassEncoderSetPipeline(p, pipelines[pass]);
+        wgpuRenderPassEncoderSetBindGroup(p, 0, groups[pass], 0, nullptr);
+    };
+    if (!frame.vertices.empty())
+        wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
+    if (!frame.indices.empty())
+    {
+        wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+        const uint32_t opaque = frame.alpha.empty() ? uint32_t(frame.indices.size()) : frame.alpha.front().first;
+        if (opaque)
+        {
+            bind(Opaque);
+            wgpuRenderPassEncoderDrawIndexed(p, opaque, 1, 0, 0, 0);
+        }
+        for (const auto &batch : frame.alpha)
+        {
+            bind(batch.depthWrite ? AlphaDepth : Alpha);
+            wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
+        }
+    }
     if (frame.camera.eyeSpacing[3] > 0)
     {
-        wgpuRenderPassEncoderSetPipeline(p, grid);
-        wgpuRenderPassEncoderSetBindGroup(p, 0, gridGroup, 0, nullptr);
+        bind(Grid);
         wgpuRenderPassEncoderDraw(p, 4, 1, 0, 0);
+    }
+    const auto overlayStart = uint32_t(frame.vertices.size()) - frame.overlayVertices;
+    if (frame.depthLineVertices)
+    {
+        bind(DepthLines);
+        wgpuRenderPassEncoderDraw(p, frame.depthLineVertices, 1, overlayStart - frame.depthLineVertices, 0);
+    }
+    if (frame.overlayVertices)
+    {
+        bind(Overlay);
+        wgpuRenderPassEncoderDraw(p, frame.overlayVertices, 1, overlayStart, 0);
     }
     wgpuRenderPassEncoderEnd(p);
     wgpuRenderPassEncoderRelease(p);

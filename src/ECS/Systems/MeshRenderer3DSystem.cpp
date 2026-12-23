@@ -1152,14 +1152,8 @@ void main()
         glBindVertexArray(0);
     }
 
-    void MeshRenderer3DSystem::DrawColliderDebugLines(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_view)
+    static std::vector<Vector3> CollectColliderLines(entt::registry &_registry)
     {
-        if (scene == nullptr || !scene->GetShowColliders() || m_colliderDebugShader == nullptr)
-            return;
-
-        if (m_colliderDebugVao == 0 || m_colliderDebugVbo == 0)
-            CreateColliderDebugGeometry();
-
         std::vector<Vector3> lines = {};
         lines.reserve(1024);
 
@@ -1263,6 +1257,18 @@ void main()
             }
         }
 
+        return lines;
+    }
+
+    void MeshRenderer3DSystem::DrawColliderDebugLines(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_view)
+    {
+        if (scene == nullptr || !scene->GetShowColliders() || m_colliderDebugShader == nullptr)
+            return;
+
+        if (m_colliderDebugVao == 0 || m_colliderDebugVbo == 0)
+            CreateColliderDebugGeometry();
+
+        const auto lines = CollectColliderLines(_registry);
         if (lines.empty())
             return;
 

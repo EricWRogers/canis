@@ -7,6 +7,68 @@
 #include <imgui_impl_sdl3.h>
 #include <vector>
 using namespace Canis::WebGPU;
+static bool checkLayers(ViewportFrame frame)
+{
+    frame.camera.eyeSpacing[3] = 0;
+    for (int c = 0; c < 3; ++c)
+    {
+        frame.camera.sun[c] = 0;
+        frame.camera.ambient[c] = 1;
+    }
+    std::vector<unsigned char> pixels(64 * 64 * 4);
+    auto render = [&](uint32_t expected) {
+        auto view = drawViewport(true, 64, 64, frame);
+        return view && pickViewport(32, 32) == expected &&
+               captureEditor(nullptr, view, 64, 64, pixels.data());
+    };
+    for (auto &v : frame.vertices)
+    {
+        bool front = v.id == 17;
+        v.color[0] = front ? 1.f : 0.f;
+        v.color[1] = 0;
+        v.color[2] = front ? 0.f : 1.f;
+        v.alpha = front ? .5f : 1.f;
+    }
+    frame.indices = {3, 4, 5, 0, 1, 2};
+    frame.alpha = {{3, 3, false}};
+    const auto *center = pixels.data() + (32 * 64 + 32) * 4;
+    if (!render(17) || center[0] < 125 || center[0] > 130 || center[1] > 2 ||
+        center[2] < 125 || center[2] > 130)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        frame.vertices[i].alpha = 0;
+    if (!render(23) || center[2] < 250)
+        return false;
+
+    // The same line behind a mesh is visible only in the overlay pass.
+    frame.vertices.push_back({{-1, -.015625f, .8f}, {0, 1, 0}, 0});
+    frame.vertices.push_back({{1, -.015625f, .8f}, {0, 1, 0}, 0});
+    auto greenLine = [&]() {
+        for (int y = 30; y <= 33; ++y)
+            if (pixels[(y * 64 + 32) * 4 + 1] > 240)
+                return true;
+        return false;
+    };
+    frame.overlayVertices = 2;
+    if (!render(23) || !greenLine())
+        return false;
+    frame.overlayVertices = 0;
+    frame.depthLineVertices = 2;
+    if (!render(23) || greenLine())
+        return false;
+
+    frame.depthLineVertices = 0;
+    for (int i = 0; i < 3; ++i)
+        frame.vertices[i].alpha = .5f;
+    frame.indices = {0, 1, 2, 3, 4, 5};
+    frame.alpha = {{0, 3, true}, {3, 3, false}};
+    if (!render(17))
+        return false;
+    frame = {};
+    frame.clear = {0, 0, 0, 1};
+    return render(0) && !center[0] && !center[1] && !center[2];
+}
+
 int main(int, char **)
 {
     if (!SDL_Init(SDL_INIT_VIDEO))
@@ -112,6 +174,8 @@ int main(int, char **)
         }
         if (presentEditor(ImGui::GetDrawData()))
             ++presented;
+        if (i == 1 && !checkLayers(frame))
+            return 8;
     }
     std::printf("WebGPU editor presented=%d resizes=2 GLcontext=%d\n", presented,
                 SDL_GL_GetCurrentContext() != nullptr);

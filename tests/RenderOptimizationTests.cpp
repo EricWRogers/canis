@@ -26,6 +26,7 @@
 #include <Canis/ECS/Systems/ParticleEmitterSystem.hpp>
 #include <Canis/ECS/Systems/JoltPhysics3DSystem.hpp>
 #include <SDL3/SDL.h>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -967,6 +968,26 @@ static void SkyboxCloudPixels(Window& window)
     Check(glGetError()==GL_NO_ERROR,"Cloud volume or sky blend generated an OpenGL error");
     renderer.OnDestroy();AssetManager::FreeModel(modelId);
     std::cout<<"Distinct skies blend in linear radiance; 3D clouds preserve coverage, parallax, wind, pause and opaque depth\n";
+}
+
+static void InspectionPreservesAlpha()
+{
+    ModelAsset model;
+    ModelAsset::PrimitiveBuild3D part;
+    part.vertices.resize(3);
+    part.vertices[1].position.x = 1;
+    part.vertices[2].position.y = 1;
+    part.vertices[0].color.a = .25f;
+    part.indices = {0, 1, 2};
+    part.baseColor.a = .5f;
+    Check(model.SetRuntimePrimitives({part}), "Translucent fixture failed");
+    std::vector<ModelAsset::PrimitiveBuild3D> snapshot;
+    Check(model.ExportInspectionPrimitives(snapshot, nullptr) && snapshot.size() == 1 &&
+          snapshot.front().baseColor.a == .5f && snapshot.front().vertices.at(0).color.a == .25f,
+          "Inspection lost primitive or vertex alpha");
+    Check(!model.ExportStaticPrimitives(snapshot) && snapshot.empty(),
+          "Translucent mesh entered the opaque authoring cache");
+    model.Free();
 }
 
 static void VertexColorsSurviveInstancing() {
@@ -1991,7 +2012,14 @@ static void StaticShadowBaking(Window& window) {
     auto moving=make("Dynamic caster",Vector3(.4f,.4f,-4),.25f,false);
     MeshRenderer3DSystem renderer;renderer.scene=&scene;renderer.window=&window;renderer.Create();
     auto draw=[&](bool cached) {
-        SDL_setenv_unsafe("CANIS_DISABLE_STATIC_SHADOW_CACHE",cached?"0":"1",1);
+        // Match the renderer's std::getenv. On Windows SDL can update the
+        // process environment without updating the C runtime's copy.
+#ifdef _WIN32
+        Check(_putenv_s("CANIS_DISABLE_STATIC_SHADOW_CACHE", cached ? "0" : "1") == 0,
+              "Cannot configure the shadow cache");
+#else
+        SDL_setenv_unsafe("CANIS_DISABLE_STATIC_SHADOW_CACHE", cached ? "0" : "1", 1);
+#endif
         scene.SetVRCamera(Matrix4(1),glm::perspective(glm::radians(70.f),320.f/240.f,.1f,100.f),.1f,100.f);
         glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,320,240);glDepthMask(GL_TRUE);
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -2001,7 +2029,8 @@ static void StaticShadowBaking(Window& window) {
     };
     auto original=draw(true);draw(true);const auto reused=RenderMetrics::Latest().shadowDraws;
     auto fresh=draw(false);const auto full=RenderMetrics::Latest().shadowDraws;
-    Check(original==fresh && reused<full,"Static shadow reuse changed pixels or failed to reduce shadow draws");
+    Check(original == fresh, "Static shadow reuse changed pixels");
+    Check(reused < full, "Static shadow reuse failed to reduce shadow draws");
     scene.GetBakingSettings().staticShadows=false;draw(true);
     Check(RenderMetrics::Latest().shadowDraws==full,"Scene shadow-cache switch did not force full shadow rendering");
     scene.GetBakingSettings().staticShadows=true;draw(true);renderer.InvalidateStaticShadowCache();
@@ -2038,7 +2067,13 @@ static void StaticShadowBaking(Window& window) {
     wall.GetComponent<Transform>().active=true;draw(true);light.direction=glm::normalize(Vector3(-.6f,-.2f,-1));verify();
     draw(true);quad.vertices[0].position.y=-.7f;Check(AssetManager::GetModel(id)->SetRuntimePrimitives({quad}),"Shadow geometry edit failed");verify();
     Check(glGetError()==GL_NO_ERROR,"GL error in static shadow bake");
-    SDL_unsetenv_unsafe("CANIS_DISABLE_STATIC_SHADOW_CACHE");renderer.OnDestroy();AssetManager::FreeModel(id);
+#ifdef _WIN32
+    _putenv_s("CANIS_DISABLE_STATIC_SHADOW_CACHE", "");
+#else
+    SDL_unsetenv_unsafe("CANIS_DISABLE_STATIC_SHADOW_CACHE");
+#endif
+    renderer.OnDestroy();
+    AssetManager::FreeModel(id);
 }
 
 // Dynamic rigid instances must keep the static cache warm, track current transforms,
@@ -2761,6 +2796,7 @@ int main(int argc,char** argv) {
         ClipDistanceState();
         SinglePassPixels();
         SoftDepthIntersections(window);
+        InspectionPreservesAlpha();
         VertexColorsSurviveInstancing();
         LightingScenarioPixels();
         SkyboxCloudPixels(window);

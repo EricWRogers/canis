@@ -2636,6 +2636,10 @@ namespace Canis
     {
         output.clear();
         if (HasDeformingGeometry()) return false;
+        // Authoring caches still only accept opaque primitives.
+        for (const auto &part : m_primitives)
+            if (PrimitiveMatchesNodeFilter(part, nodeIndex) && part.baseColor.a < .999f)
+                return false;
         return ExportInspectionPrimitives(output, nullptr, nodeIndex, applyNodeTransform);
     }
 
@@ -2657,7 +2661,7 @@ namespace Canis
         {
             const auto& source = m_primitives[index];
             if (!PrimitiveMatchesNodeFilter(source, nodeIndex)) continue;
-            if ((source.dynamicVertices && !source.hasSkinning) || source.baseColor.a < .999f)
+            if (source.dynamicVertices && !source.hasSkinning)
                 return false;
             if (source.hasSkinning && (!pose || source.skinIndex < 0 ||
                 size_t(source.skinIndex) >= pose->skinMatricesScratch.size() ||
