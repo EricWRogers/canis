@@ -1588,9 +1588,8 @@ void main()
         return scene->GetLightingScenarioBlend();
     }
 
-    void MeshRenderer3DSystem::CreateCloudNoiseTexture()
+    static const std::vector<unsigned char> &CloudNoisePixels()
     {
-        if (m_cloudNoiseTexture) return;
         // A deterministic, seamless density/detail volume is shared on the CPU
         // and uploaded once per renderer. No procedural hash work in ray steps.
         constexpr int side = 64;
@@ -1625,6 +1624,14 @@ void main()
             }
             return data;
         }();
+        return pixels;
+    }
+
+    void MeshRenderer3DSystem::CreateCloudNoiseTexture()
+    {
+        if (m_cloudNoiseTexture) return;
+        constexpr int side = 64;
+        const auto &pixels = CloudNoisePixels();
         GLint previousTexture = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_3D, &previousTexture);
         glGenTextures(1, &m_cloudNoiseTexture);

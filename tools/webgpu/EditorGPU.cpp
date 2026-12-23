@@ -59,6 +59,8 @@ struct EditorSurface
 #endif
     Renderer gpu;
     EditorViewport sceneViewport, gameViewport;
+    struct SkyEntry { std::shared_ptr<MaterialImage> image; bool used = false; };
+    std::unordered_map<std::string, SkyEntry> skies;
     WGPUDevice device() const { return gpu.device; }
     SDL_Window *window{};
     std::unordered_map<uint64_t, std::unique_ptr<Image>> images, persistent;
@@ -276,6 +278,12 @@ bool startEditor(SDL_Window *window)
         return false;
     }
 }
+std::shared_ptr<MaterialImage> &cachedSky(const std::string &path)
+{
+    auto &entry = editor->skies[path];
+    entry.used = true;
+    return entry.image;
+}
 WGPUDevice editorDevice()
 {
     return editor ? editor->device() : nullptr;
@@ -290,6 +298,11 @@ void editorFrame()
     // generation. Release bindings before replacing images or font atlases.
     clearBindings();
     editor->retired.clear();
+    for (auto it = editor->skies.begin(); it != editor->skies.end();)
+    {
+        if (!it->second.used) it = editor->skies.erase(it);
+        else { it->second.used = false; ++it; }
+    }
     for (auto it = editor->images.begin(); it != editor->images.end();)
     {
         if (!it->second->used)

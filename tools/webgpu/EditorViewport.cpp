@@ -18,6 +18,7 @@ struct Camera {
     lightCount:u32, cascades:u32, shadowSize:u32, softness:f32,
     viewDepth:vec4f, ranges:vec4f, scale:vec4f,
     lights:array<LocalLight,32>,
+    skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
@@ -122,6 +123,74 @@ fn project(world:vec3f) -> vec4f {
     return Vertex(clip,p,color,id,alpha,uv,normal,surface,glow);
 }
 struct Result { @location(0) color:vec4f, @location(1) id:u32 }
+@group(1) @binding(0) var skyA:texture_cube<f32>;
+@group(1) @binding(1) var skyB:texture_cube<f32>;
+@group(1) @binding(2) var skySampler:sampler;
+@group(1) @binding(3) var cloudVolume:texture_3d<f32>;
+@group(1) @binding(4) var cloudSampler:sampler;
+struct SkyVertex { @builtin(position) clip:vec4f, @location(0) ray:vec3f }
+@vertex fn skyVertex(@builtin(vertex_index) i:u32)->SkyVertex {
+    let p = vec2f(f32((i<<1u)&2u), f32(i&2u))*2.-1.;
+    let clip = vec4f(p,1.,1.);
+    return SkyVertex(clip,(camera.skyRay*clip).xyz);
+}
+fn cloudShape(world:vec3f)->f32 {
+    let p = (world-camera.cloudMin.xyz)/(camera.cloudMax.xyz-camera.cloudMin.xyz);
+    let edge = min(p.xz,1.-p.xz);
+    let taper = smoothstep(0.,.09,p.y)*(1.-smoothstep(.72,1.,p.y))*smoothstep(0.,.09,min(edge.x,edge.y));
+    if (taper <= 0.) { return 0.; }
+    let uv = (world-vec3f(camera.cloudWind.x,0.,camera.cloudWind.y))*camera.cloudMin.w;
+    let noise = textureSampleLevel(cloudVolume,cloudSampler,uv,0.).rg;
+    let high = textureSampleLevel(cloudVolume,cloudSampler,uv*2.+vec3f(.137,.371,.719),0.).r;
+    let shape = mix(noise.r,high,.28)-.08*smoothstep(.12,.94,p.y);
+    let threshold = .66-.30*camera.cloudWind.z;
+    let body = smoothstep(threshold-.035,threshold+.09,shape);
+    return max(body-(1.-noise.g)*.13*(1.-body),0.)*taper*camera.cloudWind.w;
+}
+fn clouds(background:vec3f,ray:vec3f,pixel:vec2f)->vec3f {
+    let safe = select(vec3f(-1),vec3f(1),ray>=vec3f(0))*max(abs(ray),vec3f(.00001));
+    let first = (camera.cloudMin.xyz-camera.eyeSpacing.xyz)/safe;
+    let last = (camera.cloudMax.xyz-camera.eyeSpacing.xyz)/safe;
+    let low = min(first,last);
+    let high = max(first,last);
+    let enter = max(0.,max(low.x,max(low.y,low.z)));
+    let leave = min(4000.,min(high.x,min(high.y,high.z)));
+    if (leave<=enter) { return background; }
+    let thickness = camera.cloudMax.y-camera.cloudMin.y;
+    let count = clamp(i32(ceil(camera.skyMix.w*sqrt(max((leave-enter)/thickness,1.)))),8,64);
+    let stepSize = (leave-enter)/f32(count);
+    let sun = -camera.light.xyz;
+    let phase = .45+1.8*pow(max(dot(ray,sun),0.),12.);
+    let jitter = .18+.64*fract(52.9829189*fract(dot(pixel,vec2f(.06711056,.00583715))));
+    var transmission = 1.;
+    var scattering = vec3f(0);
+    for (var i=0; i<count && transmission>.012; i++) {
+        let point = camera.eyeSpacing.xyz+ray*(enter+(f32(i)+jitter)*stepSize);
+        let density = cloudShape(point);
+        if (density < .001) { continue; }
+        var shadowDepth = 0.;
+        let stride = thickness*.23;
+        for (var s=1; s<=3; s++) { shadowDepth+=cloudShape(point+sun*(f32(s)*stride))*stride; }
+        let h = saturate((point.y-camera.cloudMin.y)/thickness);
+        let ao = .35+.65*exp(-density*thickness*camera.cloudMax.w*.5);
+        let incident = max(camera.ambient.xyz,vec3f(.008,.012,.02))*(.35+.8*h)*ao+
+            camera.cloudSun.xyz*exp(-shadowDepth*camera.cloudMax.w)*(.24+.64*phase);
+        let opacity = 1.-exp(-density*camera.cloudMax.w*stepSize);
+        scattering+=transmission*opacity*incident;
+        transmission*=1.-opacity;
+    }
+    return background*transmission+scattering;
+}
+@fragment fn skyColor(v:SkyVertex)->Result {
+    let ray = normalize(v.ray);
+    let a = pow(textureSampleLevel(skyA,skySampler,ray,0.).rgb,vec3f(2.2))*camera.skyMix.x;
+    let b = pow(textureSampleLevel(skyB,skySampler,ray,0.).rgb,vec3f(2.2))*camera.skyMix.y;
+    var radiance = mix(a,b,camera.skyMix.z);
+    if (camera.skyMix.w>0.) {
+        radiance = clouds(radiance,ray,vec2f(v.clip.x,camera.cloudSun.w-v.clip.y));
+    }
+    return Result(vec4f(pow(max(radiance,vec3f(0)),vec3f(1./2.2)),1.),0u);
+}
 fn localLighting(v:Vertex,normal:vec3f,view:vec3f,base:vec3f,params:vec3f,materials:bool)->vec3f {
     var lit = vec3f(0.);
     for (var i=0u; i<camera.lightCount; i++) {
@@ -315,6 +384,74 @@ std::shared_ptr<MaterialImage> uploadMaterialImage(WGPUDevice device, unsigned w
     return image;
 }
 
+static std::shared_ptr<MaterialImage> uploadEnvironment(WGPUDevice device, unsigned side,
+                                                       const uint8_t *data, bool cube)
+{
+    if (!device || !data || !side || side > 8192) return {};
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = cube ? WGPUTextureFormat_RGBA8Unorm : WGPUTextureFormat_RG8Unorm;
+    desc.dimension = cube ? WGPUTextureDimension_2D : WGPUTextureDimension_3D;
+    desc.size = {side, side, cube ? 6u : side};
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    auto texture = wgpuDeviceCreateTexture(device, &desc);
+    WGPUTexelCopyTextureInfo dest = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dest.texture = texture;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.bytesPerRow = side * (cube ? 4 : 2);
+    layout.rowsPerImage = side;
+    auto queue = wgpuDeviceGetQueue(device);
+    wgpuQueueWriteTexture(queue, &dest, data, size_t(layout.bytesPerRow) * side * desc.size.depthOrArrayLayers,
+                          &layout, &desc.size);
+    wgpuQueueRelease(queue);
+    auto image = std::make_shared<MaterialImage>();
+    image->device = device;
+    WGPUTextureViewDescriptor view = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    view.dimension = cube ? WGPUTextureViewDimension_Cube : WGPUTextureViewDimension_3D;
+    image->view = wgpuTextureCreateView(texture, &view);
+    wgpuTextureRelease(texture);
+    WGPUSamplerDescriptor sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    sampler.magFilter = sampler.minFilter = WGPUFilterMode_Linear;
+    sampler.addressModeU = sampler.addressModeV = sampler.addressModeW =
+        cube ? WGPUAddressMode_ClampToEdge : WGPUAddressMode_Repeat;
+    image->sampler = wgpuDeviceCreateSampler(device, &sampler);
+    return image;
+}
+
+std::shared_ptr<MaterialImage> uploadSky(WGPUDevice device, unsigned side, const uint8_t *rgba)
+{
+    return uploadEnvironment(device, side, rgba, true);
+}
+
+void EditorViewport::drawSky(WGPURenderPassEncoder pass, const ViewportFrame &frame)
+{
+    const uint8_t zero[24]{};
+    if (!blackSky) blackSky = uploadSky(device, 1, zero);
+    auto &volume = frame.cloudNoise ? noise : emptyNoise;
+    if (!volume)
+        volume = frame.cloudNoise ? uploadEnvironment(device, 64, frame.cloudNoise, false)
+                                  : uploadEnvironment(device, 1, zero, false);
+    const auto &a = frame.sky ? frame.sky : blackSky;
+    const auto &b = frame.targetSky ? frame.targetSky : blackSky;
+    WGPUBindGroupEntry entries[5]{};
+    for (unsigned i = 0; i < 5; ++i) entries[i].binding = i;
+    entries[0].textureView = a->view;
+    entries[1].textureView = b->view;
+    entries[2].sampler = a->sampler;
+    entries[3].textureView = volume->view;
+    entries[4].sampler = volume->sampler;
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[Sky], 1);
+    desc.entryCount = 5;
+    desc.entries = entries;
+    auto group = wgpuDeviceCreateBindGroup(device, &desc);
+    wgpuBindGroupLayoutRelease(desc.layout);
+    wgpuRenderPassEncoderSetPipeline(pass, pipelines[Sky]);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, groups[Sky], 0, nullptr);
+    wgpuRenderPassEncoderSetBindGroup(pass, 1, group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    wgpuBindGroupRelease(group);
+}
+
 void EditorViewport::init(WGPUDevice d)
 {
     device = d;
@@ -362,7 +499,7 @@ void EditorViewport::init(WGPUDevice d)
         targets[1].format = WGPUTextureFormat_R32Uint;
         if (pass != Opaque && pass != Material)
             targets[0].blend = &blend;
-        if (plane || lines)
+        if (plane || lines || pass == Sky)
             targets[1].writeMask = WGPUColorWriteMask_None;
         WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
         frag.module = module;
@@ -384,6 +521,14 @@ void EditorViewport::init(WGPUDevice d)
             lines ? WGPUPrimitiveTopology_LineList : WGPUPrimitiveTopology_TriangleList;
         desc.depthStencil = &z;
         desc.fragment = &frag;
+        if (pass == Sky)
+        {
+            desc.vertex.entryPoint = {"skyVertex", WGPU_STRLEN};
+            desc.vertex.bufferCount = 0;
+            desc.vertex.buffers = nullptr;
+            frag.entryPoint = {"skyColor", WGPU_STRLEN};
+            z.depthCompare = WGPUCompareFunction_LessEqual;
+        }
         if (pass == Shadow)
         {
             desc.vertex.entryPoint = {"shadow", WGPU_STRLEN};
@@ -611,6 +756,9 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         wgpuRenderPassEncoderSetPipeline(p, pipelines[pass]);
         wgpuRenderPassEncoderSetBindGroup(p, 0, groups[pass], 0, nullptr);
     };
+    // Fill only untouched depth, before transparent objects and editor lines.
+    if (frame.materials.empty() && (frame.sky || frame.targetSky || frame.cloudNoise))
+        drawSky(p, frame);
     if (!frame.vertices.empty())
         wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
     if (!frame.indices.empty())
@@ -666,6 +814,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
             };
             for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
+            if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
             for (const auto &batch : frame.alpha)
                 drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
             for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);

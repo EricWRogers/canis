@@ -6,15 +6,77 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
     if (request && request->requested)
     {
         const bool materials = request->mode == SceneGrid::Mode::Materials;
+        bool hasSky = false, hasClouds = false;
         size_t effectCount = 0;
         unsigned localLights = 0, cascades = 0;
         auto renderGeometry = [&]() -> uint64_t {
             WebGPU::ViewportFrame frame;
             const auto vp = projection * view;
-            const auto ambient = scene->GetEnvironmentAmbientLight() * scene->GetEnvironmentAmbientLightIntensity();
+            auto ambient = scene->GetEnvironmentAmbientLight() * scene->GetEnvironmentAmbientLightIntensity();
             const auto background = window->GetClearColor();
             frame.clear = {background.r, background.g, background.b, 1};
             auto sun = GatherDirectionalLight(_registry);
+            if (materials)
+            {
+                const auto lighting = RenderLightingScenario();
+                const float blend = lighting.from && lighting.to ? glm::clamp(lighting.blend, 0.f, 1.f) : 0.f;
+                auto resolve = [&](const LightingScenario *scenario, auto &image) {
+                    std::string path = scenario ? scenario->skyboxPath : std::string{};
+                    const UUID id = scenario ? UUID(scenario->skyboxUUID) : scene->GetEnvironmentSkyboxUUID();
+                    if (path.empty() && uint64_t(id)) path = AssetManager::GetPath(id);
+                    if (path.empty() || path == "Path was not found in AssetLibrary") return true;
+                    image = WebGPU::inspectionSky(path);
+                    return bool(image);
+                };
+                if (!resolve(lighting.from, frame.sky)) return 0;
+                if (lighting.to && !resolve(lighting.to, frame.targetSky)) return 0;
+                auto &camera = frame.camera;
+                camera.skyMix[0] = lighting.from ? lighting.from->skyboxIntensity : 1.f;
+                camera.skyMix[1] = lighting.to ? lighting.to->skyboxIntensity : 1.f;
+                camera.skyMix[2] = blend;
+                float coverage = .4f, density = 1.f;
+                if (lighting.from)
+                {
+                    const auto &a = *lighting.from;
+                    const auto &b = lighting.to ? *lighting.to : a;
+                    coverage = glm::mix(a.cloudCoverage, b.cloudCoverage, blend);
+                    density = glm::mix(a.cloudDensity, b.cloudDensity, blend);
+                    ambient = glm::mix(a.ambientLight * a.ambientIntensity, b.ambientLight * b.ambientIntensity, blend);
+                    const auto direction = glm::mix(a.sunDirection, b.sunDirection, blend);
+                    sun.direction = glm::length(direction) > .0001f ? glm::normalize(direction) : Vector3(0,-1,0);
+                    sun.color = glm::mix(Vector3(a.sunColor), Vector3(b.sunColor), blend);
+                    sun.intensity = glm::mix(a.sunEnabled ? a.sunIntensity : 0.f, b.sunEnabled ? b.sunIntensity : 0.f, blend);
+                    sun.enabled = sun.intensity > 0;
+                }
+                auto clouds = scene->GetCloudVolumeSettings();
+                clouds.Sanitize();
+                if (clouds.enabled && coverage > .0001f && density > .0001f)
+                {
+                    frame.cloudNoise = CloudNoisePixels().data();
+                    camera.skyMix[3] = float(clouds.steps);
+                    camera.cloudMin[0] = clouds.center.x - clouds.halfExtents.x;
+                    camera.cloudMin[1] = clouds.baseHeight;
+                    camera.cloudMin[2] = clouds.center.y - clouds.halfExtents.y;
+                    camera.cloudMin[3] = clouds.noiseScale;
+                    camera.cloudMax[0] = clouds.center.x + clouds.halfExtents.x;
+                    camera.cloudMax[1] = clouds.baseHeight + clouds.thickness;
+                    camera.cloudMax[2] = clouds.center.y + clouds.halfExtents.y;
+                    camera.cloudMax[3] = clouds.extinction;
+                    const double time = EnvironmentPreview::RenderTime(*scene);
+                    for (int i = 0; i < 2; ++i)
+                        camera.cloudWind[i] = float(std::fmod(time * clouds.windVelocity[i], 1. / clouds.noiseScale));
+                    camera.cloudWind[2] = glm::clamp(coverage, 0.f, 1.f);
+                    camera.cloudWind[3] = glm::clamp(density, 0.f, 8.f);
+                    for (int i = 0; i < 3; ++i)
+                        camera.cloudSun[i] = sun.enabled ? sun.color[i] * sun.intensity : 0.f;
+                    camera.cloudSun[3] = float(window->GetScreenHeight());
+                }
+                // Sky directions rotate with the camera but never translate.
+                const auto ray = glm::inverse(projection * Matrix4(glm::mat3(view)));
+                for (int i = 0; i < 16; ++i) camera.skyRay[i] = ray[i / 4][i % 4];
+                hasSky = frame.sky || frame.targetSky;
+                hasClouds = frame.cloudNoise != nullptr;
+            }
             const auto &settings = GetGraphicsSettings();
             Matrix4 shadowFit[2]{Matrix4(1), Matrix4(1)};
             if (!request->normals)
@@ -351,8 +413,8 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             static bool reported[2]{};
             if (!reported[request->scenePass])
             {
-                Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u", request->scenePass ? "Scene" : "Game",
-                           request->normals ? "normals" : materials ? "materials" : "solid", unsigned(effectCount), localLights, cascades);
+                Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u sky=%d clouds=%d", request->scenePass ? "Scene" : "Game",
+                           request->normals ? "normals" : materials ? "materials" : "solid", unsigned(effectCount), localLights, cascades, int(hasSky), int(hasClouds));
                 reported[request->scenePass] = true;
             }
             glDisable(GL_CULL_FACE);
