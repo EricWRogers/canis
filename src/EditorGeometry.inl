@@ -16,9 +16,10 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             const auto background = window->GetClearColor();
             frame.clear = {background.r, background.g, background.b, 1};
             auto sun = GatherDirectionalLight(_registry);
+            const auto lighting = materials ? RenderLightingScenario() : LightingScenarioBlend{};
+            const bool useBakes = materials && scene->GetBakingSettings().lightmaps;
             if (materials)
             {
-                const auto lighting = RenderLightingScenario();
                 const float blend = lighting.from && lighting.to ? glm::clamp(lighting.blend, 0.f, 1.f) : 0.f;
                 auto resolve = [&](const LightingScenario *scenario, auto &image) {
                     std::string path = scenario ? scenario->skyboxPath : std::string{};
@@ -95,6 +96,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     out.colorIntensity[3] = light.intensity;
                     out.directionOuter[3] = light.cone.y;
                     out.cone[0] = light.cone.x;
+                    out.cone[1] = float(light.mode);
                 }
                 localLights = frame.camera.lightCount;
                 if (sun.enabled && settings.shadowMapSize > 0)
@@ -137,12 +139,16 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             }
             // Blockout maps often get their sun from a different runtime scene.
             // Provide a neutral inspection light without editing the environment.
-            if (!sun.enabled)
+            if (!sun.enabled && !lighting.from)
             {
                 sun.direction = glm::normalize(Vector3(-0.5f, -1, -0.35f));
                 sun.color = Vector3(1);
                 sun.intensity = 0.48f;
+                // Only unbaked surfaces need a synthetic inspection light.
+                frame.camera.sun[3] = 1.f;
             }
+            else
+                frame.camera.sun[3] = float(sun.mode);
             for (int i = 0; i < 4; ++i)
                 for (int j = 0; j < 4; ++j)
                     frame.camera.vp[i * 4 + j] = vp[i][j];
@@ -313,10 +319,24 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                             emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
                                        * surface->emissionIntensity;
                     }
-                    for (const auto &v : part.vertices)
+                    // Baked meshes store linear light in COLOR_0 instead of pigment.
+                    // Match the authored renderer's fallback when a channel is missing.
+                    const bool baked = useBakes && part.bakedLighting;
+                    auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
+                        if (!baked || !scenario) return nullptr;
+                        const auto it = part.lightingScenarios.find(scenario->id);
+                        if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
+                            return nullptr;
+                        return it->second.data();
+                    };
+                    const auto *from = channel(lighting.from);
+                    const auto *to = channel(lighting.to);
+                    const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
+                    for (size_t i = 0; i < part.vertices.size(); ++i)
                     {
+                        const auto &v = part.vertices[i];
                         const auto world = matrix * Vector4(v.position, 1);
-                        const auto color = tint * v.color;
+                        const auto color = materials && part.bakedLighting ? tint : tint * v.color;
                         const float alpha = std::clamp(color.a, 0.f, 1.f);
                         blend |= alpha < .999f;
                         frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
@@ -331,6 +351,12 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                             {
                                 vertex.normal[c] = n[c];
                                 vertex.emission[c] = emission[c];
+                            }
+                            if (baked)
+                            {
+                                const auto light = from && to ? glm::mix(from[i], to[i], mix) : Vector3(v.color);
+                                for (int c = 0; c < 3; ++c) vertex.baked[c] = light[c];
+                                vertex.baked[3] = 1.f;
                             }
                             vertex.normalScale = normalScale;
                             if (surface)
