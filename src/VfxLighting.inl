@@ -110,6 +110,12 @@ void main(){
         }
         float facing=normal.y/max(1.e-9,length(normal));
         if(depth>=1. || abs(local.y)>params.x || facing<medium.x) discard;
+        if(params.w < -1.5){
+            float r=length(local)/sphere.w;
+            if(r>=1.) discard;
+            result=vec4(color.rgb,color.a*.46*exp(-5.*r*r)*(1.-smoothstep(.78,1.,r)));
+            return;
+        }
         float co=cos(params.z), si=sin(params.z);
         vec2 q=mat2(co,-si,si,co)*local.xz/(sphere.w*vec2(params.y,1.));
         float trace=0.;

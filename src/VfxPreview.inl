@@ -36,7 +36,7 @@ void main(){
 })",
                                   R"(
 in vec3 world;
-uniform vec3 sun;
+uniform vec3 sun, room;
 out vec4 result;
 void main(){
     vec3 normal=normalize(cross(dFdx(world),dFdy(world)));
@@ -47,10 +47,30 @@ void main(){
     vec2 grid=abs(fract(uv+.5)-.5)/max(fwidth(uv),vec2(.0001));
     float line=1.-smoothstep(.25,1.,min(grid.x,grid.y));
     vec3 base=vec3(.19,.24,.31)*(.45+.58*max(0.,dot(sun,normal)))+line*.043;
+    if(room.x>0.) {
+        vec2 tile=fract(uv+.5)-.5;
+        float seam=max(abs(tile.x),abs(tile.y));
+        float grain=fract(sin(dot(floor(uv*160.),vec2(19.17,37.43)))*3455.31);
+        base*=.87+.13*grain;
+        base+=vec3(.055,.06,.067)*smoothstep(.454,.472,seam);
+        base*=1.-.53*smoothstep(.472,.486,seam);
+        if(!wall){
+            vec2 gap=room.xz-abs(world.xz);
+            base*=.43+.57*smoothstep(0.,.52,min(gap.x,gap.y));
+            base*=1.-.44*exp(-dot(uv,uv)*.82);
+            base+=vec3(.04,.09,.12)*exp(-7.*abs(abs(uv.x)-1.76));
+        }
+    }
     if(wall){
         float panel=smoothstep(.009,.025,min(abs(fract(uv.x+.5)-.5),abs(fract(uv.y+.5)-.5)));
         base*=.64+.36*panel;
-        base+=vec3(.17,.21,.27)*exp(-6.*abs(world.y-3.44));
+        float rail=abs(world.y-3.34);
+        float lamp=1.-smoothstep(.33,.38,abs(fract(uv.x*.6)-.5));
+        base+=vec3(.43,.56,.68)*exp(-7.*rail);
+        base+=vec3(.81,.96,1.)*lamp*(1.-smoothstep(.023,.042,rail));
+        base*=.52+.48*smoothstep(.08,.68,world.y);
+        float stripe=abs(world.y-.38);
+        base=mix(base,vec3(.62,.42,.16),.6*(1.-smoothstep(.018,.028,stripe)));
     }
     result=vec4(mix(vec3(.025,.04,.08),base,1.-smoothstep(2.,7.,length(world.xz))),1.);
 })");

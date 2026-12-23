@@ -60,7 +60,7 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
                       {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
                       {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12},
-                      {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
+                      {"spill", 0, 0, 5}, {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
 enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
@@ -78,7 +78,7 @@ struct Emitter {
     float pivotX, pivotY, aspect, ringAlignment;
     int trailSamples;
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
-    float wobble, lean, heat, flow, dripLength, dripSpeed;
+    float wobble, lean, heat, flow, spill, dripLength, dripSpeed;
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
@@ -676,6 +676,7 @@ void VfxSystem::Load(const std::string &text) {
         e.projectionDepth = f["projectionDepth"];
         e.dripLength = f["dripLength"];
         e.dripSpeed = f["dripSpeed"];
+        e.spill = f["spill"];
         e.wobble = f["wobble"];
         e.lean = f["lean"];
         e.heat = f["heat"];
@@ -899,7 +900,14 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             if (e.renderer == "gel" || e.renderer == "basalt") {
                 bool rock = e.renderer == "basalt";
                 (rock ? rocks : (localRadius < .22f ? drops : gels)).push_back({C(p.p, localRadius), c,
-                    C(e.aspect, rock ? e.lean : e.wobble, rock ? e.heat : 0.f, p.age * e.flow + p.angle), {}});
+                    C(e.aspect, rock ? e.lean : e.wobble, rock ? e.heat : 0.f, p.age * e.flow + p.angle),
+                    C(p.v, e.spill)});
+                if (rock && e.spill > 0 && lighting.depth) {
+                    // Ground spill uses the same depth reconstruction as projected decals.
+                    C light = C(V(c) * e.heat * e.spill, c.a);
+                    spatial.push_back({C(p.p, localRadius * 4.f), light,
+                        C(localRadius * 1.6f, 1, 0, -2), C(.1f, 0, 0, 0)});
+                }
             } else if (e.renderer == "decal") {
                 if (lighting.depth)
                     spatial.push_back({C(p.p, localRadius), c,
@@ -973,6 +981,16 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             emit(data->particles[entry.second]);
     }
     GLsizei translucent = GLsizei(batch.size());
+    for (auto &rock : rocks) {
+        if (rock.optical.w <= 0) continue;
+        float radius = rock.centerRadius.w;
+        V q = project(V(rock.centerRadius) + V(0, radius * .96f, 0));
+        float w = radius * glm::length(V(model[0])) * 2.9f;
+        q.z += w * .54f;
+        C tint = rock.tint * C(1, .85f, .57f, rock.shape.z * rock.optical.w * .095f);
+        V side(w, 0, 0), up(0, w * .87f, 0);
+        quad(q - up, q + up, side, side, tint, 1);
+    }
     for (auto &p : data->particles)
         if (!data->emitters[p.emitter].alpha)
             emit(p);

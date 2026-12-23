@@ -9,6 +9,7 @@ struct SurfaceBatch {
 layout(location=0) in vec4 centerRadius;
 layout(location=1) in vec4 tint;
 layout(location=2) in vec4 shape;
+layout(location=3) in vec4 motion;
 uniform mat4 model, vp;
 uniform int sides, rows;
 uniform bool rock;
@@ -28,9 +29,12 @@ void main(){
     float a=6.2831853*u;
     vec3 p;
     if(rock){
-        float r=(1.-v*v)*(.85+.15*cos(3.*a+shape.w*4.+v*4.));
-        p=vec3(r*cos(a)+v*shape.y,2.*v*shape.x,r*sin(a));
-        p.y*=1.+.07*sin(a*2.+shape.w)*(1.-v);
+        float seed=dot(centerRadius.xz,vec2(12.73,5.21));
+        a+=seed;
+        float chip=.81+.17*cos(3.*a+seed+v*3.)+.08*sin(5.*a+7.*v);
+        float r=(1.-.42*v-.58*pow(v,8.))*chip;
+        p=vec3(r*cos(a)+v*shape.y,2.*v*shape.x,r*sin(a)+.28*v*sin(seed));
+        p.y*=1.+(.18*sin(2.*a+seed)+.12*cos(3.*a+v*6.))*(1.-v);
         normal=vec3(0.);
     }else{
         float b=3.14159265*(v-.5);
@@ -41,6 +45,14 @@ void main(){
         p=n*r; p.y*=shape.x;
         normal=n*r-shape.y*(grad-n*dot(n,grad));
         normal.y/=shape.x;
+        // The configured aspect follows the flight direction of moving drops.
+        if(dot(motion.xyz,motion.xyz)>.001){
+            vec3 axis=normalize(motion.xyz);
+            vec3 side=normalize(cross(axis,abs(axis.z)<.95?vec3(0,0,1):vec3(1,0,0)));
+            mat3 basis=mat3(side,axis,cross(side,axis));
+            normal=basis*normal;
+            p=basis*p;
+        }
         normal=transpose(inverse(mat3(model)))*normal;
     }
     local=p;
@@ -75,14 +87,22 @@ void main(){
             first=min(first,dist);
         }
         float vein=second-first;
-        float magma=(1.-smoothstep(.01,.29,h))+.84*(1.-smoothstep(.003,.044,vein))*(1.-h)*(1.-h);
-        vec3 crust=vec3(.11,.095,.125)*(ambient+.33+light*sunlight);
+        float grain=fract(sin(dot(floor(local*66.),vec3(77.1,103.3,57.2)))*4724.75);
+        h=clamp(h+.058*sin(6.*local.x+3.*local.y)*cos(4.*local.z)+.022*grain,0.,1.);
+        float magma=(1.-smoothstep(.04,.32,h))+1.13*(1.-smoothstep(.008,.08,vein))*(1.-h)*(1.-h);
+        vec3 crust=vec3(.15,.135,.135)*(ambient+.23+light*sunlight)*(.78+.24*grain+.24*first);
+        crust+=vec3(.21,.106,.05)*edge*(.25+.75*light);
         rgb=crust+color.rgb*controls.z*(magma+vec3(.39,.08,.01)*exp(-7.*h));
     }else{
-        float spec=pow(max(dot(reflect(-sun,N),V),0.),65.);
-        float strip=pow(max(dot(reflect(-V,N),normalize(vec3(-.7,.6,.4))),0.),35.);
-        rgb=color.rgb*(ambient*.42+sunlight*(.08+.48*light)+edge*.85+controls.z)
-            +sunlight*(spec*.8+strip*.34)+vec3(.2,.44,.32)*edge;
+        vec3 R=reflect(-V,N);
+        float spec=pow(max(dot(R,sun),0.),105.);
+        float panel=exp(-110.*abs(R.y-.57))*smoothstep(-.1,.24,R.z);
+        float strip=exp(-66.*abs(R.x+.66))*smoothstep(.05,.65,R.y);
+        float ripples=sin(local.y*19.+controls.w+sin(11.*local.z))*cos(local.x*14.-controls.w);
+        float transmission=pow(1.-clamp(dot(N,V),0.,1.),1.35);
+        vec3 scatter=color.rgb*(ambient*.28+sunlight*(.055+.19*light)+transmission*.68);
+        rgb=scatter*(.91+.17*ripples)+sunlight*(spec*.76+panel*.34+strip*.16)
+            +vec3(.065,.22,.14)*edge+color.rgb*.085*max(0.,R.y);
     }
     result=vec4(rgb,color.a);
 })");
@@ -90,7 +110,7 @@ void main(){
         glBindVertexArray(vao);
         glGenBuffers(1, &buffer);
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             glEnableVertexAttribArray(i);
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(SpatialParticle),
                                   reinterpret_cast<void *>(i * sizeof(C)));

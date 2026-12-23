@@ -527,7 +527,7 @@ struct VfxEditor::State : GE::Delegate {
             if (renderer == "gel")
                 fields({"aspect", "wobble", "flow"});
             else if (renderer == "basalt")
-                fields({"aspect", "lean", "heat", "flow"});
+                fields({"aspect", "lean", "heat", "flow", "spill"});
             else if (renderer == "volume") {
                 fields({"density", "noiseScale", "steps", "anisotropy"});
                 ui::TextWrapped("Light scatters inside the particle. More steps improve quality and cost more GPU time.");
