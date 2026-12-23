@@ -13,9 +13,17 @@ struct ViewportVertex
     uint32_t id;
     float alpha = 1;
 };
+struct ViewportLight
+{
+    float positionRange[4], colorIntensity[4], directionOuter[4], cone[4];
+};
 struct ViewportCamera
 {
     float vp[16], eyeSpacing[4], light[4], sun[4], ambient[4];
+    float shadowVP[2][16];
+    uint32_t lightCount, cascades, shadowSize;
+    float softness, viewDepth[4], ranges[4], scale[4];
+    ViewportLight lights[32];
 };
 struct ViewportFrame
 {
@@ -27,6 +35,7 @@ struct ViewportFrame
     // Opaque indices first, followed by sorted alpha batches. Debug lines
     // occupy the tail of the vertex buffer and never write selection IDs.
     std::vector<uint32_t> indices;
+    std::vector<uint32_t> shadowIndices;
     struct AlphaBatch { uint32_t first, count; bool depthWrite; };
     std::vector<AlphaBatch> alpha;
     uint32_t depthLineVertices = 0, overlayVertices = 0;
@@ -38,10 +47,15 @@ class EditorViewport
     std::unique_ptr<Renderer> post;
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, PassCount };
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
-    WGPUBuffer uniform{}, vertices{}, indices{};
+    WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
+    WGPUTexture shadowMap{};
+    WGPUTextureView shadowArray{}, slices[2]{};
+    uint32_t mapSize{}, layers{};
+    void prepareShadows(uint32_t size, uint32_t count);
+    void releaseShadows();
     WGPUTexture color{}, depth{}, ids{};
     WGPUTextureView colorView{}, depthView{}, idView{};
     uint32_t width{}, height{};
