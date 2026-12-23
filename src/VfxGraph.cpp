@@ -33,12 +33,14 @@ const std::map<std::string, Specs> modules = {
       {"z", 0, -20, 20},
       {"radius", 1, .001, 20},
       {"restitution", .6f, 0, 1}}},
+    {"flock", {{"radius", .6f, .02f, 10}, {"cohesion", 3, 0, 30},
+               {"alignment", 2, 0, 30}, {"separation", 2, 0, 30}}},
     {"speedLimit", {{"speed", 5, .01f, 100}}},
     {"drag", {{"amount", .4f, 0, 20}}},
     {"vortex", {{"strength", 5, -40, 40}, {"lift", 1, -10, 10}}},
     {"turbulence", {{"strength", 3, 0, 30}, {"frequency", 2, .01f, 20}, {"speed", 1, -10, 10}}},
     {"attractor", {{"x", 0, -10, 10}, {"y", 1, -10, 10}, {"z", 0, -10, 10}, {"strength", 3, -30, 30}}},
-    {"bounce", {{"floor", 0, -10, 10}, {"restitution", .55f, 0, 1}, {"friction", .1f, 0, 1}}},
+    {"bounce", {{"floor", 0, -10, 10}, {"restitution", .55f, 0, 1}, {"friction", .1f, 0, 1}, {"killOnImpact", 0, 0, 1}}},
     {"killBelow", {{"floor", -1, -20, 20}}},
     {"wind", {{"x", 2, -20, 20}, {"y", 0, -20, 20}, {"z", 0, -20, 20}, {"response", 1, 0, 10}}}};
 const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {"delay", 0, 0, 20},
@@ -48,13 +50,15 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"stretch", .06f, 0, 1},   {"eventCount", 4, 1, 64},     {"softness", .8f, 0, 1},
                       {"ringTilt", 0, -180, 180}, {"ringStep", 0, -360, 360}, {"phase", 0, -360, 360},
                       {"radialSpeed", 0, -40, 40}, {"tangentSpeed", 0, -40, 40},
-                      {"rotation", 0, -360, 360}, {"spin", 0, -1440, 1440}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit };
+                      {"rotation", 0, -360, 360}, {"spin", 0, -1440, 1440},
+                      {"pivotX", 0, -1, 1}, {"pivotY", 0, -1, 1}, {"aspect", 1, .05f, 8},
+                      {"ringAlignment", 0, 0, 1}, {"trailSamples", 10, 2, 32}};
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
     {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
     {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
-    {"sphereCollider", Sphere}, {"speedLimit", Limit}};
+    {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}};
 struct Block {
     Op op;
     float p[5]{};
@@ -63,6 +67,10 @@ struct Emitter {
     std::string name, shape, renderer, event, source;
     float rate, delay, duration, life, radius, speed, spread, size, end, mid, inherit, stretch, softness;
     float ringTilt, ringStep, phase, radialSpeed, tangentSpeed, rotation, spin;
+    float pivotX, pivotY, aspect, ringAlignment;
+    int trailSamples;
+    bool alpha;
+    float flockRadius = 0;
     unsigned int sequence = 0;
     int burst, count;
     bool loop, enabled;
@@ -80,7 +88,9 @@ struct Particle {
     V p, v;
     float age, life;
     int emitter;
-    std::array<V, 10> history;
+    std::array<V, 32> history;
+    float angle = 0;
+    int head = 0;
     int samples = 1, pending = 0;
 };
 #include "VfxCompute.inl"
@@ -119,11 +129,12 @@ Json controls(const Specs &specs) {
 } // namespace
 std::string VfxControls() {
     Json schema = {{"version", 1},
-                   {"compute", "Optional bool. One emitter without ribbons, collision or kill modules. "
+                   {"compute", "Optional bool. One emitter without ribbons, flock, collision or kill modules. "
                                "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
                    {"shapes", {"point", "sphere", "ring", "box", "surface"}},
                    {"renderers", {"glow", "streak", "ribbon", "quad", "crystal"}},
+                   {"blends", {"additive", "alpha"}},
                    {"events", {"birth", "death", "collision", "manual"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
@@ -235,7 +246,7 @@ struct VfxSystem::State {
     std::vector<unsigned char> atlas;
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
-    bool compute = false, gpu = false;
+    bool compute = false, gpu = false, hasFlock = false;
     int capacity = 0;
     uint32_t seed = 1, rng = 1;
     unsigned long long ticks = 0, spawned = 0, dropped = 0, events = 0;
@@ -274,9 +285,11 @@ struct VfxSystem::State {
             if (e.shape == "sphere")
                 p += direction(3.141593f, V(0, 1, 0)) * e.radius * std::cbrt(unit());
             V launch(0);
+            float angle = 0;
             if (e.shape == "ring") {
                 // Step zero preserves the original random sampling and RNG sequence.
                 float a = e.phase + (e.ringStep == 0 ? unit() * 6.283185f : e.sequence++ * e.ringStep);
+                angle = std::remainder(a, 6.2831853f) * e.ringAlignment;
                 V axis(0, std::sin(e.ringTilt), std::cos(e.ringTilt));
                 V radial = V(std::cos(a), 0, 0) + axis * std::sin(a);
                 V tangent = V(-std::sin(a), 0, 0) + axis * std::cos(a);
@@ -296,11 +309,45 @@ struct VfxSystem::State {
             V dir = direction(e.spread, e.direction);
             V v = launch + velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
             Particle particle{p, v, 0, e.life, i, {}};
-            particle.history.fill(p);
+            particle.angle = angle;
+            particle.history[0] = p;
             particles.push_back(particle);
             ++spawned;
             send(i, "birth", p, v);
         }
+    }
+    // Snapshot position and velocity before integrating. Each particle reads
+    // the same neighborhood even when earlier updates remove particles.
+    using Cell = std::array<int, 4>;
+    struct Neighbor { V p, v; };
+    std::map<Cell, std::vector<Neighbor>> grid;
+    static Cell cell(const Particle &p, float radius) {
+        auto index = [radius](float x) {
+            return int(std::clamp(std::floor(x / radius), -1.e8f, 1.e8f));
+        };
+        return {p.emitter, index(p.p.x), index(p.p.y), index(p.p.z)};
+    }
+    V steer(const Particle &p, const float *q) const {
+        auto key = cell(p, q[0]);
+        V force(0);
+        int count = 0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                for (int z = -1; z <= 1; ++z) {
+                    auto it = grid.find({key[0], key[1]+x, key[2]+y, key[3]+z});
+                    if (it == grid.end())
+                        continue;
+                    for (auto &other : it->second) {
+                        V d = other.p - p.p;
+                        float r = glm::length(d);
+                        if (r < .00001f || r >= q[0])
+                            continue;
+                        float repel = std::max(0.f, 1 - 2 * r / q[0]);
+                        force += d * q[1] + (other.v - p.v) * q[2] - d * (q[3] * repel / r);
+                        ++count;
+                    }
+                }
+        return force / float(std::max(1, count));
     }
     void step() {
         constexpr float dt = 1.f / 60;
@@ -319,6 +366,17 @@ struct VfxSystem::State {
                 n += e.burst;
             spawn(i, n);
         }
+        if (hasFlock) {
+            grid.clear();
+            for (auto &p : particles) {
+                float radius = emitters[p.emitter].flockRadius;
+                if (radius > 0) {
+                    auto &bucket = grid[cell(p, radius)];
+                    if (bucket.size() < 32)
+                        bucket.push_back({p.p, p.v});
+                }
+            }
+        }
         for (int i = int(particles.size()) - 1; i >= 0; --i) {
             auto &p = particles[i];
             auto &e = emitters[p.emitter];
@@ -331,10 +389,11 @@ struct VfxSystem::State {
                 }
                 continue;
             }
-            for (int j = 9; j > 0; --j)
-                p.history[j] = p.history[j - 1];
-            p.history[0] = p.p;
-            p.samples = std::min(10, p.samples + 1);
+            if (e.renderer == "ribbon") {
+                p.head = (p.head + e.trailSamples - 1) % e.trailSamples;
+                p.history[p.head] = p.p;
+                p.samples = std::min(e.trailSamples, p.samples + 1);
+            }
             for (auto &b : e.blocks) {
                 auto q = b.p;
                 V point(q[0], q[1], q[2]);
@@ -351,6 +410,9 @@ struct VfxSystem::State {
                     }
                     break;
                 }
+                case Flock:
+                    p.v += steer(p, q) * dt;
+                    break;
                 case Limit: {
                     float speed = glm::length(p.v);
                     if (speed > q[0])
@@ -404,6 +466,8 @@ struct VfxSystem::State {
                         p.v.x *= 1 - q[2];
                         p.v.z *= 1 - q[2];
                         send(p.emitter, "collision", p.p, p.v);
+                        if (q[3] >= .5f)
+                            p.age = p.life;
                     }
                     break;
                 case Kill:
@@ -453,7 +517,7 @@ void VfxSystem::Load(const std::string &text) {
         checkFields(j,
                     {"name", "source", "event", "enabled", "loop", "shape", "renderer", "offset",
                      "direction", "startColor", "midColor", "endColor", "modules", "editorPosition",
-                     "sizeCurve", "gradient", "surface", "sprite"},
+                     "sizeCurve", "gradient", "surface", "sprite", "blend"},
                     fields);
         if (j.contains("editorPosition")) {
             auto &pos = j["editorPosition"];
@@ -555,6 +619,14 @@ void VfxSystem::Load(const std::string &text) {
         e.tangentSpeed = f["tangentSpeed"];
         e.rotation = glm::radians(f["rotation"]);
         e.spin = glm::radians(f["spin"]);
+        e.pivotX = f["pivotX"];
+        e.pivotY = f["pivotY"];
+        e.aspect = f["aspect"];
+        e.ringAlignment = f["ringAlignment"];
+        e.trailSamples = int(f["trailSamples"]);
+        auto blend = j.value("blend", "additive");
+        require(blend == "alpha" || blend == "additive", "Invalid VFX blend mode");
+        e.alpha = blend == "alpha";
         e.rate = f["rate"];
         e.burst = int(f["burst"]);
         e.delay = f["delay"];
@@ -580,13 +652,19 @@ void VfxSystem::Load(const std::string &text) {
             int k = 0;
             for (auto &spec : modules.at(op))
                 b.p[k++] = read(mod, spec);
-            if (mod.value("enabled", true))
+            if (mod.value("enabled", true)) {
+                if (b.op == Flock) {
+                    require(!e.flockRadius, "Only one active flock module per emitter");
+                    e.flockRadius = b.p[0];
+                    s.hasFlock = true;
+                }
                 e.blocks.push_back(b);
+            }
         }
         s.emitters.push_back(e);
     }
     auto &layer = s.emitters.front();
-    s.compute = doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
+    s.compute = !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
                              [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce; });
     data.swap(next);
@@ -722,7 +800,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             u{b + right, {1, 1}, color, soft}, v{b - right, {-1, 1}, color, soft};
         batch.insert(batch.end(), {l, r, u, l, u, v});
     };
-    for (auto &p : data->particles) {
+    auto emit = [&](const Particle &p) {
         auto &e = data->emitters[p.emitter];
         float t = p.age / p.life;
         C c = t < .5f ? glm::mix(e.startColor, e.midColor, 2 * t)
@@ -758,12 +836,12 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
                     for (V point : {top, ring[k], ring[k + 1]})
                         batch.push_back({q + point, {}, c * C(light, light, light, 1), -1});
                 }
-            continue;
+            return;
         }
         if (e.renderer == "ribbon" || e.renderer == "streak") {
             int n = e.renderer == "ribbon" ? p.samples : 1;
             for (int j = 0; j < n; j++) {
-                V next = project(e.renderer == "ribbon" ? p.history[j] : p.p - p.v * e.stretch);
+                V next = project(e.renderer == "ribbon" ? p.history[(p.head + j) % e.trailSamples] : p.p - p.v * e.stretch);
                 V d = next - q, side(-d.y, d.x, 0);
                 side *= r / std::max(.00001f, glm::length(side));
                 float f = 1.f - float(j) / n;
@@ -772,9 +850,14 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             }
         } else {
             auto dot = [&](float w, C tint, float softness) {
-                float a = e.rotation + p.age * e.spin;
+                float a = e.rotation + p.age * e.spin + p.angle;
                 V side(w * std::cos(a), w * std::sin(a), 0), up(-side.y, side.x, 0);
-                quad(q - up, q + up, side, side, tint, softness);
+                V center = q;
+                if (e.renderer == "quad") {
+                    side *= e.aspect;
+                    center -= e.pivotX * side + e.pivotY * up;
+                }
+                quad(center - up, center + up, side, side, tint, softness);
             };
             if (e.renderer == "glow")
                 dot(r * 3, c * C(1, 1, 1, .12f), 1);
@@ -782,7 +865,25 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
             dot(r, c,
                 e.renderer == "quad" ? (e.sprite < 0 ? -1.f : -2.f - float(e.sprite)) : e.softness);
         }
+    };
+    // Composite smoke and other translucent particles back to front, then
+    // draw luminous details. Keep additive-only effects on the single draw path.
+    static thread_local std::vector<std::pair<float, size_t>> sorted;
+    sorted.clear();
+    if (std::any_of(data->emitters.begin(), data->emitters.end(), [](auto &e) { return e.alpha; })) {
+        for (size_t i = 0; i < data->particles.size(); ++i) {
+            auto &p = data->particles[i];
+            if (data->emitters[p.emitter].alpha)
+                sorted.emplace_back(project(p.p).z, i);
+        }
+        std::sort(sorted.begin(), sorted.end());
+        for (auto &entry : sorted)
+            emit(data->particles[entry.second]);
     }
+    GLsizei translucent = GLsizei(batch.size());
+    for (auto &p : data->particles)
+        if (!data->emitters[p.emitter].alpha)
+            emit(p);
     GLint program, vao, vbo, src, dst, sa, da;
     GLboolean mask;
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
@@ -816,10 +917,16 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glUniformMatrix4fv(glGetUniformLocation(gpu.program, "projection"), 1, GL_FALSE,
                        glm::value_ptr(projection));
     glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);
-    glDrawArrays(GL_TRIANGLES, 0, GLsizei(batch.size()));
+    if (translucent) {
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLES, 0, translucent);
+    }
+    if (GLsizei(batch.size()) > translucent) {
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLES, translucent, GLsizei(batch.size()) - translucent);
+    }
     if (!data->atlas.empty()) {
         glBindTexture(GL_TEXTURE_2D, previousTexture);
         glActiveTexture(active);

@@ -398,7 +398,7 @@ struct VfxEditor::State : GE::Delegate {
             bool compute = doc.value("compute", false);
             if (ui::Checkbox("GPU motion", &compute))
                 doc["compute"] = compute;
-            ui::SetItemTooltip("OpenGL 4.3, one emitter, no ribbon, collision or kill modules. Other "
+            ui::SetItemTooltip("OpenGL 4.3, one emitter, no ribbon, flock, collision or kill modules. Other "
                                "graphs run on CPU.");
             for (auto k : {"seed", "capacity"}) {
                 int v = doc[k];
@@ -555,6 +555,9 @@ struct VfxEditor::State : GE::Delegate {
         }
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
+            combo("blend", "additive", "blends");
+            if (n.value("renderer", "") == "ribbon")
+                fields({"trailSamples"});
             if (n.contains("sprite")) {
                 ui::TextDisabled("Embedded sprite   64 x 64   /   Quad");
                 if (ui::Button("Remove sprite"))
@@ -562,7 +565,7 @@ struct VfxEditor::State : GE::Delegate {
             }
             fields({"softness", "stretch"});
             if (n.value("renderer", "") == "quad")
-                fields({"rotation", "spin"});
+                fields({"rotation", "spin", "pivotX", "pivotY", "aspect", "ringAlignment"});
             curve(n, false);
             if (!n.contains("sizeCurve"))
                 fields({"size", "midSize", "endSize"});
