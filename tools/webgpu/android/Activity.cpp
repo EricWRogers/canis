@@ -14,32 +14,35 @@ using namespace Canis::WebGPU;
 using Clock = std::chrono::steady_clock;
 constexpr const char *tag = "CanisSwitchyard";
 
-// Use the same validated files as the desktop renderer. Stream one at a
-// time so the APK need not be unpacked into an extra in-memory copy.
-std::string extract(ANativeActivity *activity, const char *name, const std::atomic<bool> &stop)
+// Read compressed APK data directly into the validated desktop loaders.
+// Avoid a second on-disk copy of the replay and allow cancellation during a large read.
+class AssetStream final : public std::streambuf
 {
-    std::unique_ptr<AAsset, decltype(&AAsset_close)> input(
-        AAssetManager_open(activity->assetManager, name, AASSET_MODE_STREAMING), AAsset_close);
-    if (!input)
-        throw std::runtime_error(std::string("Missing asset ") + name);
-    auto path = std::string(activity->internalDataPath) + "/" + name;
-    std::ofstream out(path, std::ios::binary);
-    out.exceptions(std::ios::badbit | std::ios::failbit);
-    std::vector<char> buffer(256 * 1024);
-    for (;;)
+    std::unique_ptr<AAsset, decltype(&AAsset_close)> input;
+    const std::atomic<bool> &stop;
+
+    std::streamsize xsgetn(char *dst, std::streamsize size) override
     {
-        if (stop)
-            throw std::runtime_error("Surface closed during asset loading");
-        int count = AAsset_read(input.get(), buffer.data(), buffer.size());
-        if (count < 0)
-            throw std::runtime_error("Android asset read failed");
-        if (!count)
-            break;
-        out.write(buffer.data(), count);
+        std::streamsize done = 0;
+        while (done < size && !stop)
+        {
+            int n = AAsset_read(input.get(), dst + done, std::min<std::streamsize>(size - done, 256 * 1024));
+            if (n <= 0)
+                break;
+            done += n;
+        }
+        return done;
     }
-    out.close();
-    return path;
-}
+
+  public:
+    AssetStream(ANativeActivity *activity, const char *name, const std::atomic<bool> &cancel)
+        : input(AAssetManager_open(activity->assetManager, name, AASSET_MODE_STREAMING), AAsset_close),
+          stop(cancel)
+    {
+        if (!input)
+            throw std::runtime_error(std::string("Missing asset ") + name);
+    }
+};
 
 struct Session
 {
@@ -47,13 +50,31 @@ struct Session
     std::atomic<bool> stopped{false};
     std::atomic<bool> paused{true};
     unsigned pose = 0;
-    bool extracted = false;
 
-    std::string asset(ANativeActivity *activity, const char *name)
+    template <class T> void load(ANativeActivity *activity, const char *name, T &data)
     {
-        // Reuse only files written by this activity, never a prior APK version.
-        return extracted ? std::string(activity->internalDataPath) + "/" + name
-                         : extract(activity, name, stopped);
+        AssetStream source(activity, name, stopped);
+        std::istream stream(&source);
+        data.load(stream);
+    }
+
+    std::string shader(ANativeActivity *activity, const char *name)
+    {
+        std::unique_ptr<AAsset, decltype(&AAsset_close)> input(
+            AAssetManager_open(activity->assetManager, name, AASSET_MODE_STREAMING), AAsset_close);
+        if (!input)
+            throw std::runtime_error("Missing WebGPU shader");
+        const auto path = std::string(activity->internalDataPath) + "/" + name;
+        std::ofstream file(path, std::ios::binary);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        char chunk[4096];
+        int n;
+        while ((n = AAsset_read(input.get(), chunk, sizeof chunk)) > 0)
+            file.write(chunk, n);
+        if (n < 0)
+            throw std::runtime_error("Shader asset read failed");
+        file.close();
+        return path;
     }
 
     void stop()
@@ -73,7 +94,12 @@ struct Session
         {
             // Keep every rendered pixel and expand the surface for black bars.
             // A fixed 16:9 buffer alone would stretch on a wider phone.
-            const auto w = ANativeWindow_getWidth(window), h = ANativeWindow_getHeight(window);
+            // This activity is locked to landscape. Android can deliver the old
+            // portrait dimensions before the rotation animation has completed.
+            const int firstWidth = ANativeWindow_getWidth(window);
+            const int firstHeight = ANativeWindow_getHeight(window);
+            const int w = std::max(firstWidth, firstHeight);
+            const int h = std::min(firstWidth, firstHeight);
             if (w <= 0 || h <= 0)
                 throw std::runtime_error("Invalid native surface size");
             const auto targetWidth =
@@ -83,23 +109,30 @@ struct Session
             if (ANativeWindow_setBuffersGeometry(window, targetWidth, targetHeight, 0) != 0)
                 throw std::runtime_error("Cannot set native surface size");
             Scene scene;
-            scene.load(asset(activity, "scene.bin").c_str());
+            load(activity, "scene.bin", scene);
             if (stopped)
                 return;
-            scene.combat.load(asset(activity, "combat.bin").c_str());
+            load(activity, "combat.bin", scene.combat);
             if (stopped)
                 return;
-            scene.sprites.load(asset(activity, "sprites.bin").c_str());
+            load(activity, "sprites.bin", scene.sprites);
             if (scene.sprites.frames.size() != scene.combat.frames)
                 throw std::runtime_error("Mismatched clips");
             WGPUSurfaceSourceAndroidNativeWindow surface = WGPU_SURFACE_SOURCE_ANDROID_NATIVE_WINDOW_INIT;
             surface.window = window;
             Renderer renderer;
-            renderer.initialize(scene, asset(activity, "Blockout.wgsl").c_str(), WGPUBackendType_Vulkan,
+            renderer.initialize(scene, shader(activity, "Blockout.wgsl").c_str(), WGPUBackendType_Vulkan,
                                 &surface.chain, targetWidth, targetHeight);
-            extracted = true;
             __android_log_print(ANDROID_LOG_INFO, tag, "Native display %dx%d buffer %ux%u", w, h, targetWidth,
                                 targetHeight);
+            if (auto *post =
+                    AAssetManager_open(activity->assetManager, "PostProcess.wgsl", AASSET_MODE_STREAMING))
+            {
+                AAsset_close(post);
+                renderer.setPostProcess(shader(activity, "PostProcess.wgsl").c_str(),
+                                        Renderer::studyPasses());
+                __android_log_print(ANDROID_LOG_INFO, tag, "Enabled SSAO, fog, bloom and color correction");
+            }
             const unsigned length = scene.combat.frames;
             __android_log_print(ANDROID_LOG_INFO, tag,
                                 "Ready Vulkan %ux%u %s poses=%u materials=%zu HUD=%zu resume=%u",

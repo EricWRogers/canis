@@ -275,11 +275,15 @@ struct Material {
 
 // Both passes use the same solved hand, weapon and locomotion matrices.
 // Rigid weapons and tracer segments use a single weight of one.
-@group(0) @binding(9) var<storage, read> pose: array<mat4x4f>;
+@group(0) @binding(9) var pose: texture_2d<f32>;
+fn jointMatrix(row: u32) -> mat4x4f {
+    return mat4x4f(textureLoad(pose,vec2u(0,row),0), textureLoad(pose,vec2u(1,row),0),
+                   textureLoad(pose,vec2u(2,row),0), textureLoad(pose,vec2u(3,row),0));
+}
 fn skin(joints: vec4f, weights: vec4f) -> mat4x4f {
     let j = vec4u(joints);
     let w = weights / dot(weights, vec4f(1));
-    return pose[j.x]*w.x + pose[j.y]*w.y + pose[j.z]*w.z + pose[j.w]*w.w;
+    return jointMatrix(j.x)*w.x + jointMatrix(j.y)*w.y + jointMatrix(j.z)*w.z + jointMatrix(j.w)*w.w;
 }
 
 @vertex fn skinDepth(@location(0) p: vec3f, @location(4) joints: vec4f,

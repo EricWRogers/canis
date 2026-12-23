@@ -40,6 +40,8 @@ try
     } quit;
     Window window;
     window.open(scene, argv[2]);
+    if (auto path = std::getenv("CANIS_WEBGPU_POST_STUDY"))
+        window.renderer.setPostProcess(path, Renderer::studyPasses());
     auto path = Path::Bundle;
     bool orbit = true;
     glm::vec3 eye(-4, 1.65f, 21);

@@ -1,5 +1,6 @@
 #pragma once
 #include "Scene.hpp"
+#include <array>
 #include <functional>
 #include <string>
 #include <webgpu/wgpu.h>
@@ -46,6 +47,29 @@ class Renderer
         uint32_t count{}, disableShadows{}, captureLinear{}, padding{};
     };
     void setLighting(const Lighting &);
+    enum class Effect
+    {
+        Occlusion,
+        Bloom,
+        Correction,
+        Fog
+    };
+    struct PostSettings
+    {
+        float correction[4]{1.02f, .99f, 1.39f};
+        float bloom[4]{.81f, .85f};
+        float occlusion[4]{.85f, .026f, 1.23f};
+        float fog[4]{72, .009f, 12, .16f};
+        float colorOpacity[4]{.26f, .34f, .38f, .8f};
+        float blur[4]{72, 240, 1, 1};
+    };
+    struct PostPass
+    {
+        Effect effect;
+        PostSettings settings{};
+    };
+    void setPostProcess(const char *shader, const std::vector<PostPass> &passes);
+    static std::vector<PostPass> studyPasses();
     void wait();
     void profileCombat(const Camera &);
     const char *presentationMode() const
@@ -62,7 +86,11 @@ class Renderer
     }
     std::vector<uint8_t> capture();
     uint32_t visibleIndices();
+#if defined(__ANDROID__) && defined(CANIS_ANDROID_RENDER_HEIGHT)
+    static constexpr uint32_t height = CANIS_ANDROID_RENDER_HEIGHT, width = height * 16 / 9;
+#else
     static constexpr uint32_t width = 1280, height = 720;
+#endif
 
   private:
     std::vector<std::function<void()>> cleanup;
@@ -92,7 +120,21 @@ class Renderer
     WGPURenderPipeline spritePipeline(WGPUShaderModule, bool useDepth, bool particles = false,
                                       bool additive = false);
     void uploadSprites(const Sprites::Frame &);
-    void renderSprites(WGPURenderPassEncoder, const Sprites::Frame &);
+    void renderSprites(WGPURenderPassEncoder, const Sprites::Frame &, int depthFilter = -1);
+    struct PostStage
+    {
+        WGPURenderPipeline pipeline{};
+        WGPUBindGroup group{}, groups[4]{};
+        WGPUBuffer uniform{};
+        PostPass pass{};
+    };
+    std::vector<PostStage> postStages;
+    std::array<WGPURenderPipeline, 4> postPipelines{};
+    size_t activeStages{};
+    WGPUTextureView postColors[2]{}, postDepth{};
+    WGPUSampler postLinear{}, postNearest{};
+    WGPUShaderModule postModule{};
+    void composite(WGPUCommandEncoder, const Camera &, const Sprites::Frame *);
     WGPUBuffer lighting{};
     WGPUBuffer vertices{}, indices{}, camera{}, nearCamera{}, compact{}, args{};
     WGPUTexture target{};
@@ -112,7 +154,8 @@ class Renderer
     WGPURenderBundle recordBundle(bool sun, bool closeRange = false);
     WGPURenderBundle sunBundle{}, nearBundle{}, mainBundle{};
     uint32_t skinIndexCount{};
-    WGPUBuffer skinVertices{}, skinIndices{}, depthVertices{}, depthIndices{}, palette{};
+    WGPUBuffer skinVertices{}, skinIndices{}, depthVertices{}, depthIndices{};
+    WGPUTexture palette{};
     WGPUIndexFormat skinFormat{}, depthFormat{};
     WGPURenderPipeline skinPipeline{}, skinSunPipeline{};
     WGPUBindGroup skinSunGroup{}, skinNearGroup{};

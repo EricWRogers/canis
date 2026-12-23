@@ -1,6 +1,7 @@
-#include <Canis/WebGPUPreview.hpp>
-#include <Canis/OpenGL.hpp>
 #include "Window.hpp"
+#include <Canis/Asset.hpp>
+#include <Canis/OpenGL.hpp>
+#include <Canis/WebGPUPreview.hpp>
 #include <cstdlib>
 #include <iostream>
 #include <unordered_map>
@@ -12,6 +13,8 @@ struct Preview::State
     Window window;
     Camera camera;
     Renderer::Lighting lighting;
+    std::string postShader;
+    bool study = false;
     std::vector<float> palette;
     Sprites clip;
     Sprites::Frame frame;
@@ -78,6 +81,12 @@ Preview::Preview(const std::string &directory) : state(std::make_unique<State>()
     scene.combat.frames = 1;
     scene.combat.poses.assign(state->palette.size(), 0.f);
     state->window.open(scene, (directory + "/Blockout.wgsl").c_str(), true);
+    state->postShader = directory + "/PostProcess.wgsl";
+    if (const auto *study = std::getenv("CANIS_WEBGPU_POST_STUDY"))
+    {
+        state->window.renderer.setPostProcess(study, Renderer::studyPasses());
+        state->study = true;
+    }
     SDL_SetWindowTitle(state->window.handle.get(), "Canis WebGPU | Live combat");
 }
 
@@ -153,7 +162,51 @@ void Preview::addLight(const Vector3 &position, float range, const Vector3 &colo
     auto &settings = active->lighting;
     settings.lights[settings.count++] = {{position.x, position.y, position.z, range},
                                          {color.x, color.y, color.z, intensity},
-                                         {direction.x, direction.y, direction.z, cone.y}, cone.x};
+                                         {direction.x, direction.y, direction.z, cone.y},
+                                         cone.x};
+}
+
+void Preview::postProcess(const PostProcessAsset *asset)
+{
+    if (!active || active->failed || active->study)
+        return;
+    try
+    {
+        std::vector<Renderer::PostPass> chain;
+        if (asset)
+        {
+            for (const auto &pass : asset->GetPasses())
+            {
+                if (!pass.enabled || pass.shaderId < 0)
+                    continue;
+                Renderer::Effect effect;
+                if (pass.shaderPath == "assets/shaders/postprocess_ssao")
+                    effect = Renderer::Effect::Occlusion;
+                else if (pass.shaderPath == "assets/shaders/postprocess_bloom")
+                    effect = Renderer::Effect::Bloom;
+                else if (pass.shaderPath == "assets/shaders/postprocess_color_correction")
+                    effect = Renderer::Effect::Correction;
+                else if (pass.shaderPath == "assets/shaders/postprocess_distance_fog")
+                    effect = Renderer::Effect::Fog;
+                else
+                    throw std::runtime_error("No WebGPU post-process shader for " + pass.shaderPath);
+                chain.push_back(
+                    {effect,
+                     {{pass.exposure, pass.contrast, pass.saturation},
+                      {pass.bloomThreshold, pass.bloomIntensity},
+                      {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength},
+                      {pass.fogClearDistance, pass.fogDensity, pass.fogHeight, pass.fogHeightFalloff},
+                      {pass.fogColor.r, pass.fogColor.g, pass.fogColor.b, pass.fogMaxOpacity},
+                      {pass.blurStartDistance, pass.blurEndDistance, pass.distanceBlurRadius,
+                       pass.distanceBlurStrength}}});
+            }
+        }
+        active->window.renderer.setPostProcess(active->postShader.c_str(), chain);
+    }
+    catch (const std::exception &e)
+    {
+        active->fail(e);
+    }
 }
 
 void Preview::finish()

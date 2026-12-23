@@ -1934,6 +1934,9 @@ namespace Canis
             }
 
             const auto *renderer = _scene.GetSystem<MeshRenderer3DSystem>();
+#ifdef CANIS_WEBGPU_PREVIEW
+            WebGPU::Preview::postProcess(postProcess);
+#endif
             return ApplyPostProcessChain(
                 postProcess,
                 _sourceFramebuffer,
@@ -2214,6 +2217,16 @@ namespace Canis
             if (const char* fullscreen = std::getenv("CANIS_WINDOW_FULLSCREEN"); fullscreen && std::string(fullscreen) == "1")
                 windowOptions.mode = NativeWindowMode::FULLSCREEN;
         }
+#ifdef __EMSCRIPTEN__
+        // The browser shell owns fullscreen on touch screens. SDL fullscreen
+        // can otherwise lock in the portrait display size before rotation.
+        if (EM_ASM_INT({return !!Module["canisFixedCanvas"]; }))
+        {
+            windowOptions.mode = NativeWindowMode::WINDOWED;
+            windowOptions.resizable = false;
+            windowOptions.startMaximized = false;
+        }
+#endif
         windowOptions.vrContext = runtime.launch.vr && !runtime.launch.vrSimulated;
 #if CANIS_OPENXR
         // Headset play shares the editor context; create a compatible context

@@ -38,6 +38,10 @@ struct Combat
     void load(const char *path)
     {
         std::ifstream file(path, std::ios::binary);
+        load(file);
+    }
+    void load(std::istream &file)
+    {
         file.exceptions(std::ios::badbit | std::ios::failbit);
         auto word = [&]() {
             uint32_t value;

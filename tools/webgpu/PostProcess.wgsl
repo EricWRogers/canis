@@ -13,15 +13,20 @@ struct Settings {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linearClamp: sampler;
 @group(0) @binding(2) var<uniform> settings: Settings;
-@group(0) @binding(3) var depthMap: texture_2d<f32>;
+@group(0) @binding(3) var depthMap: texture_depth_2d;
 @group(0) @binding(4) var nearestClamp: sampler;
 
-@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    return vec4f(vec2f(f32((index<<1u)&2u),f32(index&2u))*2.-1.,0.,1.);
+struct Quad {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+}
+@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> Quad {
+    let xy = vec2f(f32((index<<1u)&2u),f32(index&2u));
+    return Quad(vec4f(xy*2.-1.,0.,1.), vec2f(xy.x,1.-xy.y));
 }
 fn texel() -> vec2f { return 1./vec2f(textureDimensions(source)); }
 fn sampleAt(uv: vec2f) -> vec4f { return textureSampleLevel(source,linearClamp,uv,0.); }
-fn depthAt(uv: vec2f) -> f32 { return textureSampleLevel(depthMap,nearestClamp,uv,0.).r; }
+fn depthAt(uv: vec2f) -> f32 { return textureSampleLevel(depthMap,nearestClamp,uv,0); }
 fn viewAt(uv: vec2f, depth: f32, epsilon: f32) -> vec3f {
     let clip = vec4f(uv*vec2f(2,-2)+vec2f(-1,1),depth*2.-1.,1.);
     let v = settings.inverseProjection * clip;
@@ -30,16 +35,15 @@ fn viewAt(uv: vec2f, depth: f32, epsilon: f32) -> vec3f {
 const offsets = array<vec2f,8>(vec2f(1,0),vec2f(-1,0),vec2f(0,1),vec2f(0,-1),
                                vec2f(1,1),vec2f(-1,1),vec2f(1,-1),vec2f(-1,-1));
 
-@fragment fn colorCorrection(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let src = sampleAt(pos.xy*texel());
+@fragment fn colorCorrection(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let src = sampleAt(uv);
     let c = settings.correction;
     let rgb = (src.rgb-.5)*c.y+.5;
     let luma = dot(rgb,vec3f(.2126,.7152,.0722));
     return vec4f(saturate(mix(vec3f(luma),rgb,c.z)*c.x),src.a);
 }
 
-@fragment fn bloom(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let uv = pos.xy*texel();
+@fragment fn bloom(@location(0) uv: vec2f) -> @location(0) vec4f {
     var sum = vec3f(0);
     var total = 0.;
     for(var y=-2; y<=2; y++) {
@@ -53,8 +57,7 @@ const offsets = array<vec2f,8>(vec2f(1,0),vec2f(-1,0),vec2f(0,1),vec2f(0,-1),
     return vec4f(saturate(sampleAt(uv).rgb + sum/total*settings.bloom.y),1.);
 }
 
-@fragment fn ssao(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let uv = pos.xy*texel();
+@fragment fn ssao(@location(0) uv: vec2f) -> @location(0) vec4f {
     let src = sampleAt(uv);
     let p = settings.occlusion;
     let center = viewAt(uv,depthAt(uv),.00001);
@@ -67,8 +70,7 @@ const offsets = array<vec2f,8>(vec2f(1,0),vec2f(-1,0),vec2f(0,1),vec2f(0,-1),
     return vec4f(src.rgb*saturate(1.-sum*p.z/8.),src.a);
 }
 
-@fragment fn distanceFog(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let uv = pos.xy*texel();
+@fragment fn distanceFog(@location(0) uv: vec2f) -> @location(0) vec4f {
     let src = sampleAt(uv);
     let depth = depthAt(uv);
     if (depth >= .9999999) { return src; }

@@ -4,6 +4,11 @@
 #include <string>
 #include <vector>
 
+namespace Canis
+{
+class PostProcessAsset;
+}
+
 namespace Canis::WebGPU
 {
 // Optional live benchmark window. Keep SDL creation, presentation and teardown
@@ -20,6 +25,7 @@ class Preview
     static void beginLights(bool shadows);
     static void addLight(const Vector3 &position, float range, const Vector3 &color, float intensity,
                          const Vector3 &direction, const Vector2 &cone);
+    static void postProcess(const PostProcessAsset *asset);
     static void finish();
 
   private:

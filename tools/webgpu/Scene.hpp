@@ -45,6 +45,10 @@ struct Scene
     void load(const char *path)
     {
         std::ifstream f(path, std::ios::binary);
+        load(f);
+    }
+    void load(std::istream &f)
+    {
         f.exceptions(std::ios::badbit | std::ios::failbit);
         auto &h = header;
         f.read(reinterpret_cast<char *>(&h), sizeof h);

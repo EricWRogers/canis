@@ -66,3 +66,10 @@ set(CANIS_WEBGPU_MATERIALS "" CACHE PATH "Surface studies and GL references from
 if(CANIS_WEBGPU_MATERIALS)
     add_test(NAME WebGPUMaterialStudies COMMAND CanisWebGPUMaterials "${CMAKE_CURRENT_SOURCE_DIR}/Blockout.wgsl" "${CANIS_WEBGPU_MATERIALS}")
 endif()
+if(CANIS_WEBGPU_SCENE AND CANIS_WEBGPU_COMBAT AND CANIS_WEBGPU_SPRITES)
+    add_test(NAME WebGPUCombatPostProcess COMMAND CanisWebGPU "${CANIS_WEBGPU_SCENE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Blockout.wgsl" 0 auto "${CANIS_WEBGPU_COMBAT}" "${CANIS_WEBGPU_SPRITES}")
+    set_tests_properties(WebGPUCombatPostProcess PROPERTIES
+        DEPENDS WebGPUCombatPixels
+        ENVIRONMENT "CANIS_WEBGPU_POST_STUDY=${CMAKE_CURRENT_SOURCE_DIR}/PostProcess.wgsl")
+endif()

@@ -1,7 +1,7 @@
 #include "Renderer.hpp"
 #include <array>
-#include <cstdlib>
 #include <chrono>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 using namespace Canis::WebGPU;
@@ -66,6 +66,8 @@ try
         throw std::runtime_error("Unknown backend");
     Renderer renderer;
     renderer.initialize(scene, argv[2], api);
+    if (auto path = std::getenv("CANIS_WEBGPU_POST_STUDY"))
+        renderer.setPostProcess(path, Renderer::studyPasses());
     std::cout << scene.objects.size() << " meshes " << scene.indices.size() / 3
               << " triangles 1280x720, 2x2048 shadow" << std::endl;
     uint32_t lo = scene.header.indices, hi = 0;

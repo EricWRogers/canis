@@ -233,7 +233,7 @@ void Renderer::uploadSprites(const Sprites::Frame &frame)
                              frame.vertices.size() * sizeof(Sprite));
 }
 
-void Renderer::renderSprites(WGPURenderPassEncoder pass, const Sprites::Frame &frame)
+void Renderer::renderSprites(WGPURenderPassEncoder pass, const Sprites::Frame &frame, int depthFilter)
 {
     if (frame.batches.empty())
         return;
@@ -241,6 +241,8 @@ void Renderer::renderSprites(WGPURenderPassEncoder pass, const Sprites::Frame &f
     wgpuRenderPassEncoderSetIndexBuffer(pass, spriteIndices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
     for (auto &batch : frame.batches)
     {
+        if (depthFilter >= 0 && batch.depth != uint32_t(depthFilter))
+            continue;
         wgpuRenderPassEncoderSetPipeline(pass, spritePipelines[batch.depth]);
         wgpuRenderPassEncoderSetBindGroup(pass, 0, spriteGroups[batch.depth].at(batch.image), 0, nullptr);
         wgpuRenderPassEncoderDrawIndexed(pass, (batch.count / 4) * 6, 1, 0, int32_t(batch.first), 0);
@@ -484,13 +486,17 @@ void Renderer::initialize(const Scene &scene, const char *shaderFile, WGPUBacken
         skinSunPipeline = pipeline(module, true, true);
         poseFloats = clip.matrices * 16;
         poses = clip.poses;
-        palette = buffer(poseFloats * sizeof(float), WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+        // One texel per matrix column. Avoid dynamic matrix-array indexing on
+        // older mobile Vulkan drivers while retaining full FP32 precision.
+        palette = texture(4, clip.matrices, WGPUTextureFormat_RGBA32Float,
+                          WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+        auto bones = view(palette);
         skinVertices =
             buffer(clip.vertices.size() * sizeof(SkinVertex), WGPUBufferUsage_Vertex, clip.vertices.data());
         skinNearGroup = group(wgpuRenderPipelineGetBindGroupLayout(skinSunPipeline, 0),
-                              {binding(0, nearCamera), binding(9, palette)});
+                              {binding(0, nearCamera), binding(9, bones)});
         skinSunGroup = group(wgpuRenderPipelineGetBindGroupLayout(skinSunPipeline, 0),
-                             {binding(0, camera), binding(9, palette)});
+                             {binding(0, camera), binding(9, bones)});
         std::vector<WGPUTextureView> images;
         for (const auto &image : clip.images)
             images.push_back(upload(image.width, image.height, image.rgba));
@@ -505,7 +511,7 @@ void Renderer::initialize(const Scene &scene, const char *shaderFile, WGPUBacken
             auto params = buffer(sizeof values, WGPUBufferUsage_Uniform, values);
             auto material = group(wgpuRenderPipelineGetBindGroupLayout(skinPipeline, 0),
                                   {binding(0, camera), binding(1, images[ids[0]]), binding(2, filtering),
-                                   binding(3, shadow), binding(4, nearShadow), binding(9, palette),
+                                   binding(3, shadow), binding(4, nearShadow), binding(9, bones),
                                    binding(11, images[ids[1]]), binding(12, images[ids[2]]),
                                    binding(13, images[ids[3]]), binding(14, params), binding(15, lighting)});
             batches.push_back({uint32_t(combined.size()), material, uint32_t(batch.indices.size())});
@@ -701,7 +707,14 @@ bool Renderer::draw(const Camera &frame, Path path, bool rebuildShadows, uint32_
     if (palette)
     {
         const auto offset = (poseIndex % (poses.size() / poseFloats)) * poseFloats;
-        wgpuQueueWriteBuffer(queue, palette, 0, poses.data() + offset, poseFloats * sizeof(float));
+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture = palette;
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = 16 * sizeof(float);
+        layout.rowsPerImage = poseFloats / 16;
+        WGPUExtent3D extent{4, poseFloats / 16, 1};
+        wgpuQueueWriteTexture(queue, &dst, poses.data() + offset, poseFloats * sizeof(float), &layout,
+                              &extent);
         rebuildShadows = true;
     }
     wgpuQueueWriteBuffer(queue, camera, 0, &frame, sizeof frame);
@@ -717,15 +730,15 @@ bool Renderer::draw(const Camera &frame, Path path, bool rebuildShadows, uint32_
     }
     auto render = [&](bool sun, bool closeRange = false) {
         WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        attachment.view = color;
+        attachment.view = activeStages ? postColors[0] : color;
         attachment.loadOp = WGPULoadOp_Clear;
         attachment.storeOp = WGPUStoreOp_Store;
         attachment.clearValue = {0, 0, 0, 1};
         WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        z.view = closeRange ? nearShadow : sun ? shadow : depth;
+        z.view = closeRange ? nearShadow : sun ? shadow : activeStages ? postDepth : depth;
         z.depthClearValue = 1;
         z.depthLoadOp = WGPULoadOp_Clear;
-        z.depthStoreOp = sun ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+        z.depthStoreOp = (sun || activeStages) ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
         WGPURenderPassDescriptor d = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         d.depthStencilAttachment = &z;
         WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
@@ -742,7 +755,7 @@ bool Renderer::draw(const Camera &frame, Path path, bool rebuildShadows, uint32_
             d.colorAttachments = &attachment;
         }
         auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &d);
-        if (!sun && surface && (config.width != width || config.height != height))
+        if (!sun && !activeStages && surface && (config.width != width || config.height != height))
         {
             const uint32_t x = (config.width - width) / 2, y = (config.height - height) / 2;
             wgpuRenderPassEncoderSetViewport(pass, float(x), float(y), width, height, 0, 1);
@@ -798,7 +811,7 @@ bool Renderer::draw(const Camera &frame, Path path, bool rebuildShadows, uint32_
             wgpuRenderPassEncoderSetBindGroup(pass, 0, skyGroup, 0, nullptr);
             wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
             if (sprites)
-                renderSprites(pass, *sprites);
+                renderSprites(pass, *sprites, activeStages ? 1 : -1);
         }
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
@@ -815,6 +828,8 @@ bool Renderer::draw(const Camera &frame, Path path, bool rebuildShadows, uint32_
     }
     previous = frame;
     render(false);
+    if (activeStages)
+        composite(encoder, frame, sprites);
     submit(encoder);
     if (surface)
     {
@@ -1014,4 +1029,5 @@ void Renderer::drawParticles(const float *projection, const ParticleVertex *data
     wgpuRenderPassEncoderRelease(pass);
     submit(encoder);
 }
+#include "PostProcess.inl"
 } // namespace Canis::WebGPU
