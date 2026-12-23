@@ -828,6 +828,7 @@ namespace Canis
         // Unsupported deformation returns false so visibility remains conservative.
         bool GetAnimationBounds(Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
         bool GetPoseBounds(const Pose3D &_pose, Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
+        bool GetPoseVisibilityBounds(const Pose3D &_pose, Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
         bool HasDeformingGeometry() const;
         bool BuildTriangleMesh(std::vector<Vector3> &_vertices, std::vector<u32> &_indices, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
 
@@ -855,6 +856,13 @@ namespace Canis
         std::vector<unsigned char> m_bakedRejected;
         mutable std::map<std::pair<i32,bool>,std::pair<Vector3,Vector3>> m_boundsCache;
         mutable std::map<std::pair<i32,bool>,std::pair<Vector3,Vector3>> m_animationBoundsCache;
+
+        struct JointBounds
+        {
+            Vector3 low{}, high{};
+            bool used = false;
+        };
+        mutable std::vector<std::vector<JointBounds>> m_jointBounds;
 
         void EnsurePose(Pose3D &_pose) const;
         void VisitNodeRecursive(i32 _nodeIndex, const Matrix4 &_parentMatrix, Pose3D &_pose, std::vector<bool> &_visited) const;

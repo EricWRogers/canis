@@ -547,3 +547,32 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
     target_link_libraries(CanisWaterSurfaceTests PRIVATE CanisEngine)
     add_test(NAME CanisWaterSurfaceTests COMMAND CanisWaterSurfaceTests)
 endif()
+
+option(CANIS_WEBGPU_EXPORT "Build the native WebGPU blockout scene exporter" OFF)
+if(CANIS_WEBGPU_EXPORT AND NOT CANIS_PLATFORM_WEB)
+    add_executable(CanisWebGPUExport tools/webgpu/Export.cpp)
+    target_link_libraries(CanisWebGPUExport PRIVATE CanisEngine yaml-cpp stb libglew_static)
+endif()
+
+option(CANIS_WEBGPU_PREVIEW "Build the live native WebGPU benchmark companion" OFF)
+if(CANIS_WEBGPU_PREVIEW AND (CANIS_PLATFORM_WEB OR ANDROID OR IOS))
+    message(FATAL_ERROR "Live WebGPU companion requires desktop GL. Use the standalone Android probe for mobile.")
+endif()
+if(CANIS_WEBGPU_PREVIEW)
+    add_subdirectory(tools/webgpu EXCLUDE_FROM_ALL)
+    set_target_properties(CanisWebGPURenderer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_sources(CanisEngine PRIVATE tools/webgpu/Preview.cpp)
+    set_property(SOURCE src/VfxGraphEditor.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        CANIS_WEBGPU_PREVIEW=1 CANIS_PARTICLE_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/tools/webgpu/Particles.wgsl")
+    set_property(SOURCE src/App.cpp src/ECS/Systems/SpriteRenderer2DSystem.cpp
+        src/ECS/Systems/MeshRenderer3DSystem.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS CANIS_WEBGPU_PREVIEW=1)
+    target_link_libraries(CanisEngine PRIVATE CanisWebGPURenderer)
+    if(WIN32)
+        set(_wgpu_runtime "${WGPU_ROOT}/lib/wgpu_native.dll")
+    else()
+        set(_wgpu_runtime "${WGPU_LIBRARY}")
+    endif()
+    add_custom_command(TARGET CanisEngine POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_wgpu_runtime}" "$<TARGET_FILE_DIR:CanisEngine>")
+endif()

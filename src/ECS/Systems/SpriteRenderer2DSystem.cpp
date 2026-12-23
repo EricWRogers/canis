@@ -1,3 +1,6 @@
+#ifdef CANIS_WEBGPU_PREVIEW
+#include <Canis/WebGPUPreview.hpp>
+#endif
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/TileMap2D.hpp>
@@ -213,13 +216,13 @@ namespace Canis
         switch (glyphSortType)
         {
         case GlyphSortType::BACK_TO_FRONT:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareFrontToBack);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareFrontToBack);
             break;
         case GlyphSortType::FRONT_TO_BACK:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareBackToFront);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareBackToFront);
             break;
         case GlyphSortType::TEXTURE:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareTexture);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareTexture);
             break;
         default:
             break;
@@ -228,7 +231,9 @@ namespace Canis
 
     void SpriteRenderer2DSystem::CreateRenderBatches()
     {
-        int gSize = glyphs.size();
+        // World, camera and overlay passes share one high-water allocation.
+        // The active prefix alone belongs to this pass.
+        const int gSize = static_cast<int>(glyphsCurrentIndex);
         if (indices.size() < gSize * 6)
         {
             indices.resize(gSize * 6);
@@ -245,6 +250,12 @@ namespace Canis
                 indices[ci++] = cv - 2;
                 indices[ci++] = cv - 1;
             }
+            // Every quad has the same topology. Grow the index buffer only
+            // when a larger pass arrives; the smaller passes reuse its prefix.
+            glBindVertexArray(vao);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+            glBindVertexArray(0);
         }
 
         if (vertices.size() < gSize * 4)
@@ -283,15 +294,8 @@ namespace Canis
         }
 
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, gSize * 4 * sizeof(SpriteVertex), nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, gSize * 4 * sizeof(SpriteVertex), vertices.data());
-
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, gSize * 6 * sizeof(unsigned int), nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, gSize * 6 * sizeof(unsigned int), indices.data());
-
+        glBufferData(GL_ARRAY_BUFFER, gSize * 4 * sizeof(SpriteVertex), vertices.data(), GL_STREAM_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     }
 
     void SpriteRenderer2DSystem::Begin(GlyphSortType sortType)
@@ -303,14 +307,13 @@ namespace Canis
 
     void SpriteRenderer2DSystem::End()
     {
-        if (glyphsCurrentIndex < glyphs.size())
+        // Keep a modest pool across passes without retaining huge one-off tile maps.
+        const size_t keep = std::max<size_t>(glyphsCurrentIndex, 4096);
+        while (glyphs.size() > keep)
         {
-            for (int i = glyphsCurrentIndex; i < glyphs.size(); i++)
-                delete glyphs[i];
-
-            glyphs.resize(glyphsCurrentIndex);
+            delete glyphs.back();
+            glyphs.pop_back();
         }
-
         SortGlyphs();
         CreateRenderBatches();
     }
@@ -506,6 +509,11 @@ namespace Canis
         {
             glBindTexture(GL_TEXTURE_2D, spriteRenderBatch[i].texture);
             spriteShader->SetBool("sdfText", spriteRenderBatch[i].sdfText);
+#ifdef CANIS_WEBGPU_PREVIEW
+            const auto &batch = spriteRenderBatch[i];
+            WebGPU::Preview::sprites(vertices.data() + batch.offset, batch.numVertices, projection,
+                                     batch.texture, batch.sdfText);
+#endif
 
             glDrawElements(GL_TRIANGLES, (spriteRenderBatch[i].numVertices / 4) * 6, GL_UNSIGNED_INT, (void *)((spriteRenderBatch[i].offset / 4) * 6 * sizeof(unsigned int))); // spriteRenderBatch[i].offset, spriteRenderBatch[i].numVertices);
         }
@@ -527,7 +535,10 @@ namespace Canis
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
 
         if (ebo == 0)
+        {
             glGenBuffers(1, &ebo);
+            indices.clear();
+        }
 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
 
@@ -657,6 +668,110 @@ namespace Canis
         else
             camPos = Vector2(0.0f);
 
+        auto renderView = _registry.view<RectLayout>();
+        // The entity storage index is dense and stable while drawing. Avoid
+        // repeated scene lookups for each child and for the fallback passes.
+        const auto &entities = _registry.storage<entt::entity>();
+        std::vector<uint8_t> visited(entities.size());
+        auto wasVisited = [&](Entity* entity) {
+            return visited[entities.index(entity->GetHandle())] != 0;
+        };
+
+        // Collect once in hierarchy order. Each pass filters the same list so
+        // nested canvases can change modes without re-walking hidden menus.
+        struct Item { Entity* entity; RectLayout* layout; unsigned int mode; bool depthTest; };
+        std::vector<Item> items;
+        auto collectTree = [&](auto&& self, Entity* entity, const Canvas* inherited, bool ancestorsActive,
+                               bool root) -> void
+        {
+            if (!entity || wasVisited(entity))
+                return;
+            visited[entities.index(entity->GetHandle())] = 1;
+
+            auto* spatial = entity->TryGetComponent<Transform>();
+            if (!spatial)
+                return;
+            // Hidden menus can contain hundreds of children. Mark them so
+            // the standalone pass cannot rediscover them, skipping component work.
+            if (!ancestorsActive)
+            {
+                for (auto child : spatial->children)
+                    self(self, child.TryGet(), nullptr, false, false);
+                return;
+            }
+            auto* layout = entity->TryGetComponent<RectLayout>();
+            // A nested canvas may be a traversal root. Resolve its ancestors
+            // once and then carry visibility and canvas down the hierarchy.
+            const auto* canvas = entity->TryGetComponent<Canvas>();
+            bool active = ancestorsActive && spatial->active && spatial->qualityActive && entity->Active() &&
+                          (!layout || layout->active) && (!canvas || canvas->active);
+            if (root && layout)
+            {
+                active = layout->IsActiveInHierarchy();
+                canvas = layout->GetCanvas();
+            }
+            else if (!canvas)
+                canvas = inherited;
+            if (layout && active && _registry.any_of<Sprite2D, Text, TileMap2D>(entity->GetHandle()))
+            {
+                const auto mode = canvas ? canvas->renderMode : CanvasRenderMode::SCREEN_SPACE_CAMERA;
+                const bool screen = canvas && mode != CanvasRenderMode::WORLD_SPACE;
+                if ((!_worldOnly || !screen) && (!_screenOnly || screen))
+                    items.push_back({entity, layout, mode, !canvas || canvas->depthTest});
+            }
+            for (auto child : spatial->children)
+                self(self, child.TryGet(), canvas, active, false);
+        };
+
+        auto collectRoot = [&](Entity* _entity) -> void
+        {
+            collectTree(collectTree, _entity, nullptr, true, true);
+        };
+
+        auto canvasView = _registry.view<Canvas, RectLayout>();
+        for (const entt::entity entityHandle : canvasView)
+        {
+            Canvas &canvas = canvasView.get<Canvas>(entityHandle);
+            RectLayout &transform = canvasView.get<RectLayout>(entityHandle);
+            Entity *entity = transform.entity;
+            if (entity == nullptr || wasVisited(entity))
+                continue;
+
+            if (transform.GetParent() && transform.GetParent().HasComponent<RectLayout>() && transform.GetParent().GetComponent<RectLayout>().GetCanvas() == &canvas)
+                continue;
+
+            collectRoot(entity);
+        }
+
+        // Only canvas roots participate in the world-space pass. Standalone
+        // rectangles are ordinary camera sprites when no canvas owns them.
+        const auto canvasItemCount = items.size();
+        if (renderScreenSpaceUi)
+        {
+            for (const entt::entity entityHandle : renderView)
+            {
+                RectLayout &transform = renderView.get<RectLayout>(entityHandle);
+                Entity *entity = transform.entity;
+                if (entity == nullptr || wasVisited(entity))
+                    continue;
+
+                if (transform.GetParent() && transform.GetParent().HasComponent<RectLayout>() && transform.GetParent().GetComponent<RectLayout>().GetCanvas() == transform.GetCanvas())
+                    continue;
+
+                collectRoot(entity);
+            }
+
+            for (const entt::entity entityHandle : renderView)
+            {
+                RectLayout &transform = renderView.get<RectLayout>(entityHandle);
+                Entity *entity = transform.entity;
+                if (entity == nullptr || wasVisited(entity))
+                    continue;
+
+                collectRoot(entity);
+            }
+        }
+
         auto renderPass = [&](unsigned int _renderMode, const Matrix4* _projectionOverride,
                               bool _useCameraProjection, bool _depthTest = true) -> void
         {
@@ -667,136 +782,57 @@ namespace Canis
             // first, then foregrounds, independently of the scene depth buffer.
             Begin(ignoreDepth ? GlyphSortType::BACK_TO_FRONT : glyphSortType);
 
-            auto renderView = _registry.view<RectLayout>();
-            const std::vector<Entity*>& sceneEntities = scene->GetEntities();
-            std::vector<bool> visited(sceneEntities.size(), false);
-
-            auto wasVisited = [&](Entity* entity) -> bool
+            const auto count = _renderMode == CanvasRenderMode::WORLD_SPACE ? canvasItemCount : items.size();
+            for (std::size_t i = 0; i < count; ++i)
             {
-                const int index = entity ? scene->GetEntityIndex(*entity) : -1;
-                return index >= 0 && index < static_cast<int>(visited.size()) && visited[static_cast<std::size_t>(index)];
-            };
+                const auto& item = items[i];
+                if (item.mode != _renderMode ||
+                    (_renderMode == CanvasRenderMode::WORLD_SPACE && item.depthTest != _depthTest))
+                    continue;
+                Entity* _entity = item.entity;
+                RectLayout& transform = *item.layout;
+                Sprite2D* sprite = _registry.try_get<Sprite2D>(_entity->GetHandle());
+                Text* text = _registry.try_get<Text>(_entity->GetHandle());
 
-            auto markVisited = [&](Entity* entity) -> void
-            {
-                const int index = entity ? scene->GetEntityIndex(*entity) : -1;
-                if (index >= 0 && index < static_cast<int>(visited.size()))
-                    visited[static_cast<std::size_t>(index)] = true;
-            };
-
-            auto renderTree = [&](auto&& _self, Entity* _entity) -> void
-            {
-                if (_entity == nullptr || wasVisited(_entity))
-                    return;
-
-                if (!_entity->HasComponent<RectLayout>()) {
-                    markVisited(_entity);
-                    if (auto* spatial = _entity->TryGetComponent<Transform>(); spatial && spatial->IsActiveInHierarchy())
-                        for (auto child : spatial->children) _self(_self, child.TryGet());
-                    return;
-                }
-                markVisited(_entity);
-
-                RectLayout &transform = _entity->GetComponent<RectLayout>();
-                const bool screenCanvas = transform.GetCanvas() != nullptr &&
-                                          transform.GetCanvasRenderMode() != CanvasRenderMode::WORLD_SPACE;
-                const auto* canvas = transform.GetCanvas();
-                const bool matchingDepth = _renderMode != CanvasRenderMode::WORLD_SPACE ||
-                    !canvas || canvas->depthTest == _depthTest;
-                const bool shouldRender = transform.IsActiveInHierarchy() &&
-                    transform.GetCanvasRenderMode() == _renderMode &&
-                    matchingDepth &&
-                    (!_worldOnly || !screenCanvas) && (!_screenOnly || screenCanvas);
-
-                if (shouldRender)
+                const Vector2 localSize = transform.GetLogicalSize();
+                const unsigned int firstGlyph = glyphsCurrentIndex;
+                bool visible = sprite != nullptr;
+                if (sprite && _renderMode == CanvasRenderMode::SCREEN_SPACE_CAMERA)
                 {
-                    Sprite2D* sprite = _registry.try_get<Sprite2D>(_entity->GetHandle());
-                    Text* text = _registry.try_get<Text>(_entity->GetHandle());
                     const auto resolved = transform.GetLayout();
-                    const Vector2 localSize = transform.GetLogicalSize();
-                    const unsigned int firstGlyph = glyphsCurrentIndex;
-                    if (sprite && (_renderMode != CanvasRenderMode::SCREEN_SPACE_CAMERA ||
-                        (resolved.pivotPosition.x > camPos.x - resolved.size.x - cameraHalf.x &&
-                         resolved.pivotPosition.x < camPos.x + resolved.size.x + cameraHalf.x &&
-                         resolved.pivotPosition.y > camPos.y - resolved.size.y - cameraHalf.y &&
-                         resolved.pivotPosition.y < camPos.y + resolved.size.y + cameraHalf.y)))
-                    {
-                        Color color = sprite->color;
-                        color.a *= transform.GetOpacity();
-                        Draw(Vector4(0, 0, localSize.x, localSize.y), sprite->uv,
-                             sprite->textureHandle.texture, 0, color, 0,
-                             (Vector2(.5f) - transform.pivot) * localSize + transform.originOffset);
-                    }
-                    if (auto* map = _registry.try_get<TileMap2D>(_entity->GetHandle()))
-                        DrawTileMap(*map, transform.GetOpacity());
-                    if (text)
-                        DrawText(_entity, &transform, text, Vector2(0), localSize, -transform.pivot * localSize,
-                                 Vector2(1), 0, 0);
-                    // Sprites and glyphs share the exact Transform matrix used by
-                    // 3D components, including anchors, rotation and world canvases.
-                    const Matrix4 model = transform.Spatial().GetModelMatrix();
-                    for (unsigned int index = firstGlyph; index < glyphsCurrentIndex; ++index)
-                    {
-                        auto* glyph = glyphs[index];
-                        glyph->depth = model[3].z;
-                        for (auto* vertex : {&glyph->topLeft, &glyph->bottomLeft, &glyph->bottomRight, &glyph->topRight})
-                            vertex->position = Vector3(model * Vector4(vertex->position, 1));
-                    }
-
+                    visible = resolved.pivotPosition.x > camPos.x - resolved.size.x - cameraHalf.x &&
+                              resolved.pivotPosition.x < camPos.x + resolved.size.x + cameraHalf.x &&
+                              resolved.pivotPosition.y > camPos.y - resolved.size.y - cameraHalf.y &&
+                              resolved.pivotPosition.y < camPos.y + resolved.size.y + cameraHalf.y;
                 }
-
-                for (Entity* child : transform.Spatial().children)
-                    _self(_self, child);
-            };
-
-            auto renderRootTree = [&](Entity* _entity) -> void
-            {
-                renderTree(renderTree, _entity);
-            };
-
-            auto canvasView = _registry.view<Canvas, RectLayout>();
-            for (const entt::entity entityHandle : canvasView)
-            {
-                Canvas &canvas = canvasView.get<Canvas>(entityHandle);
-                RectLayout &transform = canvasView.get<RectLayout>(entityHandle);
-                Entity *entity = transform.entity;
-                if (entity == nullptr || wasVisited(entity))
-                    continue;
-
-                if (transform.GetParent() && transform.GetParent().HasComponent<RectLayout>() && transform.GetParent().GetComponent<RectLayout>().GetCanvas() == &canvas)
-                    continue;
-
-                renderRootTree(entity);
-
-            }
-
-            if (_renderMode != CanvasRenderMode::WORLD_SPACE)
-            {
-                for (const entt::entity entityHandle : renderView)
+                if (visible)
                 {
-                    RectLayout &transform = renderView.get<RectLayout>(entityHandle);
-                    Entity *entity = transform.entity;
-                    if (entity == nullptr || wasVisited(entity))
-                        continue;
-
-                    if (transform.GetParent() && transform.GetParent().HasComponent<RectLayout>() && transform.GetParent().GetComponent<RectLayout>().GetCanvas() == transform.GetCanvas())
-                        continue;
-
-                    renderRootTree(entity);
+                    Color color = sprite->color;
+                    color.a *= transform.GetOpacity();
+                    Draw(Vector4(0, 0, localSize.x, localSize.y), sprite->uv,
+                         sprite->textureHandle.texture, 0, color, 0,
+                         (Vector2(.5f) - transform.pivot) * localSize + transform.originOffset);
                 }
-
-                for (const entt::entity entityHandle : renderView)
+                if (auto* map = _registry.try_get<TileMap2D>(_entity->GetHandle()))
+                    DrawTileMap(*map, transform.GetOpacity());
+                if (text)
+                    DrawText(_entity, &transform, text, Vector2(0), localSize, -transform.pivot * localSize,
+                             Vector2(1), 0, 0);
+                // Sprites and glyphs share the exact Transform matrix used by
+                // 3D components, including anchors, rotation and world canvases.
+                if (firstGlyph == glyphsCurrentIndex) continue;
+                const Matrix4 model = transform.Spatial().GetModelMatrix();
+                for (unsigned int index = firstGlyph; index < glyphsCurrentIndex; ++index)
                 {
-                    RectLayout &transform = renderView.get<RectLayout>(entityHandle);
-                    Entity *entity = transform.entity;
-                    if (entity == nullptr || wasVisited(entity))
-                        continue;
-
-                    renderRootTree(entity);
+                    auto* glyph = glyphs[index];
+                    glyph->depth = model[3].z;
+                    for (auto* vertex : {&glyph->topLeft, &glyph->bottomLeft, &glyph->bottomRight, &glyph->topRight})
+                        vertex->position = Vector3(model * Vector4(vertex->position, 1));
                 }
             }
 
             End();
+            if (spriteRenderBatch.empty()) return;
             GLboolean previousDepthMask = GL_TRUE;
             const bool previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
             if (ignoreDepth)

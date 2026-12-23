@@ -25,6 +25,15 @@ class VfxSystem {
     std::unique_ptr<State> data;
 
   public:
+    // Camera-space vertices are valid only during the callback. Depth-dependent
+    // scenes return false so callers can render the complete effect in GL.
+    using ParticleVisitor = std::function<void(const std::vector<VfxVertex> &, unsigned,
+                                              const std::vector<unsigned char> &)>;
+    bool VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const;
+  private:
+    bool DrawInternal(const Matrix4 &, const Matrix4 &, const Matrix4 &, const VfxLighting &,
+                      const ParticleVisitor *) const;
+  public:
     VfxSystem();
     ~VfxSystem();
     // Parse once into typed modules. Invalid documents leave the running system intact.
@@ -68,6 +77,9 @@ class VfxEditor {
     void Window(EditorPanelMaximizer &panels, bool &open, const std::function<void()> &commands);
     void Draw();
     void InspectorPreview(float size);
+    // May fall back per graph. Query the actual result after drawing.
+    bool SetWebGPUPreview(bool enabled);
+    bool LastPreviewUsedWebGPU() const;
 };
 void DrawVfxGraphWindow(EditorPanelMaximizer &panels);
 void OpenVfxGraph(const std::string &path);

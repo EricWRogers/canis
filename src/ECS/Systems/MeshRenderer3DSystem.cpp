@@ -1,4 +1,8 @@
 #include <Canis/VfxPlayer.hpp>
+#ifdef CANIS_WEBGPU_PREVIEW
+#include <Canis/WebGPUPreview.hpp>
+#endif
+#include <Canis/DirectionalShadowFit.hpp>
 #include <Canis/CameraFocus.hpp>
 #include <Canis/EnvironmentPreview.hpp>
 #include <Canis/WaterSurface.hpp>
@@ -1315,68 +1319,10 @@ void main()
         const Matrix4 &_inverseView, const Vector3 &_cameraPosition, const Vector3 &_lightDirection,
         float _reach, float _minimumExtent, float _snapDistance, float _minimumDepth)
     {
-        const Vector3 worldUp = Vector3(0.0f, 1.0f, 0.0f);
-        const Vector3 lightUp = (std::abs(glm::dot(_lightDirection, worldUp)) > 0.95f)
-            ? Vector3(0.0f, 0.0f, 1.0f)
-            : worldUp;
-        float shadowExtent = _minimumExtent;
-        Vector3 focus = _cameraPosition;
-        // Fit a bounded slice of the visible frustum, rather than centering the
-        // map on the camera itself. Orbit cameras can be well outside the scene
-        // they are looking at. A sphere keeps coverage stable as the view turns.
-        std::array<Vector3, 8> corners{};
-        Vector3 center(0);
-        bool valid = true;
-        for (int i = 0; i < 4; ++i)
-        {
-            const float x = (i & 1) ? 1.f : -1.f, y = (i & 2) ? 1.f : -1.f;
-            const Vector4 nearPoint = _inverseProjection * Vector4(x, y, -1, 1);
-            // An interior clip plane also supports infinite-far projections.
-            const Vector4 middlePoint = _inverseProjection * Vector4(x, y, 0, 1);
-            if (std::abs(nearPoint.w) < 1e-6f || std::abs(middlePoint.w) < 1e-6f) { valid = false; break; }
-            const Vector3 near = Vector3(nearPoint) / nearPoint.w;
-            const Vector3 middle = Vector3(middlePoint) / middlePoint.w;
-            const float depth = near.z - middle.z;
-            if (std::abs(depth) < 1e-6f) { valid = false; break; }
-            corners[i] = near;
-            corners[i + 4] = near + (middle - near) * std::max(0.f, (_reach + near.z) / depth);
-            center += corners[i] + corners[i + 4];
-        }
-        if (valid)
-        {
-            center /= 8.f;
-            float radius = 0;
-            for (const auto &corner : corners) radius = std::max(radius, glm::length(corner - center));
-            if (std::isfinite(radius) && radius > 0)
-            {
-                focus += Vector3(_inverseView * Vector4(center, 0));
-                // Leave room for snapping and the filter footprint.
-                shadowExtent = std::max(_minimumExtent, std::ceil(radius + _snapDistance));
-            }
-        }
-        const float shadowDistance = std::max(_minimumDepth, shadowExtent * 2.0f);
-        // Keep world-space shadow texels stationary during sub-texel motion.
-        const Matrix4 lightOrientation = glm::lookAt(Vector3(0.0f), _lightDirection, lightUp);
-        Vector3 centerInLight = Vector3(lightOrientation * Vector4(focus, 1.0f));
-        const float worldUnitsPerTexel = (shadowExtent * 2.0f) / _map.size;
-        // Integral texel blocks keep world-space texels aligned while allowing a
-        // static shadow bake to survive camera movement within a snapped region.
-        const float stableStep=std::max(1.f,std::floor(_snapDistance/worldUnitsPerTexel))*worldUnitsPerTexel;
-        for(int axis=0;axis<3;++axis)
-            centerInLight[axis]=std::round(centerInLight[axis]/stableStep)*stableStep;
-        const Vector3 shadowCenter = Vector3(glm::inverse(lightOrientation) * Vector4(centerInLight, 1.0f));
-        const Vector3 lightPosition = shadowCenter - (_lightDirection * shadowDistance);
-
-        const Matrix4 lightView = glm::lookAt(lightPosition, shadowCenter, lightUp);
-        const Matrix4 lightProjection = glm::ortho(
-            -shadowExtent,
-            shadowExtent,
-            -shadowExtent,
-            shadowExtent,
-            0.1f,
-            shadowDistance * 2.0f);
-        _map.matrix = lightProjection * lightView;
-        _map.scale = {worldUnitsPerTexel, shadowDistance * 2.f - .1f};
+        const auto fit = FitDirectionalShadow(_inverseProjection, _inverseView, _cameraPosition,
+            _lightDirection, _reach, _minimumExtent, _snapDistance, _minimumDepth, _map.size);
+        _map.matrix = fit.matrix;
+        _map.scale = fit.scale;
 
         GLint previousViewport[4] = { 0, 0, 0, 0 };
         GLint previousDrawFramebuffer = 0, previousReadFramebuffer = 0;
@@ -1413,7 +1359,7 @@ void main()
         using ShadowKey=std::tuple<i32,i32,bool>;
         std::map<ShadowKey,std::vector<Matrix4>> shadowBatches;
         const bool shadowInstancing=RenderMetrics::InstancingEnabled() &&
-            glGetUniformLocation(m_shadowShader->GetProgramID(),"useInstanceMatrix")>=0;
+            m_shadowShader->GetUniformLocation("useInstanceMatrix", 0)>=0;
 
         auto modelView = _registry.view<Transform, Model>();
         auto isStatic=[&](const auto& candidate) {
@@ -2068,6 +2014,13 @@ void main()
         const int shadowSize = vr ? 2048 : std::clamp(graphics.shadowMapSize, 0, 2048);
         const bool renderShadows = shadowSize > 0 && directionalLight.enabled &&
             directionalLight.mode != LightMode::Baked && m_shadowShader;
+#ifdef CANIS_WEBGPU_PREVIEW
+        // Share the selected lights and their falloff with the live WebGPU camera.
+        WebGPU::Preview::beginLights(renderShadows);
+        for (const auto &light : pointLights)
+            WebGPU::Preview::addLight(light.position, light.range, light.color, light.intensity,
+                                      light.direction, light.cone);
+#endif
         if (renderShadows && !m_shadowShader->IsLinked())
         {
             m_shadowShader->AddAttribute("vertexPosition");

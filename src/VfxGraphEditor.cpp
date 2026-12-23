@@ -1,6 +1,9 @@
 #include <Canis/EditorPanelMaximizer.hpp>
 #include <Canis/VfxGraph.hpp>
 #if CANIS_EDITOR
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "ParticlePreview.hpp"
+#endif
 #include <Canis/External/tinygltf/json.hpp>
 #include <Canis/OpenGL.hpp>
 #include <Canis/ShaderGraphGraphEditor.hpp>
@@ -30,6 +33,11 @@ struct VfxEditor::State : GE::Delegate {
     bool playing = true;
     float yaw = .3f, pitch = .12f, distance = 7, speed = 1;
     VfxPreview target;
+#ifdef CANIS_WEBGPU_PREVIEW
+    WebGPU::ParticlePreview gpu;
+    bool useWebGPU = false, renderedWebGPU = false;
+    string previewError;
+#endif
     float sun = -.8f;
     bool warmup = true;
     string uniqueName() {
@@ -203,15 +211,36 @@ struct VfxEditor::State : GE::Delegate {
         GE::Show(*this, options, view, true, &fit);
     }
     void preview(ImVec2 size) {
+#ifdef CANIS_WEBGPU_PREVIEW
+        renderedWebGPU = false;
+#endif
         int w = int(size.x), h = int(size.y);
         if (w < 2 || h < 2)
             return;
         Vector3 focus(0, sim.NeedsDepth() ? 1.08f : 1.5f, 0);
         focus *= sim.PreviewScale();
         auto eye = focus + distance * sim.PreviewScale() * Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
-        auto texture = target.Render(sim, w, h, glm::perspective(.75f, float(w) / h, .03f, 200.f),
-                                     glm::lookAt(eye, focus, Vector3(0, 1, 0)), sun);
-        ui::Image((ImTextureID)(uintptr_t)texture, size, {0, 1}, {1, 0});
+        auto projection = glm::perspective(.75f, float(w) / h, .03f, 200.f);
+        auto camera = glm::lookAt(eye, focus, Vector3(0, 1, 0));
+        unsigned texture = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (useWebGPU && !sim.NeedsDepth() && previewError.empty()) {
+            try {
+                texture = gpu.render(sim, projection, camera);
+                renderedWebGPU = texture != 0;
+                if (!texture)
+                    previewError = "Spatial particles require OpenGL";
+            } catch (const std::exception &e) {
+                previewError = e.what();
+            }
+        }
+#endif
+        if (texture)
+            ui::Image((ImTextureID)(uintptr_t)texture, size);
+        else {
+            texture = target.Render(sim, w, h, projection, camera, sun);
+            ui::Image((ImTextureID)(uintptr_t)texture, size, {0, 1}, {1, 0});
+        }
         if (ui::IsItemHovered()) {
             auto &io = ui::GetIO();
             if (ui::IsMouseDown(0)) {
@@ -580,7 +609,26 @@ struct VfxEditor::State : GE::Delegate {
 };
 VfxEditor::VfxEditor() : data(std::make_unique<State>()) { Open(VfxPreset("Aurora")); }
 VfxEditor::~VfxEditor() = default;
+bool VfxEditor::SetWebGPUPreview(bool enabled) {
+#ifdef CANIS_WEBGPU_PREVIEW
+    data->useWebGPU = enabled;
+    data->previewError.clear();
+    return true;
+#else
+    return !enabled;
+#endif
+}
+bool VfxEditor::LastPreviewUsedWebGPU() const {
+#ifdef CANIS_WEBGPU_PREVIEW
+    return data->renderedWebGPU;
+#else
+    return false;
+#endif
+}
 void VfxEditor::Open(const string &text) {
+#ifdef CANIS_WEBGPU_PREVIEW
+    data->previewError.clear();
+#endif
     auto &s = *data;
     s.sim.Load(text);
     s.warmup = true;
@@ -716,6 +764,14 @@ void VfxEditor::Draw() {
     auto size = ui::GetContentRegionAvail();
     ui::BeginChild("stage", {size.x * .34f, 0}, ImGuiChildFlags_Borders,
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+#ifdef CANIS_WEBGPU_PREVIEW
+    if (ui::Checkbox("WebGPU preview", &s.useWebGPU))
+        s.previewError.clear();
+    if (s.useWebGPU && s.sim.NeedsDepth())
+        ui::TextWrapped("OpenGL active. This effect needs scene depth.");
+    else if (s.useWebGPU && !s.previewError.empty())
+        ui::TextWrapped("OpenGL active. %s", s.previewError.c_str());
+#endif
     ui::TextDisabled("LIVE   /   Drag to orbit, scroll to zoom");
     float seconds = stats["ticks"].get<float>() / 60;
     ui::SetNextItemWidth(-1);

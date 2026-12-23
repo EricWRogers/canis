@@ -120,8 +120,9 @@ namespace Canis
             m_vertexSource = std::move(candidate.m_vertexSource);
             m_fragmentSource = std::move(candidate.m_fragmentSource);
             m_uniformTypes = std::move(candidate.m_uniformTypes);
-            m_locationsCashe.clear();
+            m_uniformLocations.clear();
             m_uniformValues.clear();
+            m_sparseUniformValues.clear();
             m_stereoVariant.reset();
             m_stereoAttempted = false;
             m_clipDistance0 = candidate.m_clipDistance0;
@@ -158,8 +159,9 @@ namespace Canis
 
         m_isLinked = false;
         m_gpuSkinning = false;
-        m_locationsCashe.clear();
+        m_uniformLocations.clear();
         m_uniformValues.clear();
+        m_sparseUniformValues.clear();
         m_uniformTypes.clear();
         m_numberOfAttributes = static_cast<int>(m_attributes.size());
 
@@ -385,13 +387,13 @@ namespace Canis
         return found == m_uniformTypes.end() ? 0 : found->second;
     }
 
-    GLint Shader::GetUniformLocation(const std::string &name, const size_t) const
+    GLint Shader::GetUniformLocation(std::string_view name, const size_t) const
     {
-        if (auto found = m_locationsCashe.find(name); found != m_locationsCashe.end())
+        if (auto found = m_uniformLocations.find(name); found != m_uniformLocations.end())
             return found->second;
-        const GLint location = glGetUniformLocation(m_programId, name.c_str());
-        m_locationsCashe.emplace(name, location);
-        return location;
+        auto entry = m_uniformLocations.emplace(std::string(name), -1).first;
+        entry->second = glGetUniformLocation(m_programId, entry->first.c_str());
+        return entry->second;
     }
 
     void Shader::Use()
@@ -455,7 +457,10 @@ namespace Canis
             return !disabled || std::string(disabled) != "1";
         }();
         if (!enabled) return true;
-        auto& previous = m_uniformValues[location];
+        constexpr int denseLimit = 256;
+        if (location < denseLimit && m_uniformValues.size() <= static_cast<size_t>(location))
+            m_uniformValues.resize(location + 1);
+        auto& previous = location < denseLimit ? m_uniformValues[location] : m_sparseUniformValues[location];
         if (previous.type == type && previous.size == size &&
             std::memcmp(previous.bytes.data(), data, size) == 0)
             return false;
@@ -465,53 +470,53 @@ namespace Canis
         return true;
     }
 
-    void Shader::SetBool(const std::string &name, bool value) const
+    void Shader::SetBool(std::string_view name, bool value) const
     {
         SetInt(name, value ? 1 : 0);
     }
 
-    void Shader::SetInt(const std::string &name, int value) const
+    void Shader::SetInt(std::string_view name, int value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_INT, &value, sizeof(value)))
             glUniform1i(location, value);
     }
 
-    void Shader::SetFloat(const std::string &name, float value) const
+    void Shader::SetFloat(std::string_view name, float value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_FLOAT, &value, sizeof(value)))
             glUniform1f(location, value);
     }
 
-    void Shader::SetVec2(const std::string &name, const Vector2 &value) const
+    void Shader::SetVec2(std::string_view name, const Vector2 &value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_FLOAT_VEC2, &value.x, 2 * sizeof(float)))
             glUniform2fv(location, 1, &value.x);
     }
 
-    void Shader::SetVec2(const std::string &name, float x, float y) const { SetVec2(name, Vector2(x, y)); }
+    void Shader::SetVec2(std::string_view name, float x, float y) const { SetVec2(name, Vector2(x, y)); }
 
-    void Shader::SetVec3(const std::string &name, const Vector3 &value) const
+    void Shader::SetVec3(std::string_view name, const Vector3 &value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_FLOAT_VEC3, &value.x, 3 * sizeof(float)))
             glUniform3fv(location, 1, &value.x);
     }
 
-    void Shader::SetVec3(const std::string &name, float x, float y, float z) const { SetVec3(name, Vector3(x, y, z)); }
+    void Shader::SetVec3(std::string_view name, float x, float y, float z) const { SetVec3(name, Vector3(x, y, z)); }
 
-    void Shader::SetVec4(const std::string &name, const Vector4 &value) const
+    void Shader::SetVec4(std::string_view name, const Vector4 &value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_FLOAT_VEC4, &value.x, 4 * sizeof(float)))
             glUniform4fv(location, 1, &value.x);
     }
 
-    void Shader::SetVec4(const std::string &name, float x, float y, float z, float w) { SetVec4(name, Vector4(x, y, z, w)); }
+    void Shader::SetVec4(std::string_view name, float x, float y, float z, float w) { SetVec4(name, Vector4(x, y, z, w)); }
 
-    void Shader::SetMat4(const std::string &name, const Matrix4 &value) const
+    void Shader::SetMat4(std::string_view name, const Matrix4 &value) const
     {
         const int location = GetUniformLocation(name, 0);
         if (UpdateUniformValue(location, GL_FLOAT_MAT4, glm::value_ptr(value), 16 * sizeof(float)))

@@ -1,3 +1,6 @@
+#ifdef CANIS_WEBGPU_PREVIEW
+#include <Canis/WebGPUPreview.hpp>
+#endif
 #include <Canis/WaterSurface.hpp>
 #if CANIS_MCP
 #include "../tools/mcp/Bridge.hpp"
@@ -1930,6 +1933,9 @@ namespace Canis
             }
 
             const auto *renderer = _scene.GetSystem<MeshRenderer3DSystem>();
+#ifdef CANIS_WEBGPU_PREVIEW
+            WebGPU::Preview::postProcess(postProcess);
+#endif
             return ApplyPostProcessChain(
                 postProcess,
                 _sourceFramebuffer,
@@ -2210,6 +2216,16 @@ namespace Canis
             if (const char* fullscreen = std::getenv("CANIS_WINDOW_FULLSCREEN"); fullscreen && std::string(fullscreen) == "1")
                 windowOptions.mode = NativeWindowMode::FULLSCREEN;
         }
+#ifdef __EMSCRIPTEN__
+        // The browser shell owns fullscreen on touch screens. SDL fullscreen
+        // can otherwise lock in the portrait display size before rotation.
+        if (EM_ASM_INT({return !!Module["canisFixedCanvas"]; }))
+        {
+            windowOptions.mode = NativeWindowMode::WINDOWED;
+            windowOptions.resizable = false;
+            windowOptions.startMaximized = false;
+        }
+#endif
         windowOptions.vrContext = runtime.launch.vr && !runtime.launch.vrSimulated;
 #if CANIS_OPENXR
         // Headset play shares the editor context; create a compatible context
@@ -2957,6 +2973,9 @@ namespace Canis
             // driver/compositor or vertical sync. Report that wait separately.
             m_renderTimeMs = static_cast<float>(SDL_GetTicksNS() - renderStart) / 1000000.0f;
             Profiler::Scope scope("Present", Profiler::Category::Wait);
+#ifdef CANIS_WEBGPU_PREVIEW
+            WebGPU::Preview::finish();
+#endif
             window.SwapBuffer();
             RenderMetrics::EndPresent();
         }

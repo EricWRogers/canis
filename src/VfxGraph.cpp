@@ -1075,9 +1075,15 @@ Vector3 VfxSystem::PreviewRoom() const { return data->room; }
 bool VfxSystem::NeedsDepth() const { return data->spatial; }
 void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
                      const VfxLighting &lighting) const {
-    if (data->particles.empty())
-        return;
-    static thread_local Batch gpu;
+    DrawInternal(projection, view, model, lighting, nullptr);
+}
+bool VfxSystem::VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const {
+    return visitor && !NeedsDepth() && DrawInternal(Matrix4(1), view, Matrix4(1), {}, &visitor);
+}
+bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
+                             const VfxLighting &lighting, const ParticleVisitor *visitor) const {
+    if (!visitor && data->particles.empty())
+        return true;
     static thread_local std::vector<VfxVertex> batch;
     batch.clear();
     static thread_local std::vector<SpatialParticle> spatial;
@@ -1267,6 +1273,13 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     for (auto &p : data->particles)
         if (!data->emitters[p.emitter].alpha)
             emit(p);
+    if (visitor) {
+        if (!rocks.empty() || !gels.empty() || !drops.empty() || !spatial.empty())
+            return false;
+        (*visitor)(batch, translucent, data->atlas);
+        return true;
+    }
+    static thread_local Batch gpu;
     GLint program, vao, vbo, src, dst, sa, da;
     GLboolean mask;
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
@@ -1356,6 +1369,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glUseProgram(program);
+    return true;
 }
 #include "VfxPreview.inl"
 } // namespace Canis
