@@ -590,7 +590,7 @@ if(CANIS_WEBGPU_PREVIEW)
     if(CANIS_ENABLE_EDITOR)
         target_sources(CanisEngine PRIVATE tools/webgpu/EditorGPU.cpp tools/webgpu/EditorViewport.cpp)
         set_property(SOURCE tools/webgpu/EditorViewport.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/tools/webgpu")
-        set_property(SOURCE src/EditorGraphics.cpp APPEND PROPERTY COMPILE_DEFINITIONS CANIS_WEBGPU_PREVIEW=1)
+        set_property(SOURCE src/EditorGraphics.cpp src/Asset.cpp APPEND PROPERTY COMPILE_DEFINITIONS CANIS_WEBGPU_PREVIEW=1)
     endif()
     set_property(SOURCE src/App.cpp src/ECS/Systems/SpriteRenderer2DSystem.cpp
         src/ECS/Systems/MeshRenderer3DSystem.cpp APPEND PROPERTY

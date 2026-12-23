@@ -7,7 +7,7 @@ namespace Canis
     struct SceneGrid
     {
         float spacing = 0.0f;
-        enum class Mode { Authored, Solid, Normals };
+        enum class Mode { Authored, Solid, Normals, Materials };
         Mode mode = Mode::Authored;
         bool initialized = false;
         bool requested = false, scenePass = false, normals = false;

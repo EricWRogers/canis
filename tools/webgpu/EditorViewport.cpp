@@ -2,6 +2,7 @@
 #include "EditorPostShader.hpp"
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <stdexcept>
 namespace Canis::WebGPU
 {
@@ -103,25 +104,26 @@ struct Vertex {
     @location(1) color:vec3f,
     @location(2) @interpolate(flat) id:u32,
     @location(3) alpha:f32,
+    @location(4) uv:vec2f,
+    @location(5) normal:vec3f,
+    @location(6) surface:vec4f,
+    @location(7) glow:vec4f,
 }
 fn project(world:vec3f) -> vec4f {
     let p = camera.vp * vec4f(world,1);
     return vec4f(p.xy, (p.z+p.w)*0.5, p.w);
 }
-@vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32,@location(3) alpha:f32)->Vertex{
+@vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32,@location(3) alpha:f32,
+                 @location(4) uv:vec2f,@location(5) normal:vec3f,@location(6) surface:vec4f,
+                 @location(7) glow:vec4f)->Vertex{
     var clip = project(p);
     // Line lists have no hardware depth bias. IDs start at one for meshes.
     if (id == 0u) { clip.z -= 0.00001 * clip.w; }
-    return Vertex(clip,p,color,id,alpha);
+    return Vertex(clip,p,color,id,alpha,uv,normal,surface,glow);
 }
 struct Result { @location(0) color:vec4f, @location(1) id:u32 }
-@fragment fn shade(v:Vertex)->Result{
-    let normal = normalize(cross(dpdy(v.world),dpdx(v.world)));
-    let view = normalize(camera.eyeSpacing.xyz-v.world);
-    let sun = -camera.light.xyz;
-    let diffuse = max(dot(normal,sun),0.);
-    let spec = pow(max(dot(normal,normalize(view+sun)),0.),32.) * 0.08;
-    var lit = v.color * camera.ambient.xyz + (v.color * diffuse + spec) * camera.sun.xyz * sunlight(v.world,dot(normal,sun));
+fn localLighting(v:Vertex,normal:vec3f,view:vec3f,base:vec3f,params:vec3f,materials:bool)->vec3f {
+    var lit = vec3f(0.);
     for (var i=0u; i<camera.lightCount; i++) {
         let light = camera.lights[i];
         let delta = light.positionRange.xyz - v.world;
@@ -136,8 +138,75 @@ struct Result { @location(0) color:vec4f, @location(1) id:u32 }
         if (outer >= 0.) {
             weight *= smoothstep(outer,max(outer+.0001,light.cone.x),dot(light.directionOuter.xyz,-dir));
         }
-        lit += v.color * max(dot(normal,dir),0.) * light.colorIntensity.rgb * light.colorIntensity.w * weight;
+        var reflected = base * max(dot(normal,dir),0.);
+        if (materials) { reflected = contribution(normal,view,dir,params,base); }
+        lit += reflected * light.colorIntensity.rgb * light.colorIntensity.w * weight;
     }
+    return lit;
+}
+@group(1) @binding(0) var baseMap:texture_2d<f32>;
+@group(1) @binding(1) var baseSampler:sampler;
+@group(1) @binding(2) var normalMap:texture_2d<f32>;
+@group(1) @binding(3) var normalSampler:sampler;
+@group(1) @binding(4) var specularMap:texture_2d<f32>;
+@group(1) @binding(5) var specularSampler:sampler;
+@group(1) @binding(6) var roughnessMap:texture_2d<f32>;
+@group(1) @binding(7) var roughnessSampler:sampler;
+@group(1) @binding(8) var metalMap:texture_2d<f32>;
+@group(1) @binding(9) var metalSampler:sampler;
+@group(1) @binding(10) var glowMap:texture_2d<f32>;
+@group(1) @binding(11) var glowSampler:sampler;
+
+fn mappedNormal(v:Vertex)->vec3f {
+    let dx = dpdx(v.world);
+    let dy = dpdy(v.world);
+    let a = dpdx(v.uv);
+    let b = dpdy(v.uv);
+    let sampled = textureSample(normalMap,normalSampler,v.uv).xyz*2.-1.;
+    var n = normalize(cross(dy,dx));
+    if (dot(v.normal,v.normal) > .000001) { n = normalize(v.normal); }
+    let det = a.x*b.y-a.y*b.x;
+    if (abs(det) < .00000001 || v.glow.w == 0.) { return n; }
+    var tangent = (dx*b.y-dy*a.y)/det;
+    tangent -= n*dot(n,tangent);
+    if (dot(tangent,tangent) < .000001) { return n; }
+    tangent = normalize(tangent);
+    let bitangent = (dy*a.x-dx*b.x)/det;
+    let bit = cross(n,tangent)*select(1.,-1.,dot(cross(n,tangent),bitangent)<0.);
+    return normalize(mat3x3f(tangent,bit,n)*vec3f(sampled.xy*v.glow.w,sampled.z));
+}
+fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f {
+    let diffuse = max(dot(n,dir),0.)*(1.-.4*params.x);
+    let shine = pow(max(dot(n,normalize(view+dir)),0.),32.);
+    return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
+}
+@fragment fn materialShade(v:Vertex)->Result {
+    let texel = textureSample(baseMap,baseSampler,v.uv);
+    let base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
+    let n = mappedNormal(v);
+    let view = normalize(camera.eyeSpacing.xyz-v.world);
+    let sun = -camera.light.xyz;
+    let roughness = textureSample(roughnessMap,roughnessSampler,v.uv)[u32(round(v.surface.w))];
+    let spec = textureSample(specularMap,specularSampler,v.uv).r;
+    let metal = textureSample(metalMap,metalSampler,v.uv).r;
+    let params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
+    let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,v.uv).rgb,vec3f(2.2));
+    var lit = base*camera.ambient.xyz + emission +
+        contribution(n,view,sun,params,base)*camera.sun.xyz*sunlight(v.world,dot(n,sun));
+    lit += localLighting(v,n,view,base,params,true);
+    let alpha = v.alpha*texel.a;
+    if (alpha <= 0.) { discard; }
+    let mapped = saturate((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14));
+    return Result(vec4f(pow(mapped,vec3f(1./2.2)),alpha),v.id);
+}
+@fragment fn shade(v:Vertex)->Result{
+    let normal = normalize(cross(dpdy(v.world),dpdx(v.world)));
+    let view = normalize(camera.eyeSpacing.xyz-v.world);
+    let sun = -camera.light.xyz;
+    let diffuse = max(dot(normal,sun),0.);
+    let spec = pow(max(dot(normal,normalize(view+sun)),0.),32.) * 0.08;
+    var lit = v.color * camera.ambient.xyz + (v.color * diffuse + spec) * camera.sun.xyz * sunlight(v.world,dot(normal,sun));
+    lit += localLighting(v,normal,view,v.color,vec3f(0),false);
     if (v.alpha <= 0.) { discard; }
     return Result(vec4f(select(lit, normal*0.5+0.5, camera.light.w>0.5),v.alpha),v.id);
 }
@@ -149,7 +218,7 @@ fn radius()->f32 {return max(64.,abs(camera.eyeSpacing.y)*12.);}
     let corner = vec2f(f32(i & 1u),f32((i>>1u)&1u));
     let xz = camera.eyeSpacing.xz + (corner*2.-1.)*radius();
     let p=vec3f(xz.x,0,xz.y);
-    return Vertex(project(p),p,vec3f(0),0u,1.);
+    return Vertex(project(p),p,vec3f(0),0u,1.,vec2f(0),vec3f(0),vec4f(0),vec4f(0));
 }
 fn lines(world:vec2f,w:vec2f,step:f32)->f32{
     let cell=abs(fract(world/step+0.5)-0.5);
@@ -170,6 +239,82 @@ fn lines(world:vec2f,w:vec2f,step:f32)->f32{
 }
 )WGSL";
 }
+MaterialImage::~MaterialImage()
+{
+    if (sampler) wgpuSamplerRelease(sampler);
+    if (view) wgpuTextureViewRelease(view);
+}
+
+std::shared_ptr<MaterialImage> uploadMaterialImage(WGPUDevice device, unsigned width, unsigned height,
+                                                   const uint8_t *rgba, ImageSettings settings)
+{
+    if (!device || !width || !height || !rgba || width > 8192 || height > 8192) return {};
+    auto image = std::make_shared<MaterialImage>();
+    image->device = device;
+    for (size_t a = 3; a < size_t(width) * height * 4; a += 4)
+        if (rgba[a] != 255) { image->translucent = true; break; }
+
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = WGPUTextureFormat_RGBA8Unorm;
+    desc.size = {width, height, 1};
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    desc.mipLevelCount = 1;
+    if (settings.mips)
+        for (auto n = std::max(width, height); n > 1; n /= 2) ++desc.mipLevelCount;
+    auto texture = wgpuDeviceCreateTexture(device, &desc);
+    auto queue = wgpuDeviceGetQueue(device);
+    std::vector<uint8_t> mip;
+    for (unsigned level = 0; level < desc.mipLevelCount; ++level)
+    {
+        WGPUTexelCopyTextureInfo dest = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dest.texture = texture;
+        dest.mipLevel = level;
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = width * 4;
+        layout.rowsPerImage = height;
+        WGPUExtent3D size{width, height, 1};
+        wgpuQueueWriteTexture(queue, &dest, rgba, size_t(width) * height * 4, &layout, &size);
+        if (level + 1 == desc.mipLevelCount) break;
+
+        // Include the final row and column even for odd-size source images.
+        const unsigned w = std::max(1u, width / 2), h = std::max(1u, height / 2);
+        std::vector<uint8_t> next(size_t(w) * h * 4);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+            {
+                unsigned sum[4]{}, count = 0;
+                for (unsigned j = y * height / h; j < (y + 1) * height / h; ++j)
+                    for (unsigned i = x * width / w; i < (x + 1) * width / w; ++i)
+                    {
+                        for (int c = 0; c < 4; ++c) sum[c] += rgba[(j * width + i) * 4 + c];
+                        ++count;
+                    }
+                for (int c = 0; c < 4; ++c)
+                    next[(y * w + x) * 4 + c] = uint8_t((sum[c] + count / 2) / count);
+            }
+        mip.swap(next);
+        rgba = mip.data();
+        width = w;
+        height = h;
+    }
+    wgpuQueueRelease(queue);
+    image->view = wgpuTextureCreateView(texture, nullptr);
+    wgpuTextureRelease(texture);
+    auto address = [](Address wrap) {
+        return wrap == Address::Mirror ? WGPUAddressMode_MirrorRepeat :
+               wrap == Address::Clamp ? WGPUAddressMode_ClampToEdge : WGPUAddressMode_Repeat;
+    };
+    WGPUSamplerDescriptor sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    sampler.addressModeU = address(settings.u);
+    sampler.addressModeV = address(settings.v);
+    sampler.minFilter = settings.filter == Filter::Point ? WGPUFilterMode_Nearest : WGPUFilterMode_Linear;
+    sampler.magFilter = settings.filter == Filter::Bilinear || settings.filter == Filter::Trilinear
+        ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    sampler.mipmapFilter = settings.filter == Filter::Trilinear ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
+    image->sampler = wgpuDeviceCreateSampler(device, &sampler);
+    return image;
+}
+
 void EditorViewport::init(WGPUDevice d)
 {
     device = d;
@@ -183,13 +328,16 @@ void EditorViewport::init(WGPUDevice d)
     WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm.nextInChain = &src.chain;
     auto module = wgpuDeviceCreateShaderModule(device, &sm);
-    WGPUVertexAttribute attrs[4] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,
-                                    WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT};
+    WGPUVertexAttribute attrs[8]{};
     const size_t offsets[] = {offsetof(ViewportVertex, position), offsetof(ViewportVertex, color),
-                              offsetof(ViewportVertex, id), offsetof(ViewportVertex, alpha)};
+                              offsetof(ViewportVertex, id), offsetof(ViewportVertex, alpha),
+                              offsetof(ViewportVertex, uv), offsetof(ViewportVertex, normal),
+                              offsetof(ViewportVertex, surface), offsetof(ViewportVertex, emission)};
     const WGPUVertexFormat formats[] = {WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x3,
-                                        WGPUVertexFormat_Uint32, WGPUVertexFormat_Float32};
-    for (unsigned i = 0; i < 4; ++i)
+                                        WGPUVertexFormat_Uint32, WGPUVertexFormat_Float32,
+                                        WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
+                                        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4};
+    for (unsigned i = 0; i < 8; ++i)
     {
         attrs[i].shaderLocation = i;
         attrs[i].offset = offsets[i];
@@ -197,7 +345,7 @@ void EditorViewport::init(WGPUDevice d)
     }
     WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     layout.arrayStride = sizeof(ViewportVertex);
-    layout.attributeCount = 4;
+    layout.attributeCount = 8;
     layout.attributes = attrs;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
     // Keep the framebuffer opaque when compositing antialiased grid lines.
@@ -212,18 +360,18 @@ void EditorViewport::init(WGPUDevice d)
         WGPUColorTargetState targets[2] = {WGPU_COLOR_TARGET_STATE_INIT, WGPU_COLOR_TARGET_STATE_INIT};
         targets[0].format = WGPUTextureFormat_RGBA16Float;
         targets[1].format = WGPUTextureFormat_R32Uint;
-        if (pass != Opaque)
+        if (pass != Opaque && pass != Material)
             targets[0].blend = &blend;
         if (plane || lines)
             targets[1].writeMask = WGPUColorWriteMask_None;
         WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
         frag.module = module;
-        frag.entryPoint = {plane ? "ground" : lines ? "lineColor" : "shade", WGPU_STRLEN};
+        frag.entryPoint = {plane ? "ground" : lines ? "lineColor" : pass >= Material ? "materialShade" : "shade", WGPU_STRLEN};
         frag.targetCount = 2;
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float;
-        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth || pass == Material || pass == MaterialDepth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
         z.depthCompare = pass == Overlay ? WGPUCompareFunction_Always :
                          lines ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Less;
         WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -301,7 +449,7 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
         entries[1].textureView = shadowArray;
         WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         group.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 0);
-        group.entryCount = pass <= AlphaDepth ? 2 : 1;
+        group.entryCount = pass <= AlphaDepth || pass >= Material ? 2 : 1;
         group.entries = entries;
         groups[pass] = wgpuDeviceCreateBindGroup(device, &group);
         wgpuBindGroupLayoutRelease(group.layout);
@@ -374,6 +522,14 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (!w || !h || w > 8192 || h > 8192 ||
         frame.depthLineVertices + uint64_t(frame.overlayVertices) > frame.vertices.size())
         return 0;
+    // Expanded vertices can exceed a device's buffer limit before hitting
+    // the geometry exporter's vertex count cap. Decline the whole view.
+    if (frame.vertices.size() * sizeof(ViewportVertex) > 256ull * 1024 * 1024)
+    {
+        WGPULimits limits = WGPU_LIMITS_INIT;
+        if (wgpuDeviceGetLimits(d, &limits) != WGPUStatus_Success ||
+            frame.vertices.size() > limits.maxBufferSize / sizeof(ViewportVertex)) return 0;
+    }
     const auto &camera = frame.camera;
     if (camera.lightCount > 32 || camera.cascades > 2 ||
         (camera.cascades && (!camera.shadowSize || camera.shadowSize > 2048))) return 0;
@@ -461,15 +617,58 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     {
         wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
         const uint32_t opaque = frame.alpha.empty() ? uint32_t(frame.indices.size()) : frame.alpha.front().first;
-        if (opaque)
+        if (frame.materials.empty())
         {
-            bind(Opaque);
-            wgpuRenderPassEncoderDrawIndexed(p, opaque, 1, 0, 0, 0);
+            if (opaque)
+            {
+                bind(Opaque);
+                wgpuRenderPassEncoderDrawIndexed(p, opaque, 1, 0, 0, 0);
+            }
+            for (const auto &batch : frame.alpha)
+            {
+                bind(batch.depthWrite ? AlphaDepth : Alpha);
+                wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
+            }
         }
-        for (const auto &batch : frame.alpha)
+        else
         {
-            bind(batch.depthWrite ? AlphaDepth : Alpha);
-            wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
+            if (!white)
+            {
+                const uint8_t rgba[] = {255, 255, 255, 255};
+                white = uploadMaterialImage(device, 1, 1, rgba);
+            }
+            // Auto layouts are pipeline-specific. Reuse identical slot bindings
+            // within this pass without retaining assets across editor reloads.
+            std::map<std::pair<Pass, Maps>, WGPUBindGroup> bindings;
+            auto drawPart = [&](Pass pass, const ViewportFrame::AlphaBatch &batch) {
+                const auto &maps = frame.materials.at(batch.material);
+                auto &textures = bindings[{pass, maps}];
+                if (!textures)
+                {
+                    WGPUBindGroupEntry entries[12]{};
+                    for (unsigned i = 0; i < maps.size(); ++i)
+                    {
+                        const auto &image = maps[i] ? maps[i] : white;
+                        entries[2*i].binding = 2*i;
+                        entries[2*i].textureView = image->view;
+                        entries[2*i+1].binding = 2*i+1;
+                        entries[2*i+1].sampler = image->sampler;
+                    }
+                    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+                    desc.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 1);
+                    desc.entryCount = 12;
+                    desc.entries = entries;
+                    textures = wgpuDeviceCreateBindGroup(device, &desc);
+                    wgpuBindGroupLayoutRelease(desc.layout);
+                }
+                bind(pass);
+                wgpuRenderPassEncoderSetBindGroup(p, 1, textures, 0, nullptr);
+                wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
+            };
+            for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
+            for (const auto &batch : frame.alpha)
+                drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
+            for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);
         }
     }
     if (frame.camera.eyeSpacing[3] > 0)

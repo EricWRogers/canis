@@ -5,6 +5,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
     auto *request = _registry.ctx().find<SceneGrid>();
     if (request && request->requested)
     {
+        const bool materials = request->mode == SceneGrid::Mode::Materials;
         size_t effectCount = 0;
         unsigned localLights = 0, cascades = 0;
         auto renderGeometry = [&]() -> uint64_t {
@@ -130,6 +131,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 int priority;
                 float distanceSquared;
                 bool writeDepth;
+                uint32_t material;
                 std::vector<uint32_t> indices;
             };
             std::vector<TranslucentPart> translucent;
@@ -195,6 +197,9 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 // Bare terrain has white vertices and no albedo. Mid-gray keeps
                 // slopes legible under the scene's sun and bloom in Solid.
                 const bool bareTerrain = _registry.try_get<Terrain>(handle) && !material;
+                const auto basis = glm::mat3(matrix);
+                const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
+                    ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
                 for (const auto &part : primitives)
                 {
                     if (part.indices.empty()) continue;
@@ -219,6 +224,33 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     }
                     const auto first = static_cast<uint32_t>(frame.vertices.size());
                     bool blend = false;
+                    uint32_t mapIndex = 0;
+                    float normalScale = 0;
+                    Vector3 emission(0);
+                    if (materials)
+                    {
+                        const int maps[] = {
+                            surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
+                            surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
+                            surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
+                            surface ? surface->metallicId : -1,
+                            surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
+                        };
+                        mapIndex = uint32_t(frame.materials.size());
+                        auto &images = frame.materials.emplace_back();
+                        for (size_t m = 0; m < images.size(); ++m)
+                        {
+                            if (maps[m] < 0) continue;
+                            auto *asset = AssetManager::GetTexture(maps[m]);
+                            if (!asset || !(images[m] = asset->GetInspectionImage())) return 0;
+                        }
+                        blend = images[0] && images[0]->translucent;
+                        if (images[1]) normalScale = surface ? surface->normalScale : 1.f;
+                        emission = part.emissionFactor;
+                        if (surface && surface->emissionIntensity > 0)
+                            emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
+                                       * surface->emissionIntensity;
+                    }
                     for (const auto &v : part.vertices)
                     {
                         const auto world = matrix * Vector4(v.position, 1);
@@ -227,15 +259,40 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                         blend |= alpha < .999f;
                         frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
                                                   uint32_t(index + 1), alpha});
+                        if (materials)
+                        {
+                            auto &vertex = frame.vertices.back();
+                            const auto n = normals * v.normal;
+                            vertex.uv[0] = v.uv.x;
+                            vertex.uv[1] = v.uv.y;
+                            for (int c = 0; c < 3; ++c)
+                            {
+                                vertex.normal[c] = n[c];
+                                vertex.emission[c] = emission[c];
+                            }
+                            vertex.normalScale = normalScale;
+                            if (surface)
+                            {
+                                vertex.surface[0] = surface->roughnessValue;
+                                vertex.surface[1] = surface->specularValue;
+                                vertex.surface[2] = surface->metallicValue;
+                                vertex.surface[3] = float(std::clamp(surface->roughnessChannel, 0, 3));
+                            }
+                        }
                     }
                     auto *destination = &frame.indices;
                     if (blend)
                     {
                         const auto delta = Vector3(matrix[3]) - cameraPosition;
                         translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                               surface && surface->transparentDepthWrite, {}});
+                                               surface && surface->transparentDepthWrite, mapIndex, {}});
                         destination = &translucent.back().indices;
                         destination->reserve(part.indices.size());
+                    }
+                    else if (materials)
+                    {
+                        frame.opaqueParts.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()),
+                                                     true, mapIndex});
                     }
                     indexCount += part.indices.size();
                     for (auto i : part.indices)
@@ -255,7 +312,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             frame.indices.reserve(indexCount);
             for (const auto &part : translucent)
             {
-                frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth});
+                frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material});
                 frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
             }
 
@@ -295,7 +352,7 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             if (!reported[request->scenePass])
             {
                 Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u", request->scenePass ? "Scene" : "Game",
-                           request->normals ? "normals" : "solid", unsigned(effectCount), localLights, cascades);
+                           request->normals ? "normals" : materials ? "materials" : "solid", unsigned(effectCount), localLights, cascades);
                 reported[request->scenePass] = true;
             }
             glDisable(GL_CULL_FACE);

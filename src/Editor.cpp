@@ -6306,6 +6306,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             grid.initialized = true;
             if (const auto *mode = std::getenv("CANIS_WEBGPU_VIEWPORT"))
             {
+                if (std::string_view(mode) == "materials") grid.mode = SceneGrid::Mode::Materials;
                 if (std::string_view(mode) == "solid") grid.mode = SceneGrid::Mode::Solid;
                 if (std::string_view(mode) == "normals") grid.mode = SceneGrid::Mode::Normals;
             }
@@ -8321,20 +8322,21 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         ImGui::SameLine();
         auto &views = m_scene->GetRegistry().ctx().emplace<SceneGrid>();
         const bool geometryModes = EditorGraphics::UsesWebGPU();
-        const char *labels[] = {"3D", "2D", "Solid", "Normals"};
+        const char *labels[] = {"3D", "2D", "Solid", "Normals", "Materials"};
         int mode = m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D ? 1 : 0;
         if (geometryModes && !mode && views.mode != SceneGrid::Mode::Authored)
-            mode = views.mode == SceneGrid::Mode::Solid ? 2 : 3;
-        ImGui::SetNextItemWidth(mode > 1 ? 94.0f : 70.0f);
-        if (ImGui::Combo("##SceneCameraMode", &mode, labels, geometryModes ? 4 : 2))
+            mode = views.mode == SceneGrid::Mode::Solid ? 2 : views.mode == SceneGrid::Mode::Normals ? 3 : 4;
+        ImGui::SetNextItemWidth(mode == 4 ? 112.0f : mode > 1 ? 94.0f : 70.0f);
+        if (ImGui::Combo("##SceneCameraMode", &mode, labels, geometryModes ? 5 : 2))
         {
             m_sceneCameraMode = mode == 1 ? SceneCameraMode::SCENE_CAMERA_2D : SceneCameraMode::SCENE_CAMERA_3D;
             views.mode = mode == 2 ? SceneGrid::Mode::Solid :
-                         mode == 3 ? SceneGrid::Mode::Normals : SceneGrid::Mode::Authored;
+                         mode == 3 ? SceneGrid::Mode::Normals :
+                         mode == 4 ? SceneGrid::Mode::Materials : SceneGrid::Mode::Authored;
             MarkSceneCameraConfigDirty();
         }
         if (geometryModes)
-            ImGui::SetItemTooltip("Solid and Normals show meshes, current poses and terrain geometry.\n"
+            ImGui::SetItemTooltip("Materials shows standard texture maps. Solid shows tints. Normals shows face directions.\n"
                                   "During Play, only Scene uses inspection. Game keeps its authored materials and effects.");
 
         if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D && m_mode == EditorMode::EDIT)
