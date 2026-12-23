@@ -34,7 +34,7 @@ namespace Canis
         {
             if (!animation->poseInitialized || animation->poseModelId != model.modelId ||
                 animation->poseGeometryRevision != asset.GetGeometryRevision()) return false;
-            return asset.GetPoseBounds(animation->pose, minimum, maximum, model.nodeIndex, model.applyNodeTransform);
+            return asset.GetPoseVisibilityBounds(animation->pose, minimum, maximum, model.nodeIndex, model.applyNodeTransform);
         }
         if (animation && ((animation->sourceModelId >= 0 && animation->sourceModelId != model.modelId) || !animation->layers.empty()))
             return false;

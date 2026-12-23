@@ -396,6 +396,14 @@ static void SkinnedPoseBuffers(Window &window) {
     ModelAsset::Pose3D left,right;model.UpdateAnimation(left,0,0);model.UpdateAnimation(right,0,1);
     Shader shader;shader.CompileSource("[OPENGL VERSION]\nlayout(location=0)in vec3 p;uniform mat4 M;void main(){gl_Position=M*vec4(p,1);}",
         "[OPENGL VERSION]\nuniform vec4 albedoValue;out vec4 color;void main(){color=albedoValue;}","skin buffer test");shader.Link();shader.Use();
+    // A sliced uniform name is not null terminated. Neither the initial GL
+    // lookup nor the cached entry may borrow the caller's storage.
+    std::string name = "albedoValueSuffix";
+    const auto location = shader.GetUniformLocation(std::string_view(name).substr(0, 11), 0);
+    name.clear();
+    Check(location >= 0 && location == shader.GetUniformLocation("albedoValue", 0),
+          "Uniform cache did not own the exact string slice");
+    Check(shader.GetUniformLocation("albedoValueSuffix", 0) == -1, "Negative uniform lookup aliased a valid name");
     glViewport(0,0,320,240);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
     auto frame=[&](bool reverse) {
         RenderMetrics::BeginFrame();glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
@@ -429,9 +437,17 @@ static void SkinnedPoseBuffers(Window &window) {
     Check(glGetError()==GL_NO_ERROR,"Skin cache introduced an OpenGL error");
     Vector3 envelopeLow, envelopeHigh, poseLow, poseHigh;
     Check(model.GetAnimationBounds(envelopeLow,envelopeHigh),"Animated mesh has no conservative clip bounds");
+    Vector3 conservativeLow, conservativeHigh;
+    ModelAsset::Pose3D visibilityPose;
+    model.UpdateAnimation(visibilityPose, 0, .5f);
+    Check(model.GetPoseVisibilityBounds(visibilityPose, conservativeLow, conservativeHigh) &&
+          visibilityPose.skinnedVertices[0].empty(), "Visibility forced CPU skinning");
     for (int tick=0;tick<=48;++tick) {
         model.UpdateAnimation(left,0,tick/48.f);
-        Check(model.GetPoseBounds(left,poseLow,poseHigh),"Animated mesh has no current pose bounds");
+        Check(model.GetPoseVisibilityBounds(left, conservativeLow, conservativeHigh) &&
+              model.GetPoseBounds(left, poseLow, poseHigh), "Animated mesh has no current pose bounds");
+        Check(glm::all(glm::lessThanEqual(conservativeLow, poseLow)) &&
+              glm::all(glm::greaterThanEqual(conservativeHigh, poseHigh)), "Visibility clipped animation");
         Check(glm::all(glm::greaterThanEqual(poseLow,envelopeLow)) && glm::all(glm::lessThanEqual(poseHigh,envelopeHigh)),
             "Clip envelope excluded an intermediate animated pose");
     }
@@ -534,8 +550,12 @@ static void SkinnedPoseBuffers(Window &window) {
     model.UpdateAnimation(gpuLeft,0,.5f);gpuFrame(false);
     Check(RenderMetrics::Latest().skinUploadBytes==2*sizeof(Matrix4),"GPU pose edit reuploaded unchanged actors");
     gpuLeft=retained;Check(equivalent(gpuFrame(false),reference),"Editing copied GPU pose changed the retained original");
+    Check(model.GetPoseVisibilityBounds(gpuRight, conservativeLow, conservativeHigh) &&
+          !gpuRight.skinnedVertices[0].empty(), "Malformed weights must use exact bounds");
     Check(model.GetPoseBounds(gpuRight,poseLow,poseHigh) && poseHigh.x>.3f,
         "Lazy CPU geometry query lost the GPU pose");
+    Check(glm::all(glm::lessThanEqual(conservativeLow, poseLow)) &&
+          glm::all(glm::greaterThanEqual(conservativeHigh, poseHigh)), "Visibility clipped the GPU pose");
     for (const std::string name : {"model3d_shadow", "editor_model_pick"})
     {
         auto read=[](const std::string& path) { std::ifstream file(path);return std::string(std::istreambuf_iterator<char>(file),{}); };

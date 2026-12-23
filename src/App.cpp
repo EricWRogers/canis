@@ -1,3 +1,6 @@
+#ifdef CANIS_WEBGPU_PREVIEW
+#include <Canis/WebGPUPreview.hpp>
+#endif
 #include <Canis/WaterSurface.hpp>
 #if CANIS_MCP
 #include "../tools/mcp/Bridge.hpp"
@@ -2977,6 +2980,9 @@ namespace Canis
             // driver/compositor or vertical sync. Report that wait separately.
             m_renderTimeMs = static_cast<float>(SDL_GetTicksNS() - renderStart) / 1000000.0f;
             Profiler::Scope scope("Present", Profiler::Category::Wait);
+#ifdef CANIS_WEBGPU_PREVIEW
+            WebGPU::Preview::finish();
+#endif
             window.SwapBuffer();
             RenderMetrics::EndPresent();
         }

@@ -536,9 +536,8 @@ namespace Canis
 
             SaveButtonBase(*entity, button, rect);
 
-            const bool visible = button.active && rect.IsActiveInHierarchy();
             button.hovered = false;
-            button.pressed = visible && (m_pressedButton == entity) && pointerDown;
+            button.pressed = pointerDown && m_pressedButton == entity && button.active && rect.IsActiveInHierarchy();
             ApplyButtonVisual(*entity, button, rect);
         }
 
@@ -599,7 +598,8 @@ namespace Canis
             for (auto [entityHandle, rect, button] : buttonView.each())
             {
                 (void)entityHandle;
-                if (!button.active || !rect.IsActiveInHierarchy()) continue;
+                // HitRect checks the entire hierarchy for all control types.
+                if (!button.active) continue;
                 evaluateRectEntity(button.entity, rect, hoveredButton);
             }
 

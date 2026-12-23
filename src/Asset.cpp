@@ -2856,6 +2856,7 @@ namespace Canis
         ++m_geometryRevision;
         m_boundsCache.clear();
         m_animationBoundsCache.clear();
+        m_jointBounds.clear();
         for (auto& cached : m_poseGPUCaches) if (auto cache=cached.lock()) cache->Clear();
         m_poseGPUCaches.clear();
         m_bakedVisibility={};
@@ -4285,6 +4286,73 @@ namespace Canis
         _min = Vector3(-radius - 0.01f);
         _max = Vector3(radius + 0.01f);
         m_animationBoundsCache[key] = {_min, _max};
+        return true;
+    }
+
+    // A vertex blended with nonnegative normalized weights lies inside the
+    // union's enclosing box. Cache bind-space boxes once, then transform
+    // one box per influencing joint instead of skinning every vertex on CPU.
+    bool ModelAsset::GetPoseVisibilityBounds(const Pose3D &pose, Vector3 &minimum, Vector3 &maximum,
+                                             i32 node, bool applyNodeTransform) const
+    {
+        auto exact = [&] { return GetPoseBounds(pose, minimum, maximum, node, applyNodeTransform); };
+        if (m_jointBounds.empty())
+            m_jointBounds.resize(m_primitives.size());
+
+        bool found = false;
+        for (size_t i = 0; i < m_primitives.size(); ++i)
+        {
+            const auto &part = m_primitives[i];
+            if (!PrimitiveMatchesNodeFilter(part, node)) continue;
+            if (!part.hasSkinning || part.skinIndex < 0 ||
+                size_t(part.skinIndex) >= pose.skinMatricesScratch.size() ||
+                part.skinVertices.size() != part.bindVertices.size()) return exact();
+            const auto &palette = pose.skinMatricesScratch[part.skinIndex];
+            auto &boxes = m_jointBounds[i];
+            if (boxes.empty())
+            {
+                std::vector<JointBounds> pending(palette.size());
+                for (size_t v = 0; v < part.skinVertices.size(); ++v)
+                {
+                    const auto &skin = part.skinVertices[v];
+                    const auto &point = part.bindVertices[v].position;
+                    float sum = 0;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const float weight = skin.weights[k];
+                        if (weight == 0) continue;
+                        const float joint = skin.joints[k];
+                        if (!(weight > 0 && joint >= 0 && joint < palette.size())) return exact();
+                        auto &box = pending[size_t(joint)];
+                        box.low = box.used ? glm::min(box.low, point) : point;
+                        box.high = box.used ? glm::max(box.high, point) : point;
+                        box.used = true;
+                        sum += weight;
+                    }
+                    if (!std::isfinite(sum) || sum <= 1e-6f) return exact();
+                }
+                boxes = std::move(pending);
+            }
+            if (boxes.size() != palette.size()) return exact();
+            for (size_t j = 0; j < boxes.size(); ++j)
+            {
+                const auto &box = boxes[j];
+                if (!box.used) continue;
+                const auto &matrix = palette[j];
+                const Vector3 center(matrix * Vector4((box.low + box.high) * .5f, 1));
+                const Vector3 half = (box.high - box.low) * .5f;
+                const Vector3 extent = glm::abs(Vector3(matrix[0])) * half.x +
+                                       glm::abs(Vector3(matrix[1])) * half.y +
+                                       glm::abs(Vector3(matrix[2])) * half.z;
+                if (!std::isfinite(glm::dot(center, center) + glm::dot(extent, extent))) return false;
+                minimum = found ? glm::min(minimum, center - extent) : center - extent;
+                maximum = found ? glm::max(maximum, center + extent) : center + extent;
+                found = true;
+            }
+        }
+        if (!found) return false;
+        minimum -= Vector3(.011f);
+        maximum += Vector3(.011f);
         return true;
     }
 

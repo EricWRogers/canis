@@ -1,3 +1,6 @@
+#ifdef CANIS_WEBGPU_PREVIEW
+#include <Canis/WebGPUPreview.hpp>
+#endif
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/TileMap2D.hpp>
@@ -213,13 +216,13 @@ namespace Canis
         switch (glyphSortType)
         {
         case GlyphSortType::BACK_TO_FRONT:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareFrontToBack);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareFrontToBack);
             break;
         case GlyphSortType::FRONT_TO_BACK:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareBackToFront);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareBackToFront);
             break;
         case GlyphSortType::TEXTURE:
-            std::stable_sort(glyphs.begin(), glyphs.end(), CompareTexture);
+            std::stable_sort(glyphs.begin(), glyphs.begin() + glyphsCurrentIndex, CompareTexture);
             break;
         default:
             break;
@@ -228,7 +231,9 @@ namespace Canis
 
     void SpriteRenderer2DSystem::CreateRenderBatches()
     {
-        int gSize = glyphs.size();
+        // World, camera and overlay passes share one high-water allocation.
+        // The active prefix alone belongs to this pass.
+        const int gSize = static_cast<int>(glyphsCurrentIndex);
         if (indices.size() < gSize * 6)
         {
             indices.resize(gSize * 6);
@@ -245,6 +250,12 @@ namespace Canis
                 indices[ci++] = cv - 2;
                 indices[ci++] = cv - 1;
             }
+            // Every quad has the same topology. Grow the index buffer only
+            // when a larger pass arrives; the smaller passes reuse its prefix.
+            glBindVertexArray(vao);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+            glBindVertexArray(0);
         }
 
         if (vertices.size() < gSize * 4)
@@ -283,15 +294,8 @@ namespace Canis
         }
 
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, gSize * 4 * sizeof(SpriteVertex), nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, gSize * 4 * sizeof(SpriteVertex), vertices.data());
-
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, gSize * 6 * sizeof(unsigned int), nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, gSize * 6 * sizeof(unsigned int), indices.data());
-
+        glBufferData(GL_ARRAY_BUFFER, gSize * 4 * sizeof(SpriteVertex), vertices.data(), GL_STREAM_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     }
 
     void SpriteRenderer2DSystem::Begin(GlyphSortType sortType)
@@ -303,14 +307,13 @@ namespace Canis
 
     void SpriteRenderer2DSystem::End()
     {
-        if (glyphsCurrentIndex < glyphs.size())
+        // Keep a modest pool across passes without retaining huge one-off tile maps.
+        const size_t keep = std::max<size_t>(glyphsCurrentIndex, 4096);
+        while (glyphs.size() > keep)
         {
-            for (int i = glyphsCurrentIndex; i < glyphs.size(); i++)
-                delete glyphs[i];
-
-            glyphs.resize(glyphsCurrentIndex);
+            delete glyphs.back();
+            glyphs.pop_back();
         }
-
         SortGlyphs();
         CreateRenderBatches();
     }
@@ -506,6 +509,11 @@ namespace Canis
         {
             glBindTexture(GL_TEXTURE_2D, spriteRenderBatch[i].texture);
             spriteShader->SetBool("sdfText", spriteRenderBatch[i].sdfText);
+#ifdef CANIS_WEBGPU_PREVIEW
+            const auto &batch = spriteRenderBatch[i];
+            WebGPU::Preview::sprites(vertices.data() + batch.offset, batch.numVertices, projection,
+                                     batch.texture, batch.sdfText);
+#endif
 
             glDrawElements(GL_TRIANGLES, (spriteRenderBatch[i].numVertices / 4) * 6, GL_UNSIGNED_INT, (void *)((spriteRenderBatch[i].offset / 4) * 6 * sizeof(unsigned int))); // spriteRenderBatch[i].offset, spriteRenderBatch[i].numVertices);
         }
@@ -527,7 +535,10 @@ namespace Canis
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
 
         if (ebo == 0)
+        {
             glGenBuffers(1, &ebo);
+            indices.clear();
+        }
 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
 
@@ -658,55 +669,63 @@ namespace Canis
             camPos = Vector2(0.0f);
 
         auto renderView = _registry.view<RectLayout>();
-        const std::vector<Entity*>& sceneEntities = scene->GetEntities();
-        std::vector<bool> visited(sceneEntities.size(), false);
-
-        auto wasVisited = [&](Entity* entity) -> bool
-        {
-            const int index = entity ? scene->GetEntityIndex(*entity) : -1;
-            return index >= 0 && index < static_cast<int>(visited.size()) && visited[static_cast<std::size_t>(index)];
-        };
-
-        auto markVisited = [&](Entity* entity) -> void
-        {
-            const int index = entity ? scene->GetEntityIndex(*entity) : -1;
-            if (index >= 0 && index < static_cast<int>(visited.size()))
-                visited[static_cast<std::size_t>(index)] = true;
+        // The entity storage index is dense and stable while drawing. Avoid
+        // repeated scene lookups for each child and for the fallback passes.
+        const auto &entities = _registry.storage<entt::entity>();
+        std::vector<uint8_t> visited(entities.size());
+        auto wasVisited = [&](Entity* entity) {
+            return visited[entities.index(entity->GetHandle())] != 0;
         };
 
         // Collect once in hierarchy order. Each pass filters the same list so
         // nested canvases can change modes without re-walking hidden menus.
         struct Item { Entity* entity; RectLayout* layout; unsigned int mode; bool depthTest; };
         std::vector<Item> items;
-        auto collectTree = [&](auto&& self, Entity* entity, bool ancestorsActive = true) -> void
+        auto collectTree = [&](auto&& self, Entity* entity, const Canvas* inherited, bool ancestorsActive,
+                               bool root) -> void
         {
             if (!entity || wasVisited(entity))
                 return;
-            markVisited(entity);
+            visited[entities.index(entity->GetHandle())] = 1;
 
             auto* spatial = entity->TryGetComponent<Transform>();
             if (!spatial)
                 return;
-            auto* layout = entity->TryGetComponent<RectLayout>();
-            if (!layout && !spatial->IsActiveInHierarchy())
+            // Hidden menus can contain hundreds of children. Mark them so
+            // the standalone pass cannot rediscover them, skipping component work.
+            if (!ancestorsActive)
+            {
+                for (auto child : spatial->children)
+                    self(self, child.TryGet(), nullptr, false, false);
                 return;
-
-            const bool active = ancestorsActive && (!layout || layout->IsActiveInHierarchy());
+            }
+            auto* layout = entity->TryGetComponent<RectLayout>();
+            // A nested canvas may be a traversal root. Resolve its ancestors
+            // once and then carry visibility and canvas down the hierarchy.
+            const auto* canvas = entity->TryGetComponent<Canvas>();
+            bool active = ancestorsActive && spatial->active && spatial->qualityActive && entity->Active() &&
+                          (!layout || layout->active) && (!canvas || canvas->active);
+            if (root && layout)
+            {
+                active = layout->IsActiveInHierarchy();
+                canvas = layout->GetCanvas();
+            }
+            else if (!canvas)
+                canvas = inherited;
             if (layout && active && _registry.any_of<Sprite2D, Text, TileMap2D>(entity->GetHandle()))
             {
-                const auto* canvas = layout->GetCanvas();
                 const auto mode = canvas ? canvas->renderMode : CanvasRenderMode::SCREEN_SPACE_CAMERA;
                 const bool screen = canvas && mode != CanvasRenderMode::WORLD_SPACE;
                 if ((!_worldOnly || !screen) && (!_screenOnly || screen))
                     items.push_back({entity, layout, mode, !canvas || canvas->depthTest});
             }
             for (auto child : spatial->children)
-                self(self, child.TryGet(), active);
+                self(self, child.TryGet(), canvas, active, false);
         };
 
         auto collectRoot = [&](Entity* _entity) -> void
         {
-            collectTree(collectTree, _entity);
+            collectTree(collectTree, _entity, nullptr, true, true);
         };
 
         auto canvasView = _registry.view<Canvas, RectLayout>();
@@ -813,6 +832,7 @@ namespace Canis
             }
 
             End();
+            if (spriteRenderBatch.empty()) return;
             GLboolean previousDepthMask = GL_TRUE;
             const bool previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
             if (ignoreDepth)

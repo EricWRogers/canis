@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include <array>
@@ -26,21 +27,21 @@ namespace Canis
         void AddAttribute(const std::string &_attributeName);
         void Use();
         void UnUse();
-        void SetBool(const std::string &_name, bool _value) const;
-        void SetInt(const std::string &_name, int value) const;
-        void SetFloat(const std::string &_name, float _value) const;
-        void SetVec2(const std::string &_name, const Vector2 &_value) const;
-        void SetVec2(const std::string &_name, float _x, float _y) const;
-        void SetVec3(const std::string &_name, const Vector3 &_value) const;
-        void SetVec3(const std::string &_name, float _x, float _y, float _z) const;
-        void SetVec4(const std::string &_name, const Vector4 &_value) const;
-        void SetVec4(const std::string &_name, float _x, float _y, float _z, float _w);
+        void SetBool(std::string_view _name, bool _value) const;
+        void SetInt(std::string_view _name, int value) const;
+        void SetFloat(std::string_view _name, float _value) const;
+        void SetVec2(std::string_view _name, const Vector2 &_value) const;
+        void SetVec2(std::string_view _name, float _x, float _y) const;
+        void SetVec3(std::string_view _name, const Vector3 &_value) const;
+        void SetVec3(std::string_view _name, float _x, float _y, float _z) const;
+        void SetVec4(std::string_view _name, const Vector4 &_value) const;
+        void SetVec4(std::string_view _name, float _x, float _y, float _z, float _w);
         //void SetMat2(const std::string &_name, const glm::mat2 &_mat) const;
         //void SetMat3(const std::string &_name, const glm::mat3 &_mat) const;
-        void SetMat4(const std::string &_name, const Matrix4 &_mat) const;
+        void SetMat4(std::string_view _name, const Matrix4 &_mat) const;
 
         bool IsLinked() { return m_isLinked; }
-        int GetUniformLocation(const std::string &uniformName, const size_t _valueHash) const;
+        int GetUniformLocation(std::string_view uniformName, const size_t _valueHash) const;
         unsigned int GetUniformType(const std::string &uniformName) const;
         bool SupportsGpuSkinning() const { return m_gpuSkinning; }
         // Opt-in contract: ordinary P/V/M transforms, no vertex displacement or
@@ -58,14 +59,27 @@ namespace Canis
         int m_numberOfAttributes = 0;
         std::vector<std::string> m_attributes = {};
 
-        mutable std::unordered_map<std::string, int> m_locationsCashe = {};
+        // Names from literals and string slices can be looked up without
+        // allocating. The map still owns its keys across calls and reloads.
+        struct UniformNameHash
+        {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view name) const noexcept
+            {
+                return std::hash<std::string_view>{}(name);
+            }
+        };
+        mutable std::unordered_map<std::string, int, UniformNameHash, std::equal_to<>> m_uniformLocations;
         struct UniformValue
         {
             std::array<unsigned char, sizeof(Matrix4)> bytes{};
             std::size_t size = 0;
             unsigned int type = 0;
         };
-        mutable std::unordered_map<int, UniformValue> m_uniformValues;
+        // Explicit locations can be sparse. Bound the dense fast path so a
+        // driver-assigned high location cannot trigger a huge allocation.
+        mutable std::vector<UniformValue> m_uniformValues;
+        mutable std::unordered_map<int, UniformValue> m_sparseUniformValues;
         bool UpdateUniformValue(int location, unsigned int type, const void* data, std::size_t size) const;
         std::unordered_map<std::string, unsigned int> m_uniformTypes;
 

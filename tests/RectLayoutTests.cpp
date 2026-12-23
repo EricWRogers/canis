@@ -32,6 +32,14 @@ static void SharedSpatialAndHierarchy()
     canvas.GetComponent<RectLayout>().opacity = .5f;
     rect.opacity = .5f;
     Check(std::abs(rect.GetOpacity() - .25f) < .0001f, "Opacity did not traverse a Transform-only group");
+    Check(rect.IsActiveInHierarchy(), "Active UI was hidden");
+    groupTransform.qualityActive = false;
+    Check(!rect.IsActiveInHierarchy(), "UI ignored parent transform quality visibility");
+    groupTransform.qualityActive = true;
+    canvas.GetComponent<RectLayout>().active = false;
+    Check(!rect.IsActiveInHierarchy(), "UI ignored inactive ancestor through transform-only group");
+    canvas.GetComponent<RectLayout>().active = true;
+    Check(rect.IsActiveInHierarchy(), "Reactivated UI remained hidden");
     const auto expected = Vector3(plane.GetModelMatrix() * Vector4(60, 30, 2, 1));
     Check(Near(rect.Spatial().GetGlobalPosition(), expected), "UI and Transform disagree about world position");
     Check(glm::length(rect.GetPosition() - Vector2(60, 30)) < .001f, "Transform-only UI grouping was ignored");

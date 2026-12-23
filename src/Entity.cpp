@@ -235,7 +235,9 @@ bool RectLayout::IsWorldCanvasRoot() const
 
 Vector2 RectLayout::GetLogicalSize() const
 {
-    if (!entity || IsWorldCanvasRoot()) return size;
+    // A fixed-size rect has no parent extent term. This is common for labels
+    // and icons, including children several levels deep in a menu.
+    if (anchorMin == anchorMax || !entity || IsWorldCanvasRoot()) return size;
     if (!entity->scene.TryGetWindow() && !GetParent()) return size;
     Vector2 extent(0);
     const auto parent = GetParent();
@@ -253,14 +255,15 @@ Matrix4 RectLayout::GetPlacementMatrix() const
     if (!entity->scene.TryGetWindow() && !GetParent()) return placement;
     Vector2 extent(0), parentPivot(.5f), origin(0);
     const auto parent = GetParent();
-    const auto mode = GetCanvasRenderMode();
     if (parent && parent.HasComponent<RectLayout>())
     {
         const auto& layout = parent.GetComponent<RectLayout>();
         extent = layout.GetLogicalSize(); parentPivot = layout.pivot;
     }
-    else if (!parent && mode != CanvasRenderMode::WORLD_SPACE)
+    else if (!parent)
     {
+        const auto mode = GetCanvasRenderMode();
+        if (mode == CanvasRenderMode::WORLD_SPACE) return placement;
         if (mode == CanvasRenderMode::SCREEN_SPACE_OVERLAY)
         {
             extent = GetCanvasOverlayLogicalSize();
@@ -387,12 +390,16 @@ unsigned int RectLayout::GetCanvasRenderMode() const
 }
 bool RectLayout::IsActiveInHierarchy() const
 {
-    if (!entity || !active || !Spatial().IsActiveInHierarchy()) return false;
+    if (!entity || !active) return false;
+    // Check transform and UI visibility in one walk. An invisible child
+    // should not need a second trip through all of its parents.
     for (Entity current = entity; current;)
     {
+        if (!current->Active()) return false;
         if (auto* canvas = current.TryGetComponent<Canvas>(); canvas && !canvas->active) return false;
         if (auto* layout = current.TryGetComponent<RectLayout>(); layout && !layout->active) return false;
         auto* transform = current.TryGetComponent<Transform>();
+        if (transform && (!transform->active || !transform->qualityActive)) return false;
         current = transform ? transform->parent : Entity(nullptr);
     }
     return true;
