@@ -1034,9 +1034,15 @@ namespace Canis
                         animation->lastEvaluatedAnimationTime=animation->animationTime;
                         animation->lastEvaluatedRootMotionMask=animation->rootMotionMask;
                         if(auto* renderer=registry->try_get<Model>(handle)) {
-                            const int modelId=animation->sourceModelId>=0?animation->sourceModelId:renderer->modelId;
-                            if(auto* model=AssetManager::GetModel(modelId)) {
-                                animation->poseModelId=modelId;
+                            // The renderer owns the frozen skeleton, even when a different
+                            // model supplied the motion before physics took over.
+                            const int sourceId = animation->sourceModelId >= 0 ? animation->sourceModelId : renderer->modelId;
+                            if (auto* source = AssetManager::GetModel(sourceId)) {
+                                animation->lastEvaluatedSourceId = sourceId;
+                                animation->lastEvaluatedSourceRevision = source->GetGeometryRevision();
+                            }
+                            if(auto* model=AssetManager::GetModel(renderer->modelId)) {
+                                animation->poseModelId=renderer->modelId;
                                 animation->poseGeometryRevision=model->GetGeometryRevision();
                             }
                         }

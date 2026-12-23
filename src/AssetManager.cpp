@@ -3,6 +3,7 @@
 #include <Canis/IOManager.hpp>
 #include <Canis/ShaderGraph.hpp>
 #include "ShaderGraphPreparation.hpp"
+#include "PreloadedPrefab.hpp"
 
 #include <filesystem>
 #include <algorithm>
@@ -1027,8 +1028,36 @@ namespace Canis
             return loaded;
         }
 
+        namespace
+        {
+            struct ParsedPrefab
+            {
+                std::filesystem::file_time_type modified;
+                YAML::Node document;
+            };
+
+            // Keep a bounded handoff from dependency discovery to the first spawn.
+            // Remaining entries expire when the next scene starts loading.
+            thread_local std::map<std::string, ParsedPrefab> pendingPrefabs;
+        }
+
+        YAML::Node LoadPrefabDocument(const std::string& path)
+        {
+            auto entry = pendingPrefabs.extract(NormalizeAssetLibraryPath(path));
+            if (entry)
+            {
+                std::error_code error;
+                const auto modified = std::filesystem::last_write_time(path, error);
+                if (!error && modified == entry.mapped().modified)
+                    return entry.mapped().document;
+            }
+            return YAML::LoadFile(path);
+        }
+
         void PreloadReferencedTextures(const YAML::Node &root)
         {
+            pendingPrefabs.clear();
+            std::uintmax_t remainingBytes = 1024 * 1024;
             if(!AssetWorkers())return;
             std::set<std::string> visited;std::deque<std::string> pending;std::vector<std::string> textures;
             std::function<void(const YAML::Node&)> collect=[&](const YAML::Node &node){
@@ -1065,6 +1094,19 @@ namespace Canis
                         if (ext == ".scene" && dependency.IsMap() && dependency["Environment"])
                             continue;
                         collect(dependency);
+                        if (ext == ".scene" && pendingPrefabs.size() < 32)
+                        {
+                            std::error_code error;
+                            const auto bytes = std::filesystem::file_size(path, error);
+                            if (error || bytes > remainingBytes)
+                                continue;
+                            const auto modified = std::filesystem::last_write_time(path, error);
+                            if (!error)
+                            {
+                                pendingPrefabs.emplace(path, ParsedPrefab{modified, dependency});
+                                remainingBytes -= bytes;
+                            }
+                        }
                     }
                     catch(const YAML::Exception &error){Debug::Warning("Asset preload dependency '%s': %s",path.c_str(),error.what());}
                 }

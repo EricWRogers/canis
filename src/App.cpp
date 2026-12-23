@@ -148,6 +148,7 @@ namespace Canis
         size_t nextTimelineEvent = 0u;
         double simulationTime = 0.0;
         uint64_t simulationFrame = 0u;
+        bool awaitingFirstPresentation = true;
         bool stopAfterFrame = false;
         bool harnessCompleted = false;
         bool timeInitialized = false;
@@ -2583,6 +2584,8 @@ namespace Canis
         // Ready() and its first update before any renderer can see it. Loads
         // requested during this tick are committed at the next frame boundary.
         const bool loadingScene = !m_pendingScenePath.empty();
+        if (loadingScene)
+            runtime.awaitingFirstPresentation = true;
         const auto loadStart = SDL_GetTicksNS();
         ProcessPendingSceneLoad();
 
@@ -2680,8 +2683,20 @@ namespace Canis
 
         if (!window.HasDrawableSurface() && !runtime.vr)
         {
+            // An occluded window can finish loading well before its first draw.
+            // Keep pumping network and input without spinning at thousands of Hz.
             m_renderTimeMs = 0.0f;
             Time::EndFrame();
+            const auto elapsed = SDL_GetTicksNS() - loadStart;
+            constexpr Uint64 backgroundInterval = 1000000000ULL / 60;
+            if (elapsed < backgroundInterval)
+                SDL_DelayNS(backgroundInterval - elapsed);
+            if (loadingScene && !runtime.editorRuntimeEnabled)
+            {
+                Debug::Log("Loaded '%s' without a drawable surface in %.1f ms",
+                           scene.GetPath().c_str(), elapsed / 1e6);
+                Time::ResetFrameClock();
+            }
             return true;
         }
 
@@ -3018,8 +3033,9 @@ namespace Canis
         runtime.simulationTime += static_cast<double>(Time::UnscaledDeltaTime());
         // Scene activation includes Ready callbacks, GPU uploads and first presentation.
         // Report slow loads separately so they never become the next simulation step.
-        if ((loadingScene || runtime.simulationFrame == 1) && !runtime.editorRuntimeEnabled)
+        if (runtime.awaitingFirstPresentation && !runtime.editorRuntimeEnabled)
         {
+            runtime.awaitingFirstPresentation = false;
             const auto elapsed = SDL_GetTicksNS() - loadStart;
             if (elapsed > 250000000)
             {
@@ -3301,7 +3317,7 @@ namespace Canis
                 comp["firstEntity"] = _entity.scene.GetLiveEntityUUID(prefabInstance->firstEntity);
                 _node["Canis::PrefabInstance"] = comp;
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::PrefabInstance"];
                 if (!comp)
                     return;
@@ -3408,7 +3424,7 @@ namespace Canis
                     _node["Canis::Canvas"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto canvasNode = _node["Canis::Canvas"])
                 {
                     auto &canvas = *_entity.AddComponent<Canvas>();
@@ -3500,7 +3516,7 @@ namespace Canis
                 node[RectLayout::ScriptName] = data;
             }
         };
-        rectLayoutConf.Decode = [](YAML::Node& node, Entity& owner, bool) {
+        rectLayoutConf.Decode = [](const YAML::Node& node, Entity& owner, bool) {
             if (const auto data = node[RectLayout::ScriptName]) {
                 auto& layout = *owner.AddComponent<RectLayout>();
                 layout.active = data["active"].as<bool>(layout.active);
@@ -3581,7 +3597,7 @@ namespace Canis
                     _node["Canis::Sprite2D"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::Sprite2D"])
                 {
                     auto &sprite = *_entity.AddComponent<Sprite2D>();
@@ -3730,7 +3746,7 @@ namespace Canis
                     _node["Canis::Text"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::Text"])
                 {
                     Text& text = *_entity.AddComponent<Text>();
@@ -3862,7 +3878,7 @@ namespace Canis
                     _node["Canis::UIButton"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (YAML::Node comp = _node["Canis::UIButton"])
                 {
                     UIButton& button = *_entity.AddComponent<UIButton>();
@@ -3952,7 +3968,7 @@ namespace Canis
                     _node["Canis::UIInputField"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (YAML::Node comp = _node["Canis::UIInputField"])
                 {
                     UIInputField& inputField = *_entity.AddComponent<UIInputField>();
@@ -4025,7 +4041,7 @@ namespace Canis
                     _node["Canis::UIDragSource"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (YAML::Node comp = _node["Canis::UIDragSource"])
                 {
                     UIDragSource& dragSource = *_entity.AddComponent<UIDragSource>();
@@ -4074,7 +4090,7 @@ namespace Canis
                     _node["Canis::UIDropTarget"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (YAML::Node comp = _node["Canis::UIDropTarget"])
                 {
                     UIDropTarget& dropTarget = *_entity.AddComponent<UIDropTarget>();
@@ -4136,7 +4152,7 @@ namespace Canis
                     _node["Canis::Camera2D"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto camera2DComponent = _node["Canis::Camera2D"])
                 {
                     Camera2D& camera = *_entity.AddComponent<Camera2D>();
@@ -4198,10 +4214,8 @@ namespace Canis
                     _node["Canis::Transform"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::Transform"];
-                if (!comp)
-                    comp = _node["Canis::Transform"];
 
                 if (comp)
                 {
@@ -4304,7 +4318,7 @@ namespace Canis
                     _node["Canis::NetworkIdentity"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::NetworkIdentity"];
                 if (!comp)
                     return;
@@ -4380,10 +4394,8 @@ namespace Canis
                     _node["Canis::Rigidbody"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::Rigidbody"];
-                if (!comp)
-                    comp = _node["Canis::Rigidbody"];
 
                 if (comp)
                 {
@@ -4473,10 +4485,8 @@ namespace Canis
                     _node["Canis::BoxCollider"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::BoxCollider"];
-                if (!comp)
-                    comp = _node["Canis::BoxCollider"];
 
                 if (comp)
                 {
@@ -4531,10 +4541,8 @@ namespace Canis
                     _node["Canis::SphereCollider"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::SphereCollider"];
-                if (!comp)
-                    comp = _node["Canis::SphereCollider"];
 
                 if (comp)
                 {
@@ -4590,10 +4598,8 @@ namespace Canis
                     _node["Canis::CapsuleCollider"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::CapsuleCollider"];
-                if (!comp)
-                    comp = _node["Canis::CapsuleCollider"];
 
                 if (comp)
                 {
@@ -4660,10 +4666,8 @@ namespace Canis
                     _node["Canis::MeshCollider"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::MeshCollider"];
-                if (!comp)
-                    comp = _node["Canis::MeshCollider"];
 
                 if (comp)
                 {
@@ -4752,7 +4756,7 @@ namespace Canis
                     _node["Canis::ConvexMeshCollider"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (YAML::Node comp = _node["Canis::ConvexMeshCollider"])
                 {
                     if (!_entity.HasComponent<Rigidbody>())
@@ -4836,7 +4840,7 @@ namespace Canis
                 comp["collisionMask"] = surface.collisionMask;
                 _node["Canis::NavMeshSurface"] = comp;
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 const YAML::Node comp = _node["Canis::NavMeshSurface"];
                 if (!comp)
                     return;
@@ -4951,7 +4955,7 @@ namespace Canis
                 comp["collisionMask"] = surface.collisionMask;
                 _node["Canis::CloudNavSurface"] = comp;
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 const YAML::Node comp = _node["Canis::CloudNavSurface"];
                 if (!comp)
                     return;
@@ -5065,7 +5069,7 @@ namespace Canis
                 comp["castShadow"] = shape.castShadow;
                 _node["Canis::BlockoutShape"] = comp;
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 const YAML::Node comp = _node["Canis::BlockoutShape"];
                 if (!comp)
                     return;
@@ -5319,7 +5323,7 @@ namespace Canis
                     _node["Canis::Terrain"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::Terrain"];
                 if (!comp)
                     return;
@@ -5497,10 +5501,8 @@ namespace Canis
                     _node["Canis::Camera"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::Camera"];
-                if (!comp)
-                    comp = _node["Canis::Camera"];
 
                 if (comp)
                 {
@@ -5548,7 +5550,7 @@ namespace Canis
                     _node["Canis::DirectionalLight"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::DirectionalLight"])
                 {
                     auto &light = *_entity.AddComponent<DirectionalLight>();
@@ -5602,7 +5604,7 @@ namespace Canis
                     _node["Canis::PointLight"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::PointLight"])
                 {
                     auto &light = *_entity.AddComponent<PointLight>();
@@ -5658,7 +5660,7 @@ namespace Canis
                     _node["Canis::SpotLight"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::SpotLight"])
                 {
                     auto &light = *_entity.AddComponent<SpotLight>();
@@ -5772,7 +5774,7 @@ namespace Canis
                     _node["Canis::Material"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::Material"])
                 {
                     auto &material = *_entity.AddComponent<Material>();
@@ -6318,10 +6320,8 @@ namespace Canis
                     _node["Canis::Model"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::Model"];
-                if (!comp)
-                    comp = _node["Canis::Model"];
 
                 if (comp)
                 {
@@ -6513,10 +6513,8 @@ namespace Canis
                     _node["Canis::ModelAnimation"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 YAML::Node comp = _node["Canis::ModelAnimation"];
-                if (!comp)
-                    comp = _node["Canis::ModelAnimation"];
 
                 if (comp)
                 {
@@ -6655,7 +6653,7 @@ namespace Canis
             comp["playing"] = animator.playing;
             _node["Canis::Animator"] = comp;
         };
-        animatorConf.Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+        animatorConf.Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
             if (YAML::Node comp = _node["Canis::Animator"])
             {
                 Animator &animator = *_entity.AddComponent<Animator>();
@@ -6790,7 +6788,7 @@ namespace Canis
             comp["time"] = player.time;
             _node["Canis::AnimationPlayer"] = comp;
         };
-        animationPlayerConf.Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+        animationPlayerConf.Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
             if (YAML::Node comp = _node["Canis::AnimationPlayer"])
             {
                 AnimationPlayer &player = *_entity.AddComponent<AnimationPlayer>();
@@ -6836,7 +6834,7 @@ namespace Canis
                     _node["Canis::SpriteAnimation"] = comp;
                 }
             },
-            .Decode = [](YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
+            .Decode = [](const YAML::Node &_node, Entity &_entity, bool _callCreate) -> void {
                 if (auto comp = _node["Canis::SpriteAnimation"])
                 {
                     auto &animation = *_entity.AddComponent<SpriteAnimation>();

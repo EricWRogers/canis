@@ -16,6 +16,7 @@
 #include <Canis/CombineModelLoad.hpp>
 #include <Canis/GraphicsSettings.hpp>
 #include <Canis/AssetManager.hpp>
+#include "PreloadedPrefab.hpp"
 #include <Canis/System.hpp>
 #include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/Time.hpp>
@@ -1141,7 +1142,7 @@ namespace Canis
 
         try
         {
-            YAML::Node root = YAML::LoadFile(scenePath);
+            YAML::Node root = AssetManager::LoadPrefabDocument(scenePath);
             YAML::Node entities = root["Entities"];
             std::vector<Entity*> newEntities = LoadEntityNodes(entities, false);
 

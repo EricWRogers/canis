@@ -1,4 +1,5 @@
 #include <Canis/StaticVisibility.hpp>
+#include "../src/PreloadedPrefab.hpp"
 #include <Canis/GraphicsSettings.hpp>
 #include <Canis/AssetPipeline.hpp>
 #include <Canis/LightingBake.hpp>
@@ -114,6 +115,27 @@ static void ImportedTextureLoading() {
     Check(AssetManager::GetID((root/"unused.png").string())<0,"Failed background decode poisoned the asset cache");
     std::filesystem::copy_file(root/"colors.png",root/"unused.png",std::filesystem::copy_options::overwrite_existing);
     Check(AssetManager::PreloadTexturesParallel({(root/"unused.png").string()})==1,"Failed image could not be retried after repair");
+    // A prefab may be edited or instantiated more than once after preloading.
+    const auto prefab = root / "menu.scene";
+    std::ofstream(prefab) << "Entities: [{Name: Original}]";
+    YAML::Node references;
+    auto& paths = AssetManager::GetAssetLibrary().uuidAssetPath;
+    const UUID prefabId(7385197929465206123ULL);
+    Check(!paths.contains(prefabId), "Test prefab UUID already in use");
+    paths.emplace(prefabId, prefab.string());
+    references["menu"] = "7385197929465206123";
+    AssetManager::PreloadReferencedTextures(references);
+    auto firstSpawn = AssetManager::LoadPrefabDocument(prefab.string());
+    firstSpawn["Entities"][0]["Name"] = "Modified at runtime";
+    Check(AssetManager::LoadPrefabDocument(prefab.string())["Entities"][0]["Name"].as<std::string>() == "Original",
+          "Prefab instances shared mutable YAML");
+    AssetManager::PreloadReferencedTextures(references);
+    const auto stamp = std::filesystem::last_write_time(prefab);
+    std::ofstream(prefab) << "Entities: [{Name: Edited}]";
+    std::filesystem::last_write_time(prefab, stamp + std::chrono::seconds(5));
+    Check(AssetManager::LoadPrefabDocument(prefab.string())["Entities"][0]["Name"].as<std::string>() == "Edited",
+          "Prefab preload ignored a file edit");
+    paths.erase(prefabId);
     // Metadata parsing may run in parallel; UUID repair/registration must remain ordered.
     std::vector<std::string> metadata;
     for(int i=0;i<2;i++)
