@@ -1,3 +1,4 @@
+#include <Canis/EditorGraphics.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/OpenGL.hpp>
@@ -299,6 +300,9 @@ namespace Canis
 
     void Window::SwapBuffer() const
     {
+#if CANIS_EDITOR
+        if (EditorGraphics::UsesWebGPU()) return;
+#endif
         SDL_GL_SwapWindow((SDL_Window*)m_window);
     }
 

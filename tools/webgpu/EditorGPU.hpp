@@ -1,0 +1,20 @@
+#pragma once
+#include <cstdint>
+#include <webgpu/webgpu.h>
+struct SDL_Window;
+struct ImDrawData;
+
+namespace Canis::WebGPU
+{
+// The client owns the SDL window and ImGui context. Release the renderer first.
+bool startEditor(SDL_Window *window);
+bool editorActive();
+WGPUDevice editorDevice();
+void editorFrame();
+bool presentEditor(ImDrawData *draw);
+uint64_t createEditorImage(unsigned w, unsigned h, const void *rgba);
+void releaseEditorImage(uint64_t view);
+void stopEditor();
+// Shared by temporary compatibility textures and native RGBA thumbnails.
+uint64_t editorImage(uint64_t key, unsigned width, unsigned height, const void *rgba);
+} // namespace Canis::WebGPU

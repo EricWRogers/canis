@@ -252,9 +252,6 @@ void Renderer::renderSprites(WGPURenderPassEncoder pass, const Sprites::Frame &f
 void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nativeWindow,
                                 uint32_t outputWidth, uint32_t outputHeight)
 {
-    if (outputWidth < width || outputHeight < height ||
-        (!nativeWindow && (outputWidth != width || outputHeight != height)))
-        throw std::runtime_error("Cannot crop benchmark target");
     if (device)
         throw std::runtime_error("Renderer already initialized");
     WGPUInstanceDescriptor instanceDesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
@@ -391,6 +388,9 @@ WGPUShaderModule Renderer::loadShader(const char *shaderFile)
 void Renderer::initialize(const Scene &scene, const char *shaderFile, WGPUBackendType backend,
                           WGPUChainedStruct *nativeWindow, uint32_t outputWidth, uint32_t outputHeight)
 {
+    if (outputWidth < width || outputHeight < height ||
+        (!nativeWindow && (outputWidth != width || outputHeight != height)))
+        throw std::runtime_error("Cannot crop benchmark target");
     initializeDevice(backend, nativeWindow, outputWidth, outputHeight);
     auto module = loadShader(shaderFile);
     mainPipeline = pipeline(module, false);
@@ -953,12 +953,21 @@ uint32_t Renderer::visibleIndices()
     return count;
 }
 
-void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backend)
+void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backend, WGPUDevice shared)
 {
-    initializeDevice(backend, nullptr, width, height);
+    if (shared)
+    {
+        if (device)
+            throw std::runtime_error("Renderer already initialized");
+        wgpuDeviceAddRef(shared);
+        device = own(shared, wgpuDeviceRelease);
+        queue = own(wgpuDeviceGetQueue(device), wgpuQueueRelease);
+    }
+    else
+        initializeDevice(backend, nullptr, width, height);
     auto module = loadShader(shaderFile);
-    target =
-        texture(width, height, colorFormat, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
+    target = texture(width, height, colorFormat, WGPUTextureUsage_RenderAttachment |
+                     WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding);
     color = view(target);
     particleVertices = buffer(maxParticleVertices * sizeof(ParticleVertex),
                               WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
