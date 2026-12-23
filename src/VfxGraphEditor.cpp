@@ -405,7 +405,7 @@ struct VfxEditor::State : GE::Delegate {
         ui::SameLine();
         if (ui::Button("Trigger"))
             sim.Trigger(n["name"]);
-        if (ui::Button("Duplicate") && a.size() < 16) {
+        if (ui::Button("Duplicate") && a.size() < 32) {
             J copy = n;
             copy.erase("editorPosition");
             copy["name"] = uniqueName();
@@ -532,8 +532,8 @@ struct VfxEditor::State : GE::Delegate {
                 fields({"density", "noiseScale", "steps", "anisotropy"});
                 ui::TextWrapped("Light scatters inside the particle. More steps improve quality and cost more GPU time.");
             } else if (renderer == "decal") {
-                fields({"projectionDepth", "normalCutoff", "aspect", "rotation", "spin"});
-                ui::TextWrapped("Projects down local Y onto opaque surfaces. Depth is the half-height of the projector.");
+                fields({"projectionDepth", "normalCutoff", "aspect", "rotation", "spin", "dripLength", "dripSpeed"});
+                ui::TextWrapped("Projects down local Y or onto the struck room wall. Drip length and speed apply to wall hits.");
             } else
                 combo("blend", "additive", "blends");
             if (n.value("renderer", "") == "ribbon")
@@ -713,7 +713,7 @@ void VfxEditor::Draw() {
     ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);
     ui::TextWrapped("Timeline runs layers in parallel. Drag birth, death or "
                     "collision to a later spawn pin to chain them.");
-    if (ui::Button("+ Emitter") && s.nodes().size() < 16) {
+    if (ui::Button("+ Emitter") && s.nodes().size() < 32) {
         s.nodes().push_back({{"name", s.uniqueName()}, {"modules", J::array()}});
         s.systemSelected = false;
         s.selected = s.nodes().size() - 1;

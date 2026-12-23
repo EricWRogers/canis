@@ -57,6 +57,11 @@ void main() {
     float extent=sphere.w;
     vec3 halfSize=vec3(extent);
     if(shape.x>0.) halfSize=vec3(extent*length(vec2(shape.y,1.)),shape.x,extent*length(vec2(shape.y,1.)));
+    if(shape.x>0. && optical.y!=0.){
+        halfSize.y=halfSize.x+optical.z;
+        if(abs(optical.y)==1.) halfSize.x=shape.x;
+        else halfSize.z=shape.x;
+    }
     vec2 lo=vec2(1.), hi=vec2(-1.);
     for(int i=0;i<8;i++){
         vec3 s=2.*vec3(float(i&1),float((i>>1)&1),float((i>>2)&1))-1.;
@@ -94,21 +99,43 @@ void main(){
     float depth=hasDepth ? texture(sceneDepth,uv).r : 1.;
     vec3 surface=positionAt(uv,depth);
     if(params.x>0.){
-        // A box projector along local -Y. Reject sky and grazing surfaces.
+        // Rotate the projector into the impact plane. Wall vertical is always local Y.
         vec3 local=surface-sphere.xyz;
         vec3 normal=cross(dFdx(surface),dFdy(surface));
+        bool wall=medium.y!=0.;
+        if(wall){
+            local=abs(medium.y)==1.?local.zxy:local.xzy;
+            normal=abs(medium.y)==1.?normal.zxy:normal.xzy;
+            normal.y*=sign(medium.y);
+        }
         float facing=normal.y/max(1.e-9,length(normal));
         if(depth>=1. || abs(local.y)>params.x || facing<medium.x) discard;
         float co=cos(params.z), si=sin(params.z);
         vec2 q=mat2(co,-si,si,co)*local.xz/(sphere.w*vec2(params.y,1.));
-        if(max(abs(q.x),abs(q.y))>1.) discard;
+        float trace=0.;
+        if(wall && medium.z>0. && local.z<0.){
+            float down=-local.z;
+            for(int i=-1;i<=1;i++){
+                float f=float(i);
+                float len=medium.z*(.71+.26*cos(2.*f+sphere.x*5.+sphere.z*3.));
+                float x=local.x-sphere.w*(.36*f+.034*sin(7.*down+f));
+                float width=sphere.w*(.032+.029*exp(-8.*down));
+                float stem=length(vec2(x,max(0.,down-len)))-width;
+                float bead=length(vec2(x,down-len))-width*2.;
+                trace=max(trace,1.-smoothstep(-.007,.007,min(stem,bead)));
+            }
+        }
+        bool inside=max(abs(q.x),abs(q.y))<=1.;
+        if(!inside && trace<=0.) discard;
         vec4 mask=vec4(1.,1.,1.,1.-smoothstep(.77,1.,length(q)));
-        if(params.w>=0.){
+        if(inside && params.w>=0.){
             vec2 pixel=(.5+.5*q)*63.+.5;
             pixel.y+=64.*params.w;
             mask=textureLod(sprites,pixel/vec2(textureSize(sprites,0)),0.);
         }
+        mask.a=max(mask.a,trace);
         result=color*mask;
+        if(wall) result.rgb*=.74+.28*trace;
         result.a*=1.-smoothstep(.84,1.,abs(local.y)/params.x);
         return;
     }

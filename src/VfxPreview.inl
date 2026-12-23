@@ -13,8 +13,20 @@ unsigned int VfxPreview::Render(const VfxSystem &system, int w, int h, const Mat
     if (system.NeedsDepth() && (!floorProgram || !glIsProgram(floorProgram))) {
         floorProgram = vfxProgram(R"(
 uniform mat4 vp;
+uniform vec3 room, eye;
 out vec3 world;
 void main(){
+    if(gl_VertexID>=12){
+        int wall=(gl_VertexID-12)/4;
+        float side=wall%2==0?1.:-1.;
+        float u=gl_VertexID%2==0?-1.:1.;
+        float v=(gl_VertexID%4<2)?0.:1.;
+        world=room*(wall<2?vec3(side,v,u):vec3(u,v,side));
+        // Cut away the camera-side walls as the user orbits.
+        bool outside=side*(wall<2?eye.x:eye.z)>(wall<2?room.x:room.z);
+        gl_Position=outside?vec4(2.,2.,2.,1.):vp*vec4(world,1.);
+        return;
+    }
     // Five strips form a broad platform with two beveled shoulders.
     float x[6]=float[6](-18.,-.92,-.54,.54,.92,18.);
     float y[6]=float[6](0.,0.,.18,.18,0.,0.);
@@ -28,12 +40,19 @@ uniform vec3 sun;
 out vec4 result;
 void main(){
     vec3 normal=normalize(cross(dFdx(world),dFdy(world)));
-    if(normal.y<0.)normal=-normal;
-    vec2 uv=world.xz;
+    if(normal.y<-.5)normal=-normal;
+    bool wall=abs(normal.y)<.1;
+    if(wall) normal=abs(normal.x)>.5?vec3(-sign(world.x),0,0):vec3(0,0,-sign(world.z));
+    vec2 uv=wall?vec2(abs(normal.x)>.5?world.z:world.x,world.y):world.xz;
     vec2 grid=abs(fract(uv+.5)-.5)/max(fwidth(uv),vec2(.0001));
     float line=1.-smoothstep(.25,1.,min(grid.x,grid.y));
     vec3 base=vec3(.19,.24,.31)*(.45+.58*max(0.,dot(sun,normal)))+line*.043;
-    result=vec4(mix(vec3(.025,.04,.08),base,1.-smoothstep(2.,7.,length(uv))),1.);
+    if(wall){
+        float panel=smoothstep(.009,.025,min(abs(fract(uv.x+.5)-.5),abs(fract(uv.y+.5)-.5)));
+        base*=.64+.36*panel;
+        base+=vec3(.17,.21,.27)*exp(-6.*abs(world.y-3.44));
+    }
+    result=vec4(mix(vec3(.025,.04,.08),base,1.-smoothstep(2.,7.,length(world.xz))),1.);
 })");
         glGenVertexArrays(1, &floorVao);
     }
@@ -98,7 +117,13 @@ void main(){
         glUniformMatrix4fv(glGetUniformLocation(floorProgram, "vp"), 1, GL_FALSE,
                            glm::value_ptr(projection * view));
         glUniform3fv(glGetUniformLocation(floorProgram, "sun"), 1, glm::value_ptr(sun * intensity));
+        V room = system.PreviewRoom();
+        glUniform3fv(glGetUniformLocation(floorProgram, "room"), 1, glm::value_ptr(room));
+        glUniform3fv(glGetUniformLocation(floorProgram, "eye"), 1, glm::value_ptr(V(glm::inverse(view)[3])));
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 12);
+        if (room.x > 0)
+            for (int i = 0; i < 4; ++i)
+                glDrawArrays(GL_TRIANGLE_STRIP, 12 + 4 * i, 4);
         glBindTexture(GL_TEXTURE_2D, copy);
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
         glBindTexture(GL_TEXTURE_2D, tex);

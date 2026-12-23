@@ -28,6 +28,8 @@ const std::map<std::string, Specs> modules = {
       {"frequency", 1.5f, .01f, 20},
       {"speed", 1, -8, 8},
       {"octaves", 3, 1, 5}}},
+    {"roomCollider", {{"halfWidth", 2.4f, .05f, 50}, {"height", 4, .05f, 50},
+                      {"halfDepth", 2.4f, .05f, 50}, {"restitution", .45f, 0, 1}, {"killOnImpact", 0, 0, 1}}},
     {"sphereCollider",
      {{"x", 0, -20, 20},
       {"y", 1, -20, 20},
@@ -57,13 +59,14 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"density", 3, .01f, 24}, {"noiseScale", 3, .1f, 16}, {"steps", 12, 4, 32},
                       {"anisotropy", .16f, -.75f, .75f}, {"projectionDepth", .45f, .005f, 10},
                       {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
-                      {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12}};
-enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock };
+                      {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12},
+                      {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
+enum Op { Gravity, Drag, Vortex, Turbulence, Attractor, Bounce, Kill, Wind, Curl, Sphere, Limit, Flock, Room };
 const std::map<std::string, Op> opcodes = {
     {"gravity", Gravity},       {"drag", Drag},           {"vortex", Vortex},
     {"turbulence", Turbulence}, {"attractor", Attractor}, {"bounce", Bounce},
     {"killBelow", Kill},        {"wind", Wind},           {"curl", Curl},
-    {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}};
+    {"sphereCollider", Sphere}, {"speedLimit", Limit}, {"flock", Flock}, {"roomCollider", Room}};
 struct Block {
     Op op;
     float p[5]{};
@@ -75,7 +78,7 @@ struct Emitter {
     float pivotX, pivotY, aspect, ringAlignment;
     int trailSamples;
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
-    float wobble, lean, heat, flow;
+    float wobble, lean, heat, flow, dripLength, dripSpeed;
     bool alpha;
     float flockRadius = 0;
     unsigned int sequence = 0;
@@ -97,6 +100,7 @@ struct Particle {
     int emitter;
     std::array<V, 32> history;
     float angle = 0;
+    int wall = 0; // Signed inward normal, 1 for X and 2 for Z.
     int head = 0;
     int samples = 1, pending = 0;
 };
@@ -145,7 +149,7 @@ std::string VfxControls() {
                    {"events", {"birth", "death", "collision", "manual"}},
                    {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
                    {"capacity", {1, 32768}},
-                   {"emitters", {1, 16}},
+                   {"emitters", {1, 32}},
                    {"sprite", "Optional 64x64 RGBA8 image as hex, top row first. Used by quad and decal outputs."},
                    {"sizeCurve", "2..16 sorted [normalizedAge,size] keys, endpoints 0 and 1"},
                    {"gradient", "2..16 sorted [normalizedAge,r,g,b,a] keys, endpoints 0 and 1"},
@@ -253,6 +257,8 @@ struct VfxSystem::State {
     std::vector<unsigned char> atlas;
     std::vector<Emitter> emitters;
     std::vector<Particle> particles;
+    V room{0};
+    unsigned long long wallHits = 0;
     bool spatial = false;
     bool compute = false, gpu = false, hasFlock = false;
     int capacity = 0;
@@ -271,16 +277,16 @@ struct VfxSystem::State {
         auto u = glm::normalize(glm::cross(axis, std::abs(axis.y) < .95f ? V(0, 1, 0) : V(1, 0, 0)));
         return axis * y + (u * std::cos(a) + glm::cross(axis, u) * std::sin(a)) * r;
     }
-    void send(int from, const char *event, V p, V v) {
+    void send(int from, const char *event, V p, V v, int wall = 0) {
         for (int i = from + 1; i < int(emitters.size()); ++i) {
             auto &target = emitters[i];
             if (target.source == emitters[from].name && target.event == event && target.enabled) {
                 ++events;
-                spawn(i, target.count, p, v);
+                spawn(i, target.count, p, v, wall);
             }
         }
     }
-    void spawn(int i, int count, V pos = V(0), V velocity = V(0)) {
+    void spawn(int i, int count, V pos = V(0), V velocity = V(0), int wall = 0) {
         auto &e = emitters[i];
         if (!e.enabled)
             return;
@@ -318,6 +324,7 @@ struct VfxSystem::State {
             V v = launch + velocity * e.inherit + dir * (e.speed * (.72f + .28f * unit()));
             Particle particle{p, v, 0, e.life, i, {}};
             particle.angle = angle;
+            particle.wall = wall;
             particle.history[0] = p;
             particles.push_back(particle);
             ++spawned;
@@ -427,6 +434,35 @@ struct VfxSystem::State {
                         p.v *= q[0] / speed;
                     break;
                 }
+                case Room: {
+                    if (p.age >= p.life) break;
+                    // Sweep the next integration step against the four local room planes.
+                    float first = dt;
+                    int wall = 0;
+                    for (int axis : {0, 2}) {
+                        float speed = p.v[axis];
+                        if (std::abs(speed) < 1.e-7f) continue;
+                        float time = (std::copysign(q[axis], speed) - p.p[axis]) / speed;
+                        float y = p.p.y + time * p.v.y;
+                        if (time >= 0 && time <= first && y >= 0 && y <= q[1]) {
+                            first = time;
+                            wall = (speed > 0 ? -1 : 1) * (axis == 0 ? 1 : 2);
+                        }
+                    }
+                    if (wall) {
+                        V contact = p.p + first * p.v;
+                        int axis = std::abs(wall) == 1 ? 0 : 2;
+                        p.v[axis] *= -q[3];
+                        ++wallHits;
+                        send(p.emitter, "collision", contact, p.v, wall);
+                        if (q[4] >= .5f) {
+                            p.age = p.life;
+                            p.v = V(0);
+                        }
+                        p.p = contact - first * p.v;
+                    }
+                    break;
+                }
                 case Sphere: {
                     V d = p.p - point;
                     float len = glm::length(d);
@@ -519,7 +555,7 @@ void VfxSystem::Load(const std::string &text) {
         return numeric(v, spec.min, spec.max, spec.key);
     };
     auto &list = doc.at("emitters");
-    require(list.is_array() && !list.empty() && list.size() <= 16, "Expected 1 to 16 emitters");
+    require(list.is_array() && !list.empty() && list.size() <= 32, "Expected 1 to 32 emitters");
     std::set<std::string> names;
     for (auto &j : list) {
         checkFields(j,
@@ -638,6 +674,8 @@ void VfxSystem::Load(const std::string &text) {
         e.steps = std::round(f["steps"]);
         e.anisotropy = f["anisotropy"];
         e.projectionDepth = f["projectionDepth"];
+        e.dripLength = f["dripLength"];
+        e.dripSpeed = f["dripSpeed"];
         e.wobble = f["wobble"];
         e.lean = f["lean"];
         e.heat = f["heat"];
@@ -673,6 +711,10 @@ void VfxSystem::Load(const std::string &text) {
             for (auto &spec : modules.at(op))
                 b.p[k++] = read(mod, spec);
             if (mod.value("enabled", true)) {
+                if (b.op == Room && e.enabled) {
+                    s.room = V(b.p[0], b.p[1], b.p[2]);
+                    s.spatial = true;
+                }
                 if (b.op == Flock) {
                     require(!e.flockRadius, "Only one active flock module per emitter");
                     e.flockRadius = b.p[0];
@@ -686,7 +728,7 @@ void VfxSystem::Load(const std::string &text) {
     auto &layer = s.emitters.front();
     s.compute = !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
-                             [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce; });
+                             [](auto &b) { return b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
     data.swap(next);
 }
 void VfxSystem::Advance(float dt) {
@@ -713,7 +755,7 @@ void VfxSystem::Restart() {
     s.particles.clear();
     s.rng = s.seed;
     s.remainder = 0;
-    s.ticks = s.spawned = s.dropped = s.events = 0;
+    s.ticks = s.spawned = s.dropped = s.events = s.wallHits = 0;
     for (auto &e : s.emitters) {
         e.carry = 0;
         e.sequence = 0;
@@ -739,6 +781,7 @@ std::string VfxSystem::Stats() const {
                 {"capacity", s.capacity},
                 {"emitters", live},
                 {"events", s.events},
+                {"wallHits", s.wallHits},
                 {"dropped", s.dropped},
                 {"spawned", s.spawned},
                 {"ticks", s.ticks}}
@@ -809,6 +852,7 @@ result=vec4(c.rgb,c.a*a);})");
     }
 };
 } // namespace
+Vector3 VfxSystem::PreviewRoom() const { return data->room; }
 bool VfxSystem::NeedsDepth() const { return data->spatial; }
 void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
                      const VfxLighting &lighting) const {
@@ -860,7 +904,7 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
                 if (lighting.depth)
                     spatial.push_back({C(p.p, localRadius), c,
                         C(e.projectionDepth, e.aspect, e.rotation + p.age * e.spin + p.angle, float(e.sprite)),
-                        C(e.normalCutoff, 0, 0, 0)});
+                        C(e.normalCutoff, float(p.wall), std::min(e.dripLength, p.age * e.dripSpeed), 0)});
             } else {
                 spatial.push_back({C(p.p, localRadius), c, C(0, 0, 0, p.age * .12f + p.angle),
                                    C(e.density, e.noiseScale, e.steps, e.anisotropy)});
