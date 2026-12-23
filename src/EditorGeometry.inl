@@ -73,21 +73,61 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 auto &model = _registry.get<Model>(handle);
                 auto &transform = _registry.get<Transform>(handle);
                 auto *entity = model.entity ? model.entity : transform.entity;
-                auto *asset = AssetManager::GetModel(RenderModelId(handle, model));
-                if (!entity || !asset || asset->HasDeformingGeometry() || _registry.try_get<ModelAnimation>(handle))
-                    return 0;
+                const auto id = RenderModelId(handle, model);
+                if (id < 0) continue;
+                const auto &matrix = RenderMatrix(handle, transform);
+                if (candidate.cullable && BoundsOutsideFrustum(vp * matrix, candidate.minimum, candidate.maximum))
+                    continue;
+                auto *asset = AssetManager::GetModel(id);
+                if (!entity || !asset || candidate.transparent) return 0;
                 const auto index = scene->GetEntityIndex(*entity);
                 if (index < 0) return 0;
-                if (!asset->ExportStaticPrimitives(primitives, model.nodeIndex, model.applyNodeTransform))
+                const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(handle), model, *asset);
+                if (!asset->ExportInspectionPrimitives(primitives, pose, model.nodeIndex, model.applyNodeTransform))
                     return 0;
-                const auto &matrix = RenderMatrix(handle, transform);
+
+                // Replace resident overview ranges with their high-detail tiles.
+                // Drawing both surfaces causes z-fighting at tile boundaries.
+                if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !stream->tiles.empty())
+                {
+                    auto *terrain = _registry.try_get<Terrain>(handle);
+                    if (!terrain || primitives.size() != 1) return 0;
+                    auto *data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain->terrain));
+                    if (!data) return 0;
+                    stream->Update(*entity, *data, cameraPosition);
+                    auto overview = std::move(primitives.front().indices);
+                    primitives.front().indices.clear();
+                    std::vector<ModelAsset::PrimitiveBuild3D> detail;
+                    for (const auto &tile : stream->tiles)
+                    {
+                        if (BoundsOutsideFrustum(vp * matrix, tile.low, tile.high)) continue;
+                        if (tile.detail)
+                        {
+                            if (!tile.detail->ExportStaticPrimitives(detail)) return 0;
+                            for (auto &part : detail) primitives.push_back(std::move(part));
+                        }
+                        else
+                        {
+                            const size_t start = tile.range.first, end = start + tile.range.count;
+                            if (end > overview.size()) return 0;
+                            auto &indices = primitives.front().indices;
+                            indices.insert(indices.end(), overview.begin() + start, overview.begin() + end);
+                        }
+                    }
+                }
                 const auto *material = _registry.try_get<Material>(handle);
+                // Bare terrain has white vertices and no albedo. Mid-gray keeps
+                // slopes legible under the scene's sun and bloom in Solid.
+                const bool bareTerrain = _registry.try_get<Terrain>(handle) && !material;
                 for (const auto &part : primitives)
                 {
+                    if (part.indices.empty()) continue;
                     if (frame.vertices.size() + part.vertices.size() > 4000000 ||
                         frame.indices.size() + part.indices.size() > 16000000)
                         return 0;
-                    auto tint = model.color * part.baseColor;
+                    auto tint = LODColor(handle, model.color) * part.baseColor;
+                    if (bareTerrain)
+                        tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
                     if (material)
                     {
                         tint *= material->color;

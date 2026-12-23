@@ -240,30 +240,24 @@ namespace Canis
             return _terrainAssetHandle.path;
         }
 
-        inline int GetID(UUID _uuid)
+        inline auto FindAssetPath(AssetLibrary &library, const std::string &path)
         {
-            auto &assetLibrary = GetAssetLibrary();
-
-            i32 id = -1;
-
-            std::string path = GetPath(_uuid);
-
-            if (assetLibrary.assetPath.contains(path))
-                id = assetLibrary.assetPath[path];
-
-            return id;
+            auto entry = library.assetPath.find(path);
+            if (entry != library.assetPath.end())
+                return entry;
+            return library.assetPath.find(std::filesystem::path(path).lexically_normal().generic_string());
         }
 
         inline int GetID(std::string _path)
         {
-            auto &assetLibrary = GetAssetLibrary();
+            auto &library = GetAssetLibrary();
+            auto entry = FindAssetPath(library, _path);
+            return entry == library.assetPath.end() ? -1 : entry->second;
+        }
 
-            i32 id = -1;
-
-            if (assetLibrary.assetPath.contains(_path))
-                id = assetLibrary.assetPath[_path];
-
-            return id;
+        inline int GetID(UUID _uuid)
+        {
+            return GetID(GetPath(_uuid));
         }
 
         bool MoveAsset(std::string _source, std::string _target);
@@ -273,17 +267,14 @@ namespace Canis
         void Free(std::string _name)
         {
             auto &assetLibrary = GetAssetLibrary();
-            if (!Has(_name))
+            auto entry = FindAssetPath(assetLibrary, _name);
+            if (entry == assetLibrary.assetPath.end())
                 return;
 
-            int assetId = assetLibrary.assetPath[_name];
-
-            {
-                std::map<std::string, int>::iterator it;
-                it = assetLibrary.assetPath.find(_name);
-
-                assetLibrary.assetPath.erase(it);
-            }
+            // Erase the actual cache key. Indexing by a spelling that is missing
+            // would insert ID zero and could free an unrelated texture.
+            const int assetId = entry->second;
+            assetLibrary.assetPath.erase(entry);
 
             if (!assetLibrary.assets.contains(assetId))
                 return;

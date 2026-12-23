@@ -93,6 +93,20 @@ namespace Canis
              1.0f, -1.0f,  1.0f
         };
 
+        // Keep the color, shadow and inspection passes on the same animation revision.
+        const ModelAsset::Pose3D *RenderPose(const ModelAnimation *animation, const Model &model,
+                                             const ModelAsset &asset)
+        {
+            if (!animation || !animation->poseInitialized)
+                return nullptr;
+            const bool attached = animation->poseModelId == model.modelId &&
+                animation->poseGeometryRevision == asset.GetGeometryRevision();
+            const bool compatible = animation->sourceModelId >= 0 &&
+                animation->poseModelId == animation->sourceModelId &&
+                animation->pose.localNodeMatrices.size() == static_cast<size_t>(asset.GetNodeCount());
+            return attached || compatible ? &animation->pose : nullptr;
+        }
+
         struct DirectionalLightState
         {
             bool enabled = false;
@@ -1479,22 +1493,7 @@ void main()
                 continue;
             }
 
-            const ModelAsset::Pose3D *pose = nullptr;
-            if (ModelAnimation *animation = _registry.try_get<ModelAnimation>(entityHandle))
-            {
-                const bool attachedModelPose =
-                    animation->poseModelId == modelRenderer.modelId &&
-                    animation->poseGeometryRevision ==
-                        model->GetGeometryRevision();
-                const bool compatibleSourcePose =
-                    animation->sourceModelId >= 0 &&
-                    animation->poseModelId == animation->sourceModelId &&
-                    animation->pose.localNodeMatrices.size() ==
-                        static_cast<std::size_t>(model->GetNodeCount());
-                if (animation->poseInitialized &&
-                    (attachedModelPose || compatibleSourcePose))
-                    pose = &animation->pose;
-            }
+            const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(entityHandle), modelRenderer, *model);
 
             model->Draw(
                 *m_shadowShader,
@@ -2608,22 +2607,7 @@ void main()
             model->SetLightingScenarioBlend(lighting.from ? lighting.from->id : "", lighting.to ? lighting.to->id : "", lighting.blend);
             useShaderForMaterial(materialAsset);
 
-            const ModelAsset::Pose3D *pose = nullptr;
-            if (ModelAnimation *animation = _registry.try_get<ModelAnimation>(entityHandle))
-            {
-                const bool attachedModelPose =
-                    animation->poseModelId == modelRenderer.modelId &&
-                    animation->poseGeometryRevision ==
-                        model->GetGeometryRevision();
-                const bool compatibleSourcePose =
-                    animation->sourceModelId >= 0 &&
-                    animation->poseModelId == animation->sourceModelId &&
-                    animation->pose.localNodeMatrices.size() ==
-                        static_cast<std::size_t>(model->GetNodeCount());
-                if (animation->poseInitialized &&
-                    (attachedModelPose || compatibleSourcePose))
-                    pose = &animation->pose;
-            }
+            const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(entityHandle), modelRenderer, *model);
 
             Color baseColor = LODColor(entityHandle,modelRenderer.color);
             i32 overrideTextureId = -1;

@@ -434,9 +434,18 @@ namespace Canis
             glBindBufferBase(GL_UNIFORM_BUFFER, SkinningBufferBinding, m_defaultSkinPalette);
             SetBool("canisUseSkinning", false);
         }
-        for (int i = 0; i < m_numberOfAttributes; i++)
+        if (m_numberOfAttributes > 0)
         {
-            glEnableVertexAttribArray(i);
+#ifndef __EMSCRIPTEN__
+            // A core profile has no default VAO. Mesh draws bind their own
+            // configured VAO after selecting the program.
+            GLint vao = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+            if (!vao)
+                return;
+#endif
+            for (int i = 0; i < m_numberOfAttributes; ++i)
+                glEnableVertexAttribArray(i);
         }
     }
 

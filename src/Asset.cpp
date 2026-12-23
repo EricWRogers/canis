@@ -1614,8 +1614,10 @@ namespace Canis
         path = _path;
         name = root["name"].as<std::string>();
         extension = ToLower(root["extension"].as<std::string>(GetFileExtension(_path)));
-        size = root["size"].as<u64>();
-        modified = root["modified"].as<i64>();
+        // Older sidecars may omit scanner fields. Keep the UUID and let
+        // the next import refresh the file statistics.
+        size = root["size"].as<u64>(0);
+        modified = root["modified"].as<i64>(0);
         if (type == FileType::FILE_UNKNOWN && extension == "cs") type = FileType::CSHARP;
         if (type == FileType::FILE_UNKNOWN && (extension == "gltf" || extension == "glb" || extension == "obj"))
             type = FileType::MODEL;
@@ -2634,13 +2636,37 @@ namespace Canis
     {
         output.clear();
         if (HasDeformingGeometry()) return false;
-        for (const auto& source : m_primitives)
+        return ExportInspectionPrimitives(output, nullptr, nodeIndex, applyNodeTransform);
+    }
+
+    bool ModelAsset::ExportInspectionPrimitives(std::vector<PrimitiveBuild3D>& output,
+                                                const Pose3D* pose, i32 nodeIndex,
+                                                bool applyNodeTransform) const
+    {
+        output.clear();
+        if (!pose && HasDeformingGeometry())
+            pose = &m_sharedPose;
+        if (pose)
         {
+            if (pose->globalNodeMatrices.size() != m_nodes.size() ||
+                pose->skinMatricesScratch.size() != m_skins.size())
+                return false;
+            EnsureCpuSkinning(*pose);
+        }
+        for (size_t index = 0; index < m_primitives.size(); ++index)
+        {
+            const auto& source = m_primitives[index];
             if (!PrimitiveMatchesNodeFilter(source, nodeIndex)) continue;
-            if (source.dynamicVertices || source.hasSkinning || source.baseColor.a < .999f)
+            if ((source.dynamicVertices && !source.hasSkinning) || source.baseColor.a < .999f)
+                return false;
+            if (source.hasSkinning && (!pose || source.skinIndex < 0 ||
+                size_t(source.skinIndex) >= pose->skinMatricesScratch.size() ||
+                pose->skinMatricesScratch[source.skinIndex].empty() ||
+                source.skinVertices.size() != source.bindVertices.size() ||
+                pose->skinnedVertices[index].size() != source.bindVertices.size()))
                 return false;
             PrimitiveBuild3D primitive;
-            primitive.vertices = source.bindVertices;
+            primitive.vertices = source.hasSkinning ? pose->skinnedVertices[index] : source.bindVertices;
             primitive.indices = source.indices;
             primitive.materialSlot = source.materialSlot;
             primitive.textureId = source.textureId;
@@ -2650,10 +2676,13 @@ namespace Canis
             primitive.normalTextureId = source.normalTextureId;
             primitive.emissionTextureId = source.emissionTextureId;
             primitive.emissionFactor = source.emissionFactor;
-            if ((nodeIndex < 0 || applyNodeTransform) && source.nodeIndex >= 0 &&
+            // Joint palettes include the mesh transform. Only rigid parts need
+            // a node transform, including rigid attachments on an animated rig.
+            if (!source.hasSkinning && (nodeIndex < 0 || applyNodeTransform) && source.nodeIndex >= 0 &&
                 source.nodeIndex < static_cast<i32>(m_nodes.size()))
             {
-                const auto& matrix = m_nodes[source.nodeIndex].globalMatrix;
+                const auto& matrix = pose ? pose->globalNodeMatrices[source.nodeIndex]
+                                          : m_nodes[source.nodeIndex].globalMatrix;
                 const float determinant = glm::determinant(glm::mat3(matrix));
                 if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
                     return false;

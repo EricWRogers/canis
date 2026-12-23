@@ -7,8 +7,8 @@ namespace Canis
     inline GLint TextureSamplerBinding(GLuint unit)
     {
         GLint binding = 0;
-#if defined(__EMSCRIPTEN__)
-        // WebGL 2 exposes SAMPLER_BINDING through getParameter on the active unit.
+#if defined(__EMSCRIPTEN__) || defined(__APPLE__)
+        // WebGL 2 and macOS OpenGL 4.1 query the active texture unit.
         GLint active = 0;
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
         glActiveTexture(GL_TEXTURE0 + unit);
