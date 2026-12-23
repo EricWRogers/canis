@@ -46,80 +46,162 @@ struct VfxEditor::State : GE::Delegate {
         }
     }
     J &nodes() { return doc["emitters"]; }
-    ImVec2 pos(size_t i) {
-        auto &n = nodes()[i];
-        if (!n.contains("editorPosition"))
-            return {float(i % 3) * 340, float(i / 3) * 310};
-        return {n["editorPosition"][0].get<float>(), n["editorPosition"][1].get<float>()};
+    // The final canvas node represents the system clock and manual triggers.
+    // It is never serialized as an emitter or included in simulation indices.
+    std::vector<ImVec2> positions;
+    bool systemSelected = false;
+    J live;
+    string tooltip;
+    bool AllowedLink(size_t to, size_t from) override {
+        return to < nodes().size() && (from == nodes().size() || from < to);
     }
-    bool AllowedLink(size_t to, size_t from) override { return from < to; }
     void SelectNode(size_t i, bool on) override {
-        if (on)
-            selected = i;
+        if (on) {
+            systemSelected = i == nodes().size();
+            if (!systemSelected)
+                selected = i;
+        }
     }
     void MoveSelectedNodes(ImVec2 delta) override {
-        auto p = pos(selected);
+        if (systemSelected)
+            return;
+        auto p = positions[selected];
         nodes()[selected]["editorPosition"] = {p.x + delta.x, p.y + delta.y};
     }
     const char *outputs[3] = {"birth", "death", "collision"};
     const char *inputs[1] = {"spawn"};
+    const char *triggers[2] = {"Timeline", "Manual"};
     void AddLink(size_t a, size_t slot, size_t b, size_t) override {
-        if (a < b && slot < 3) {
+        if (!AllowedLink(b, a))
+            return;
+        if (a == nodes().size()) {
+            disconnect(nodes()[b]);
+            if (slot == 1)
+                nodes()[b]["event"] = "manual";
+        } else if (slot < 3) {
             nodes()[b]["source"] = nodes()[a]["name"];
             nodes()[b]["event"] = outputs[slot];
         }
+        fit = GE::Fit_AllNodes;
+        selected = b;
+        systemSelected = false;
     }
     void disconnect(J &n) {
+        fit = GE::Fit_AllNodes;
         n.erase("source");
         n.erase("event");
     }
-    void DelLink(size_t i) override { disconnect(nodes()[links.at(i).mOutputNodeIndex]); }
+    // Every layer has exactly one trigger. Keep its old trigger during a
+    // drag so cancelling does not restart playback or move the target.
+    void DelLink(size_t) override {}
     void RightClick(size_t i, size_t, size_t) override {
-        if (i < nodes().size())
-            selected = i;
+        if (i <= nodes().size())
+            SelectNode(i, true);
     }
-    const size_t GetTemplateCount() override { return 1; }
-    const GE::Template GetTemplate(size_t) override {
-        return {0xff846027, 0xff39291e, 0xff473425, 1, inputs, nullptr, 3, outputs, nullptr};
+    void SelectLink(size_t i) override { SelectNode(links.at(i).mOutputNodeIndex, true); }
+    bool IsLinkSelected(size_t i) const override {
+        return !systemSelected && links.at(i).mOutputNodeIndex == selected;
     }
-    const size_t GetNodeCount() override { return nodes().size(); }
+    const size_t GetTemplateCount() override { return 2; }
+    const GE::Template GetTemplate(size_t i) override {
+        if (i == 1)
+            return {IM_COL32(39, 139, 119, 255),
+                    0xff39291e,
+                    0xff473425,
+                    0,
+                    nullptr,
+                    nullptr,
+                    2,
+                    triggers,
+                    nullptr};
+        return {IM_COL32(44, 104, 153, 255), 0xff39291e, 0xff473425, 1, inputs, nullptr, 3, outputs, nullptr};
+    }
+    const size_t GetNodeCount() override { return nodes().size() + 1; }
     const GE::Node GetNode(size_t i) override {
-        auto &n = nodes()[i];
-        auto p = pos(i);
-        return {n["name"].get_ref<const string &>().c_str(),
+        auto p = positions[i];
+        if (i == nodes().size())
+            return {"System", 1, {p, {p.x + 141, p.y + 115}}, systemSelected};
+        return {nodes()[i]["name"].get_ref<const string &>().c_str(),
                 0,
-                {p, {p.x + 204, p.y + 151 + 21 * n.value("modules", J::array()).size()}},
-                selected == i};
+                {p, {p.x + 245, p.y + 131}},
+                !systemSelected && selected == i};
+    }
+    const char *GetNodeTitleTooltip(size_t i) override {
+        if (i == nodes().size())
+            return "Timeline runs automatically. Manual waits for Trigger.";
+        auto &n = nodes()[i];
+        tooltip = triggerLabel(n) + "  >  " + n.at("name").get<string>() + "\n";
+        tooltip += n.value("shape", "point");
+        if (n.contains("modules"))
+            for (auto &m : n["modules"])
+                if (m.value("enabled", true))
+                    tooltip += "  >  " + m.at("op").get<string>();
+        tooltip += "  >  " + n.value("renderer", "glow");
+        return tooltip.c_str();
     }
     const size_t GetLinkCount() override { return links.size(); }
     const GE::Link GetLink(size_t i) override { return links.at(i); }
     void CustomDraw(ImDrawList *d, ImRect r, size_t i, float z) override {
+        if (i == nodes().size() || z < .3f)
+            return;
         auto &n = nodes()[i];
-        float y = r.Min.y;
-        auto line = [&](string s, ImU32 c = 0xffefe6db) {
-            d->AddText(ui::GetFont(), 16 * z, {r.Min.x + 7 * z, y}, c, s.c_str());
-            y += 21 * z;
+        float y = r.Min.y + 8 * z;
+        auto line = [&](string text, ImU32 color) {
+            d->AddText(ui::GetFont(), 16 * z, {r.Min.x + 10 * z, y}, color, text.c_str());
+            y += 24 * z;
         };
-        line("Spawn    " + n.value("event", "timeline"), 0xffb3e583);
-        line("Init         " + n.value("shape", "point"));
-        line("Update", 0xffebbd7b);
-        for (auto &m : n.value("modules", J::array()))
-            line("    " + m.at("op").get<string>(), m.value("enabled", true) ? 0xffefe6db : 0xff887766);
-        line("Output   " + n.value("renderer", "glow"), 0xffdaa6ed);
+        line(n.value("shape", "point"), 0xffefe6db);
+        line(n.value("renderer", "glow"), 0xffdaa6ed);
+        line(n.value("enabled", true) ? std::to_string(live.value(n["name"].get<string>(), 0)) + " live"
+                                      : "Disabled",
+             0xffb3e583);
+    }
+    string triggerLabel(const J &n) {
+        string event = n.value("event", "");
+        if (event.empty())
+            return "Timeline";
+        if (event == "manual")
+            return "Manual";
+        return n.value("source", "") + " / " + event;
     }
     void canvas() {
         links.clear();
-        for (size_t i = 0; i < nodes().size(); ++i)
+        const auto count = nodes().size();
+        positions.resize(count + 1);
+        std::vector<size_t> depth(count), rows(count), heights(count);
+        for (size_t i = 0; i < count; ++i) {
+            auto &n = nodes()[i];
+            size_t from = count, slot = n.value("event", "") == "manual" ? 1 : 0;
             for (size_t k = 0; k < i; ++k)
-                if (nodes()[i].value("source", "") == nodes()[k]["name"])
+                if (n.value("source", "") == nodes()[k]["name"]) {
+                    from = k;
+                    depth[i] = depth[k] + 1;
                     for (size_t j = 0; j < 3; ++j)
-                        if (nodes()[i].value("event", "") == outputs[j])
-                            links.push_back({k, j, i, 0});
+                        if (n.value("event", "") == outputs[j])
+                            slot = j;
+                    break;
+                }
+            rows[i] = heights[depth[i]]++;
+            links.push_back({from, slot, i, 0});
+        }
+        float left = 0;
+        for (size_t i = 0; i < count; ++i) {
+            auto &n = nodes()[i];
+            positions[i] = {float(depth[i]) * 351, (float(rows[i]) - .5f * (heights[depth[i]] - 1)) * 169};
+            if (n.contains("editorPosition"))
+                positions[i] = {n["editorPosition"][0].get<float>(), n["editorPosition"][1].get<float>()};
+            left = std::min(left, positions[i].x);
+        }
+        positions[count] = {left - 245, 8};
         GE::Options options;
         options.mAllowQuadSelection = false;
-        options.mDrawIONameInsideNode = false;
+        options.mDrawIONameInsideNode = true;
+        options.mDrawIONameOnHover = false;
+        options.mLinksSelectable = true;
         options.mDrawLinkArrows = true;
-        options.mLineThickness = 3;
+        if (count <= 5)
+            options.mMinimap = {{0, 0}, {0, 0}};
+        options.mLineThickness = 2.25f;
         options.mBackgroundColor = IM_COL32(23, 31, 44, 255);
         options.mSelectedNodeBorderColor = IM_COL32(84, 222, 198, 255);
         options.mDefaultSlotColor = IM_COL32(144, 195, 220, 255);
@@ -295,6 +377,20 @@ struct VfxEditor::State : GE::Delegate {
         ui::PopID();
     }
     void inspector() {
+        if (systemSelected) {
+            ui::SeparatorText("System triggers");
+            ui::TextWrapped("Timeline starts layers automatically using their rate, "
+                            "burst and delay. Manual layers wait for Trigger.");
+            ui::TextWrapped("Drag a trigger to a spawn pin, or pick a layer below to "
+                            "edit its settings.");
+            for (size_t i = 0; i < nodes().size(); ++i) {
+                auto &item = nodes()[i];
+                if (ui::Selectable(item.at("name").get_ref<const string &>().c_str()))
+                    SelectNode(i, true);
+                ui::TextDisabled("  %s", triggerLabel(item).c_str());
+            }
+            return;
+        }
         auto &a = nodes();
         auto &n = a[selected];
         ui::PushItemWidth(-125);
@@ -375,8 +471,7 @@ struct VfxEditor::State : GE::Delegate {
                 scalar(n, k, schema["fields"][k]);
         };
         if (ui::CollapsingHeader("Spawn", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (ui::BeginCombo("Trigger",
-                               (n.value("source", "") + " " + n.value("event", "timeline")).c_str())) {
+            if (ui::BeginCombo("Trigger", triggerLabel(n).c_str())) {
                 if (ui::Selectable("Timeline"))
                     disconnect(n);
                 if (ui::Selectable("Manual")) {
@@ -492,6 +587,7 @@ void VfxEditor::Open(const string &text) {
     s.doc = J::parse(text);
     if (!s.doc.contains("parameters"))
         s.doc["parameters"] = J::object();
+    s.systemSelected = false;
     s.selected = 0;
     s.fit = GE::Fit_AllNodes;
     s.undo.clear();
@@ -509,6 +605,7 @@ void VfxEditor::Replace(const string &text) {
     s.undo.push_back(s.doc);
     s.redo.clear();
     s.doc = std::move(next);
+    s.systemSelected = false;
     s.selected = 0;
     s.fit = GE::Fit_AllNodes;
     s.error.clear();
@@ -524,6 +621,7 @@ void VfxEditor::Draw() {
         for (string k : s.schema["presets"])
             if (ui::Selectable(k.c_str())) {
                 s.doc = J::parse(VfxPreset(k));
+                s.systemSelected = false;
                 s.selected = 0;
                 s.fit = GE::Fit_AllNodes;
             }
@@ -536,7 +634,9 @@ void VfxEditor::Draw() {
             b.push_back(s.doc);
             s.doc = a.back();
             a.pop_back();
+            s.systemSelected = false;
             s.selected = 0;
+            s.fit = GE::Fit_AllNodes;
             history = true;
         }
         ui::EndDisabled();
@@ -593,12 +693,27 @@ void VfxEditor::Draw() {
     ui::EndChild();
     ui::SameLine();
     ui::BeginChild("network", {size.x * .37f, 0}, ImGuiChildFlags_Borders);
-    ui::TextDisabled("EVENTS   /   Connect to a later emitter");
+    ui::TextWrapped("Timeline runs layers in parallel. Drag birth, death or "
+                    "collision to a later spawn pin to chain them.");
     if (ui::Button("+ Emitter") && s.nodes().size() < 16) {
         s.nodes().push_back({{"name", s.uniqueName()}, {"modules", J::array()}});
+        s.systemSelected = false;
         s.selected = s.nodes().size() - 1;
         s.fit = GE::Fit_AllNodes;
     }
+    ui::SameLine();
+    if (ui::Button("Arrange")) {
+        for (auto &n : s.nodes())
+            n.erase("editorPosition");
+        s.fit = GE::Fit_AllNodes;
+    }
+    if (!s.systemSelected) {
+        auto &n = s.nodes()[s.selected];
+        ui::TextWrapped("%s  >  %s", s.triggerLabel(n).c_str(),
+                        n.at("name").get_ref<const string &>().c_str());
+    } else
+        ui::TextUnformatted("System triggers");
+    s.live = std::move(stats["emitters"]);
     s.canvas();
     ui::EndChild();
     ui::SameLine();
@@ -628,6 +743,7 @@ void VfxEditor::Draw() {
         } catch (std::exception &e) {
             s.error = e.what();
             s.doc = before;
+            s.systemSelected = false;
             s.selected = 0;
         }
     }

@@ -102,10 +102,10 @@ namespace Canis::EditorUI
                 line(5, 3.5f, 11, 6.5f);
             break;
         case Icon::Reload:
-            draw->PathArcTo(p(8, 8), size * .35f, -.6f, 4.25f);
+            draw->PathArcTo(p(8, 8), size * .35f, .18f, 5.71f, 32);
             draw->PathStroke(color, 0, stroke);
-            line(9, 5, 14, 5);
-            line(14, 5, 14, 1);
+            line(9, 5.5f, 13.5f, 5.5f);
+            line(13.5f, 5.5f, 13.5f, 1);
             break;
         case Icon::Windows:
             box(1, 2, 15, 14);
