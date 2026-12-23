@@ -69,6 +69,87 @@ static bool checkLighting(ViewportFrame frame)
     return red() == point;
 }
 
+static bool checkMaterials(ViewportFrame frame)
+{
+    auto &camera = frame.camera;
+    camera.eyeSpacing[3] = 0;
+    for (int c = 0; c < 3; ++c)
+    {
+        camera.sun[c] = 0;
+        camera.ambient[c] = 1;
+    }
+    for (auto &v : frame.vertices)
+    {
+        v.normal[2] = 1;
+        v.color[0] = v.color[1] = v.color[2] = 1;
+        v.uv[0] = v.position[0] * .5f + .5f;
+        v.uv[1] = v.position[1] * .5f + .5f;
+    }
+    auto image = [](const uint8_t *rgba, unsigned width = 1) {
+        ImageSettings settings;
+        settings.filter = Filter::Point;
+        return uploadMaterialImage(editorDevice(), width, 1, rgba, settings);
+    };
+    const uint8_t stripe[] = {255,0,0,255, 0,255,0,0, 0,255,0,255};
+    const uint8_t blue[] = {0,0,255,255};
+    const uint8_t black[] = {0,0,0,255};
+    frame.materials.resize(2);
+    frame.materials[0][0] = image(blue);
+    frame.materials[1][0] = image(stripe, 3);
+    frame.indices = {3,4,5,0,1,2};
+    frame.opaqueParts = {{0,3,true,0}};
+    frame.alpha = {{3,3,false,1}};
+    std::vector<unsigned char> pixels(64 * 64 * 4);
+    auto render = [&]() {
+        auto view = drawViewport(true,64,64,frame);
+        return view && captureEditor(nullptr,view,64,64,pixels.data());
+    };
+    auto at = [&](int x, int c) { return pixels[(30 * 64 + x) * 4 + c]; };
+    if (!frame.materials[1][0]->translucent || !render() || at(20,0)<210 || at(32,2)<210 ||
+        at(44,1)<210 || pickViewport(32,33)!=23 || pickViewport(20,33)!=17) return false;
+
+    // Replacing a slot must leave no stale bindings in the next frame.
+    frame.alpha.front().depthWrite = true;
+    frame.materials[1][0] = image(black);
+    frame.materials[1][5] = image(blue);
+    for (auto &v : frame.vertices) v.emission[2] = 1;
+    if (!render() || at(32,2)<210 || pickViewport(32,33)!=17) return false;
+    frame.materials[1][5] = image(black);
+    if (!render() || at(32,2)>2) return false;
+    for (auto &v : frame.vertices) v.emission[2] = 0;
+    camera.sun[0] = 1;
+    frame.materials[1][2] = image(black);
+    if (!render() || at(32,0)>2) return false;
+    frame.materials[1][2].reset();
+    if (!render() || at(32,0)<100) return false;
+    const uint8_t tangent[] = {255,128,128,255};
+    frame.materials[1][1] = image(tangent);
+    for (auto &v : frame.vertices) v.normalScale = 1;
+    if (!render() || at(32,0) >= 10) return false;
+
+    // Select the blue channel of a packed roughness map. Both the roughness
+    // and metallic textures must attenuate this white diffuse surface.
+    frame.materials[1][0].reset();
+    frame.materials[1][1].reset();
+    frame.materials[1][2] = image(black);
+    frame.materials[1][3] = image(blue);
+    frame.materials[1][4] = image(black);
+    camera.ambient[0] = 0;
+    for (auto &v : frame.vertices)
+    {
+        v.normalScale = 0;
+        v.surface[0] = v.surface[2] = 1;
+    }
+    if (!render()) return false;
+    const int smooth = at(32, 0);
+    for (auto &v : frame.vertices) v.surface[3] = 2;
+    if (!render()) return false;
+    const int rough = at(32, 0);
+    const uint8_t red[] = {255, 0, 0, 255};
+    frame.materials[1][4] = image(red);
+    return render() && smooth > rough + 5 && rough > at(32, 0) + 5;
+}
+
 static bool checkLayers(ViewportFrame frame)
 {
     frame.camera.eyeSpacing[3] = 0;
@@ -240,6 +321,8 @@ int main(int, char **)
             return 8;
         if (i == 2 && !checkLighting(frame))
             return 9;
+        if (i == 3 && !checkMaterials(frame))
+            return 10;
     }
     std::printf("WebGPU editor presented=%d resizes=2 GLcontext=%d\n", presented,
                 SDL_GL_GetCurrentContext() != nullptr);

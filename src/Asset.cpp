@@ -1,4 +1,8 @@
 #include <Canis/Asset.hpp>
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
+#endif
 #include <Canis/CombineModel.hpp>
 #include <Canis/RenderMetrics.hpp>
 #include <Canis/SkinningGLSL.hpp>
@@ -937,6 +941,7 @@ namespace Canis
         // Keep the GL name: sprite handles and material slots cache that name.
         m_path = path;
         m_importSettings = settings;
+        m_inspectionImage.reset();
         return true;
     }
 
@@ -947,8 +952,41 @@ namespace Canis
         return LoadDecoded(_path, DecodeTextureOnRenderThread(_path));
     }
 
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+    std::shared_ptr<WebGPU::MaterialImage> TextureAsset::GetInspectionImage()
+    {
+        auto device = WebGPU::editorDevice();
+        if (!device) return {};
+        if (m_inspectionImage && m_inspectionImage->device == device) return m_inspectionImage;
+        // Decode lazily so ordinary editor sessions do not retain CPU copies
+        // or duplicate the project's texture library on the GPU.
+        auto image = DecodeTextureOnRenderThread(m_path);
+        if (image.pixels.empty()) return {};
+        if (m_importSettings.alphaBleed) ApplyTextureAlphaBleed(image);
+        auto wrap = [](TextureWrap value) {
+            if (value == TextureWrap::Clamp) return WebGPU::Address::Clamp;
+            if (value == TextureWrap::Mirror) return WebGPU::Address::Mirror;
+            return WebGPU::Address::Repeat;
+        };
+        WebGPU::ImageSettings settings;
+        settings.u = wrap(m_importSettings.wrapU);
+        settings.v = wrap(m_importSettings.wrapV);
+        settings.mips = m_importSettings.mipmaps;
+        switch (m_importSettings.filter)
+        {
+        case TextureFilter::Point: settings.filter = WebGPU::Filter::Point; break;
+        case TextureFilter::Bilinear: settings.filter = WebGPU::Filter::Bilinear; break;
+        case TextureFilter::Trilinear: settings.filter = WebGPU::Filter::Trilinear; break;
+        default: break;
+        }
+        m_inspectionImage = WebGPU::uploadMaterialImage(device, image.width, image.height, image.pixels.data(), settings);
+        return m_inspectionImage;
+    }
+#endif
+
     bool TextureAsset::Free()
     {
+        m_inspectionImage.reset();
         if (m_texture.id != 0)
             glDeleteTextures(1, &m_texture.id);
         m_texture = {};

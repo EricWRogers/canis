@@ -1,5 +1,6 @@
 #pragma once
 #include "Renderer.hpp"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -7,11 +8,37 @@
 
 namespace Canis::WebGPU
 {
+// Imported once per asset and shared by Scene and Game. A reload replaces
+// the shared image, leaving any already encoded frame alive until submission.
+struct MaterialImage
+{
+    WGPUTextureView view{};
+    WGPUSampler sampler{};
+    WGPUDevice device{};
+    bool translucent = false;
+    MaterialImage() = default;
+    MaterialImage(const MaterialImage &) = delete;
+    MaterialImage &operator=(const MaterialImage &) = delete;
+    ~MaterialImage();
+};
+enum class Address { Repeat, Clamp, Mirror };
+enum class Filter { Legacy, Point, Bilinear, Trilinear };
+struct ImageSettings
+{
+    Address u = Address::Repeat, v = Address::Repeat;
+    Filter filter = Filter::Legacy;
+    bool mips = true;
+};
+std::shared_ptr<MaterialImage> uploadMaterialImage(WGPUDevice, unsigned, unsigned,
+                                                    const uint8_t *, ImageSettings = {});
+using Maps = std::array<std::shared_ptr<MaterialImage>, 6>; // color, normal, specular, roughness, metal, emission
 struct ViewportVertex
 {
     float position[3], color[3];
     uint32_t id;
     float alpha = 1;
+    float uv[2]{}, normal[3]{}, surface[4]{.5f, .5f, 0, 0};
+    float emission[3]{}, normalScale = 0;
 };
 struct ViewportLight
 {
@@ -36,7 +63,9 @@ struct ViewportFrame
     // occupy the tail of the vertex buffer and never write selection IDs.
     std::vector<uint32_t> indices;
     std::vector<uint32_t> shadowIndices;
-    struct AlphaBatch { uint32_t first, count; bool depthWrite; };
+    std::vector<Maps> materials;
+    struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; };
+    std::vector<AlphaBatch> opaqueParts;
     std::vector<AlphaBatch> alpha;
     uint32_t depthLineVertices = 0, overlayVertices = 0;
 };
@@ -47,10 +76,11 @@ class EditorViewport
     std::unique_ptr<Renderer> post;
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, Material, MaterialAlpha, MaterialDepth, PassCount };
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
+    std::shared_ptr<MaterialImage> white;
     WGPUTexture shadowMap{};
     WGPUTextureView shadowArray{}, slices[2]{};
     uint32_t mapSize{}, layers{};
