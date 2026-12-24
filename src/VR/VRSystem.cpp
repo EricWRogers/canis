@@ -208,7 +208,10 @@ namespace Canis::VR
                 GPU::fade = m->fadeOpacity;
                 if (m->backend)
                     m->backend->RenderEnd(m->state, [&](const Eye &eye, const Matrix4 &view, unsigned fb) {
-                        struct Reset { ~Reset() { GPU::useRates = false; } } reset;
+                        struct Reset { ~Reset() { GPU::useRates = GPU::allowStereo = GPU::rateCapable = false; } } reset;
+                        const auto &pair = m->state.eyes;
+                        GPU::allowStereo = pair[0].width == pair[1].width && pair[0].height == pair[1].height;
+                        GPU::rateCapable = m->ratesAvailable;
                         GPU::useRates = false;
                         if (m->ratesAvailable)
                         {
@@ -232,6 +235,8 @@ namespace Canis::VR
                                 std::clog << "OpenXR gaze unavailable, restoring full rate until valid\n";
                             }
                             GPU::useRates = !tracked || valid || !m->receivedGaze;
+                            GPU::otherX = valid ? right.x : .5f;
+                            GPU::otherY = valid ? 1.f - right.y : .5f;
                             GPU::centerX = center.x;
                             GPU::centerY = 1.f - center.y;
                         }

@@ -22,6 +22,7 @@ WGPUTexture texture{};
 WGPURenderPipeline preview{}, headset{};
 WGPUQueue queue{};
 WGPUBuffer fadeBuffer{};
+WGPUSampler linearSampler{};
 unsigned width{}, height{};
 
 WGPURenderPipeline Pipeline(WGPUTextureFormat format, bool srgb)
@@ -37,9 +38,9 @@ struct Vertex { @builtin(position) p: vec4f, @location(0) uv: vec2f }
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> brightness: f32;
+@group(0) @binding(2) var linearSampler: sampler;
 fn sampleEye(uv: vec2f) -> vec3f {
-    let size = textureDimensions(source);
-    return textureLoad(source, min(vec2u(uv * vec2f(size)), size - 1u), 0).rgb * brightness;
+    return textureSampleLevel(source, linearSampler, uv, 0.).rgb * brightness;
 }
 @fragment fn preview(v: Vertex) -> @location(0) vec4f { return vec4f(sampleEye(v.uv), 1); }
 @fragment fn headset(v: Vertex) -> @location(0) vec4f {
@@ -71,14 +72,16 @@ fn sampleEye(uv: vec2f) -> vec3f {
 void Draw(WGPUCommandEncoder encoder, WGPURenderPipeline pipeline, WGPUTextureView output,
           WGPUTextureView source, unsigned index, bool spectator)
 {
-    WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    WGPUBindGroupEntry entries[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
     entries[0].textureView = source;
     entries[1].binding = 1;
     entries[1].buffer = fadeBuffer;
     entries[1].size = sizeof(float);
     WGPUBindGroupDescriptor bindings = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bindings.layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
-    bindings.entryCount = 2;
+    entries[2].binding = 2;
+    entries[2].sampler = linearSampler;
+    bindings.entryCount = 3;
     bindings.entries = entries;
     auto group = wgpuDeviceCreateBindGroup(WebGPU::editorDevice(), &bindings);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -119,6 +122,9 @@ void Start(unsigned w, unsigned h)
     buffer.size = sizeof(float);
     buffer.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     fadeBuffer = wgpuDeviceCreateBuffer(device, &buffer);
+    WGPUSamplerDescriptor sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    sampler.minFilter = sampler.magFilter = WGPUFilterMode_Linear;
+    linearSampler = wgpuDeviceCreateSampler(device, &sampler);
     preview = Pipeline(desc.format, false);
 }
 
@@ -154,6 +160,8 @@ void Stop()
         wgpuTextureViewRelease(reinterpret_cast<WGPUTextureView>(mirror));
     if (texture)
         wgpuTextureRelease(texture);
+    if (linearSampler) wgpuSamplerRelease(linearSampler);
+    linearSampler = nullptr;
     if (fadeBuffer)
         wgpuBufferRelease(fadeBuffer);
     if (queue)

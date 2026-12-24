@@ -67,7 +67,16 @@ fn CanisProbeLighting(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,f0:vec3f,di
         let a=textureSampleLevel(probeMaps,probeSampler,dir,i32(camera.probeInfo.y)+i,lod).rgb;
         let z=textureSampleLevel(probeMaps,probeSampler,dir,i32(camera.probeInfo.z)+i,lod).rgb;
         var sh=vec3f(0);
-        for(var j=0;j<9;j++) {sh+=probe.sh[j].xyz*b[j];}
+        // Constant indices keep the SH basis out of decorated SPIR-V function arrays.
+        sh+=camera.probes[i].sh[0].xyz*b[0];
+        sh+=camera.probes[i].sh[1].xyz*b[1];
+        sh+=camera.probes[i].sh[2].xyz*b[2];
+        sh+=camera.probes[i].sh[3].xyz*b[3];
+        sh+=camera.probes[i].sh[4].xyz*b[4];
+        sh+=camera.probes[i].sh[5].xyz*b[5];
+        sh+=camera.probes[i].sh[6].xyz*b[6];
+        sh+=camera.probes[i].sh[7].xyz*b[7];
+        sh+=camera.probes[i].sh[8].xyz*b[8];
         c+=weight*(max(sh,vec3f(0))*base*(1.-fresnel)*diffuse*probe.params.y+
             mix(a,z,camera.probeInfo.w)*fresnel*probe.params.z);
         total+=weight;

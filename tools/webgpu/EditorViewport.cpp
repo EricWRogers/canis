@@ -1,7 +1,8 @@
 #include "EditorViewport.hpp"
-#include "FoveatedRegions.hpp"
+#include <cstdlib>
 #ifdef CANIS_XR_VULKAN
-extern "C" uint32_t canis_vrs_regions(const void *);
+extern "C" uint32_t canis_xr_pass(bool, bool, const float *);
+extern "C" bool canis_multiview_supported(WGPUDevice);
 #endif
 #include "EditorPostShader.hpp"
 #include <algorithm>
@@ -278,12 +279,12 @@ fn localLighting(v:Vertex,normal:vec3f,view:vec3f,base:vec3f,params:vec3f,materi
 )WGSL"
 #include "EditorSurface.wgsl.inl"
 R"WGSL(
-fn mappedNormal(v:Vertex)->vec3f {
+fn mappedNormal(v:Vertex,uvOverride:vec2f)->vec3f {
     let dx = dpdx(v.world);
     let dy = dpdy(v.world);
-    let a = dpdx(v.uv);
-    let b = dpdy(v.uv);
-    let sampled = textureSample(normalMap,normalSampler,v.uv).xyz*2.-1.;
+    let a = dpdx(uvOverride);
+    let b = dpdy(uvOverride);
+    let sampled = textureSample(normalMap,normalSampler,uvOverride).xyz*2.-1.;
     var n = normalize(cross(dy,dx));
     if (dot(v.normal,v.normal) > .000001) { n = normalize(v.normal); }
     let det = a.x*b.y-a.y*b.x;
@@ -302,23 +303,22 @@ fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f
     return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
 }
 fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
-    var v = input;
-    v.uv = uvOverride;
-    let texel = textureSample(baseMap,baseSampler,v.uv);
+    let v = input;
+    let texel = textureSample(baseMap,baseSampler,uvOverride);
     var base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
-    var n = mappedNormal(v);
+    var n = mappedNormal(v,uvOverride);
     let view = normalize(camera.eyeSpacing.xyz-v.world);
     let sun = -camera.light.xyz;
-    let packed = textureSample(roughnessMap,roughnessSampler,v.uv);
+    let packed = textureSample(roughnessMap,roughnessSampler,uvOverride);
     let roughness = packed[u32(round(v.surface.w))];
     let ao = select(1.,packed.a,packedAO);
-    let spec = textureSample(specularMap,specularSampler,v.uv).r;
-    let metal = textureSample(metalMap,metalSampler,v.uv).r;
+    let spec = textureSample(specularMap,specularSampler,uvOverride).r;
+    let metal = textureSample(metalMap,metalSampler,uvOverride).r;
     var params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
     // Painted terrain uses the six material slots for weights and four
     // independently filtered layer textures. The fourth weight is not opacity.
     if (v.object.w < -.5) {
-        let uv = v.uv;
+        let uv = uvOverride;
         let a = textureSample(normalMap,normalSampler,uv).rgb;
         let b = textureSample(specularMap,specularSampler,uv).rgb;
         let c = textureSample(roughnessMap,roughnessSampler,uv).rgb;
@@ -328,7 +328,7 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
         base = pow(max((a*weights.x+b*weights.y+c*weights.z+d*weights.w)*v.color,vec3f(0)),vec3f(2.2));
         params = saturate(v.surface.xyz);
     }
-    let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,v.uv).rgb,vec3f(2.2));
+    let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,uvOverride).rgb,vec3f(2.2));
     let baked = v.baked.w > .5;
     let indirect = select(camera.ambient.xyz, max(v.baked.rgb,vec3f(0)), baked);
     if (v.weatherSurface>.5 && camera.weather.x>=0.) {
@@ -585,7 +585,7 @@ void EditorViewport::init(WGPUDevice d)
     device = d;
     queue = wgpuDeviceGetQueue(device);
     WGPUBufferDescriptor b = WGPU_BUFFER_DESCRIPTOR_INIT;
-    b.size = sizeof(ViewportCamera);
+    b.size = sizeof(ViewportCamera) * (multiview ? 2 : 1);
     b.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     uniform = wgpuDeviceCreateBuffer(device, &b);
 }
@@ -632,6 +632,23 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
     needsColor = cases.find("sgSceneColor(") != std::string::npos;
     needsDepth = cases.find("sgSceneDepthDifference(") != std::string::npos;
     code.insert(code.find("// CANIS_SURFACE_CASES"), cases);
+    if (multiview)
+    {
+        // Include graph-generated expressions in camera selection. The shadow
+        // entry uses camera zero because both eyes share the light-space fit.
+        const std::string declaration = "var<uniform> camera:Camera;";
+        code.replace(code.find(declaration), declaration.size(),
+                     "var<uniform> cameras:array<Camera,2>; var<private> eyeIndex:u32;");
+        for (size_t i = 0; (i = code.find("camera.", i)) != std::string::npos; )
+            code.replace(i, 7, "cameras[eyeIndex].");
+        for (auto name : {"model", "plain", "skyVertex", "skyColor", "materialShade", "shade", "lineColor", "plane", "ground"})
+        {
+            const std::string entry = std::string("fn ") + name + "(";
+            const auto start = code.find(entry);
+            code.insert(start + entry.size(), "@builtin(view_index) eyeId:u32,");
+            code.insert(code.find('{', start) + 1, "eyeIndex=eyeId;");
+        }
+    }
     wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
     WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
     src.code = {code.data(), code.size()};
@@ -718,7 +735,13 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
             z.depthBias = 1;
             z.depthBiasSlopeScale = 1.1f;
         }
+#ifdef CANIS_XR_VULKAN
+        if (xrChild && pass != Shadow) canis_xr_pass(multiview, ratePass, nullptr);
+#endif
         pipelines[pass] = wgpuDeviceCreateRenderPipeline(device, &desc);
+#ifdef CANIS_XR_VULKAN
+        if (xrChild) canis_xr_pass(false, false, nullptr);
+#endif
     }
     wgpuShaderModuleRelease(module);
     return finishShaderValidation(device);
@@ -776,7 +799,7 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
         entries[3].binding = 3;
         entries[3].sampler = probes->sampler;
         entries[0].buffer = uniform;
-        entries[0].size = sizeof(ViewportCamera);
+        entries[0].size = sizeof(ViewportCamera) * (multiview ? 2 : 1);
         entries[1].binding = 1;
         entries[1].textureView = shadowArray;
         WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -790,6 +813,17 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
 void EditorViewport::releaseTargets()
 {
     particles.reset();
+    rightPost.reset();
+    for (auto views : {eyeColors, eyeDepths})
+        for (int i = 0; i < 2; ++i)
+        {
+            if (views[i]) wgpuTextureViewRelease(views[i]);
+            views[i] = nullptr;
+        }
+    if (resolvedView) wgpuTextureViewRelease(resolvedView);
+    if (resolved) wgpuTextureRelease(resolved);
+    resolvedView = nullptr;
+    resolved = nullptr;
     post.reset();
     if (sceneColorView) wgpuTextureViewRelease(sceneColorView);
     if (sceneDepthView) wgpuTextureViewRelease(sceneDepthView);
@@ -826,7 +860,7 @@ void EditorViewport::resize(uint32_t w, uint32_t h)
         [&](WGPUTextureFormat format, WGPUTextureUsage usage, WGPUTexture &texture, WGPUTextureView &view)
     {
         WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
-        desc.size = {w, h, 1};
+        desc.size = {w, h, multiview ? 2u : 1u};
         desc.format = format;
         desc.usage = WGPUTextureUsage_RenderAttachment | usage;
         texture = wgpuDeviceCreateTexture(device, &desc);
@@ -835,6 +869,18 @@ void EditorViewport::resize(uint32_t w, uint32_t h)
     make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, color, colorView);
     make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, depth, depthView);
     make(WGPUTextureFormat_R32Uint, WGPUTextureUsage_CopySrc, ids, idView);
+    if (multiview)
+    {
+        WGPUTextureViewDescriptor layer = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+        layer.dimension = WGPUTextureViewDimension_2D;
+        layer.arrayLayerCount = 1;
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            layer.baseArrayLayer = i;
+            eyeColors[i] = wgpuTextureCreateView(color, &layer);
+            eyeDepths[i] = wgpuTextureCreateView(depth, &layer);
+        }
+    }
 }
 void EditorViewport::upload(WGPUBuffer &buffer, WGPUBufferUsage usage, const void *data, size_t bytes)
 {
@@ -861,6 +907,34 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (!w || !h || w > 8192 || h > 8192 ||
         frame.depthLineVertices + uint64_t(frame.overlayVertices) > frame.vertices.size())
         return 0;
+#ifdef CANIS_XR_VULKAN
+    if (!xrChild)
+    {
+        xrActive = false;
+        // Refraction and soft particles sample a single-eye color/depth copy.
+        const bool snapshot = !frame.alpha.empty() && std::any_of(frame.surfaces.begin(), frame.surfaces.end(),
+            [](const auto &program) {
+                return program.find("sgSceneColor(") != std::string::npos ||
+                       program.find("sgSceneDepthDifference(") != std::string::npos;
+            });
+        const bool stereo = frame.paired && !snapshot && !std::getenv("CANIS_XR_TWO_PASS") && canis_multiview_supported(d);
+        const bool rates = frame.rateCapable && !snapshot && !frame.trailVertices &&
+                           !frame.overlayVertices && !frame.depthLineVertices && !frame.indices.empty();
+        if (stereo || rates)
+        {
+            if (!xr || xr->multiview != stereo || xr->ratePass != rates)
+            {
+                xr = std::make_unique<EditorViewport>();
+                xr->xrChild = true;
+                xr->multiview = stereo;
+                xr->ratePass = rates;
+            }
+            const auto result = xr->draw(d, w, h, frame);
+            xrActive = result != 0;
+            if (result) return result;
+        }
+    }
+#endif
     // Expanded vertices can exceed a device's buffer limit before hitting
     // the geometry exporter's vertex count cap. Decline the whole view.
     if (frame.vertices.size() * sizeof(ViewportVertex) > 256ull * 1024 * 1024)
@@ -913,16 +987,38 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     };
     if (needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
     if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
+    const bool second = multiview && frame.reuseGeometry;
+    const unsigned eye = second ? 1 : 0;
     if (!frame.reuseGeometry && !frame.vertices.empty())
         upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
            frame.vertices.size() * sizeof(ViewportVertex));
     if (!frame.reuseGeometry && !frame.indices.empty())
         upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
-    wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
+    if (!second)
+    {
+        wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
+        if (multiview) wgpuQueueWriteBuffer(queue, uniform, sizeof(frame.camera), &frame.rightCamera, sizeof(frame.camera));
+    }
     WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     // Reuse the benchmark's effect implementations at the actual panel resolution.
     const bool process = !frame.effects.empty();
+    activeColor = multiview ? eyeColors[eye] : colorView;
+    activeDepth = multiview ? eyeDepths[eye] : depthView;
+    auto &eyePost = second ? rightPost : post;
+    if (process && multiview)
+    {
+        if (!resolved)
+        {
+            WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+            desc.size = {w,h,1};
+            desc.format = WGPUTextureFormat_RGBA16Float;
+            desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+            resolved = wgpuDeviceCreateTexture(device,&desc);
+            resolvedView = wgpuTextureCreateView(resolved,nullptr);
+        }
+        activeColor = resolvedView;
+    }
     if (process)
     {
         // The slot is part of the entry point so repeated effects can have
@@ -941,32 +1037,49 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         if (functions != postFunctions)
         {
             post.reset();
+            rightPost.reset();
             postFunctions = std::move(functions);
             postValid = true;
         }
         if (!postValid) return 0;
-        if (!post)
+        if (!eyePost)
         {
-            post = std::make_unique<Renderer>();
-            post->device = device;
-            post->queue = queue;
-            post->colorFormat = WGPUTextureFormat_RGBA16Float;
-            post->postWidth = w;
-            post->postHeight = h;
-            post->color = colorView;
-            post->postDepth = depthView;
+            eyePost = std::make_unique<Renderer>();
+            eyePost->device = device;
+            eyePost->queue = queue;
+            eyePost->colorFormat = WGPUTextureFormat_RGBA16Float;
+            eyePost->postWidth = w;
+            eyePost->postHeight = h;
+            eyePost->color = activeColor;
+            if (multiview) eyePost->postColors[0] = eyeColors[eye];
+            eyePost->postDepth = activeDepth;
             wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
-            post->postModule = post->compileShader((editorPostShader + postFunctions).c_str());
+            eyePost->postModule = eyePost->compileShader((editorPostShader + postFunctions).c_str());
             postValid = finishShaderValidation(device);
             if (!postValid)
             {
-                post.reset();
+                eyePost.reset();
                 return 0;
             }
         }
-        post->setPostProcess(nullptr, frame.effects);
+        eyePost->setPostProcess(nullptr, frame.effects);
     }
-    outputs[0].view = process ? post->postColors[0] : colorView;
+    if (second)
+    {
+        // The first submission already populated both layers. Composite the
+        // right slice only after OpenXR has consumed the left result.
+        if (process)
+        {
+            auto commands = wgpuDeviceCreateCommandEncoder(device, nullptr);
+            eyePost->composite(commands, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
+            submit(commands);
+        }
+        static bool reported = false;
+        if (!reported) std::clog << "WebGPU multiview right layer reused" << std::endl;
+        reported = true;
+        return reinterpret_cast<uintptr_t>(activeColor);
+    }
+    outputs[0].view = process && !multiview ? post->postColors[0] : colorView;
     outputs[0].clearValue = frame.clear;
     outputs[1].view = idView;
     outputs[1].clearValue = {0, 0, 0, 0};
@@ -1038,24 +1151,13 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         wgpuRenderPassEncoderEnd(shadow);
         wgpuRenderPassEncoderRelease(shadow);
     }
+#ifdef CANIS_XR_VULKAN
+    if (xrChild) canis_xr_pass(multiview, false, nullptr);
+#endif
     auto p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
-    const bool foveate = frame.useRates && !frame.materials.empty() && !frame.indices.empty();
-    const auto regions = EyeRegions(w, h, frame.rateX, frame.rateY);
-    auto submitGeometry = [&] {
 #ifdef CANIS_XR_VULKAN
-        if (foveate) canis_vrs_regions(regions.data());
+    if (xrChild) canis_xr_pass(false, false, nullptr);
 #endif
-        submit(encoder);
-#ifdef CANIS_XR_VULKAN
-        if (foveate)
-    {
-        const auto count = canis_vrs_regions(nullptr);
-        static bool reported = false;
-        if (!reported) std::cerr << "WebGPU Vulkan peripheral rate commands=" << count << std::endl;
-        reported = true;
-    }
-#endif
-    };
     auto bind = [&](Pass pass) {
         wgpuRenderPassEncoderSetPipeline(p, pipelines[pass]);
         wgpuRenderPassEncoderSetBindGroup(p, 0, groups[pass], 0, nullptr);
@@ -1127,22 +1229,8 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 wgpuRenderPassEncoderSetBindGroup(p, 1, textures, 0, nullptr);
                 wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
             };
-            auto drawWorld = [&] {
-                for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
-                if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
-            };
-            if (foveate)
-            {
-                for (const auto &region : regions)
-                {
-                    if (!region[2] || !region[3]) continue;
-                    wgpuRenderPassEncoderSetScissorRect(p, region[0], region[1], region[2], region[3]);
-                    drawWorld();
-                }
-                // Transparent geometry, UI and post effects retain full shading.
-                wgpuRenderPassEncoderSetScissorRect(p, 0, 0, w, h);
-            }
-            else drawWorld();
+            for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
+            if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
             // A material must never sample the attachment it writes. Freeze
             // the opaque scene once and resume with color, IDs and depth intact.
             if ((needsColor || needsDepth) && !frame.alpha.empty())
@@ -1197,11 +1285,28 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     }
     wgpuRenderPassEncoderEnd(p);
     wgpuRenderPassEncoderRelease(p);
+    auto submitWorld = [&] {
+#ifdef CANIS_XR_VULKAN
+        const float centers[] = {frame.rateX, frame.rateY, multiview ? frame.otherX : frame.rateX,
+                                 multiview ? frame.otherY : frame.rateY};
+        if (ratePass) canis_xr_pass(false, true, frame.useRates ? centers : nullptr);
+#endif
+        submit(encoder);
+#ifdef CANIS_XR_VULKAN
+        if (ratePass)
+        {
+            const auto count = canis_xr_pass(false, false, nullptr);
+            static bool reported = false;
+            if (!reported) std::clog << "WebGPU Vulkan shading-rate attachments=" << count << std::endl;
+            reported = true;
+        }
+#endif
+    };
     if (frame.renderParticles)
     {
         // Submit opaque geometry before queue writes for the first emitter.
         // Each emitter owns a submission so later atlases cannot overwrite it.
-        submitGeometry();
+        submitWorld();
         if (!particles)
         {
             auto renderer = std::make_unique<Renderer>();
@@ -1223,15 +1328,16 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (process)
         post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
     if (frame.renderParticles) submit(encoder);
-    else submitGeometry();
-    return reinterpret_cast<uintptr_t>(colorView);
+    else submitWorld();
+    return reinterpret_cast<uintptr_t>(activeColor);
 }
 // Draw camera UI and HUD after post-processing. World labels retain the
 // viewport depth test. Sprite positions already include the canvas projection.
 void EditorViewport::sprites(const std::vector<Sprite> &data, const std::vector<uint32_t> &counts,
                              const std::vector<std::shared_ptr<MaterialImage>> &images, bool testDepth)
 {
-    if (!colorView || data.empty() || counts.size()!=images.size()) return;
+    if (xrActive) return xr->sprites(data, counts, images, testDepth);
+    if (!activeColor || data.empty() || counts.size()!=images.size()) return;
     if (!overlay)
     {
         overlay = std::make_unique<Renderer>();
@@ -1276,11 +1382,11 @@ struct Glyph {
     }
     auto encoder = wgpuDeviceCreateCommandEncoder(device,nullptr);
     WGPURenderPassColorAttachment target = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    target.view=colorView;
+    target.view=activeColor;
     target.loadOp=WGPULoadOp_Load;
     target.storeOp=WGPUStoreOp_Store;
     WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    z.view=depthView;
+    z.view=activeDepth;
     z.depthLoadOp=WGPULoadOp_Load;
     z.depthStoreOp=WGPUStoreOp_Store;
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
