@@ -756,10 +756,12 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
                      "var<uniform> cameras:array<Camera,2>; var<private> eyeIndex:u32;");
         for (size_t i = 0; (i = code.find("camera.", i)) != std::string::npos; )
             code.replace(i, 7, "cameras[eyeIndex].");
-        for (auto name : {"model", "plain", "skyVertex", "skyColor", "freshShade", "solidShade", "materialShade", "shade", "lineColor", "plane", "ground"})
+        for (auto name : {"prime", "model", "plain", "skyVertex", "skyColor", "freshShade", "solidShade", "materialShade", "shade", "lineColor", "plane", "ground"})
         {
             const std::string entry = std::string("fn ") + name + "(";
             const auto start = code.find(entry);
+            if (!resident && entry == "fn prime(") continue; // Only resident meshes have a depth prepass.
+            if (start == std::string::npos) return false;
             code.insert(start + entry.size(), "@builtin(view_index) eyeId:u32,");
             code.insert(code.find('{', start) + 1, "eyeIndex=eyeId;");
         }
@@ -1137,7 +1139,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             });
         const bool stereo = frame.paired && !snapshot && !std::getenv("CANIS_XR_TWO_PASS") && canis_multiview_supported(d);
         const bool rates = frame.rateCapable && !snapshot && !frame.trailVertices &&
-                           !frame.overlayVertices && !frame.depthLineVertices && !frame.indices.empty();
+                           !frame.overlayVertices && !frame.depthLineVertices && (!frame.indices.empty() || !frame.meshes.empty());
         if (stereo || rates)
         {
             if (!xr || xr->multiview != stereo || xr->ratePass != rates)
@@ -1215,7 +1217,8 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         recordLight=history->prepare(frame,camera);
     }
     else history.reset();
-    if (resident) updateInstances(frame,history && history->ready ? history->draws : frame.instances);
+    if (resident && !frame.reuseGeometry)
+        updateInstances(frame, history && history->ready ? history->draws : frame.instances);
     prepareShadows(camera.shadowSize, camera.cascades);
     const bool second = multiview && frame.reuseGeometry;
     const unsigned eye = second ? 1 : 0;
