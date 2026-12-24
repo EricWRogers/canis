@@ -277,6 +277,9 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             }
             auto moveGeometry = [](auto &to, auto &from) {
                 to.vertices = std::move(from.vertices);
+                to.meshes = std::move(from.meshes);
+                to.instances = std::move(from.instances);
+                to.joints = std::move(from.joints);
                 to.indices = std::move(from.indices);
                 to.shadowIndices = std::move(from.shadowIndices);
                 to.shadowParts = std::move(from.shadowParts);
@@ -689,7 +692,8 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             // camera-independent ordering can share one layered render pass.
             const bool compatible = share && frame.alpha.size() <= 1 && !frame.trailVertices &&
                 !frame.depthLineVertices && !frame.overlayVertices && _registry.view<TerrainStream>().empty();
-            frame.paired = compatible && VR::GPU::allowStereo && materials && !frame.indices.empty();
+            frame.paired = compatible && VR::GPU::allowStereo && materials &&
+                (!frame.indices.empty() || !frame.meshes.empty());
             if (frame.paired && !frame.reuseGeometry)
             {
                 auto &right = frame.rightCamera;
@@ -712,6 +716,12 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 WebGPU::queuePlayerGeometry(window->GetScreenWidth(), window->GetScreenHeight(), std::move(frame)))
                 return WebGPU::deferredPlayerImage;
             const auto image = WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
+            if (image && m_stereoFrame && !frame.meshes.empty())
+            {
+                static bool reportedResident = false;
+                if (!reportedResident) Debug::Log("WebGPU stereo resident meshes active");
+                reportedResident = true;
+            }
             // Alpha order and streamed terrain can differ by eye. Keep the
             // independent path for those cases and for camera-facing ribbons.
             if (image && compatible && !m_stereoShadowReady)
@@ -731,7 +741,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
         }
         // Streamed terrain and baked scenarios still use the expanded path.
         // Retry the entire view if an unsupported primitive is encountered.
-        const bool useResident = !m_stereoFrame && !request->scenePass && materials &&
+        const bool useResident = !request->scenePass && materials &&
             _registry.view<TerrainStream>().empty() && !std::getenv("CANIS_WEBGPU_EXPANDED");
         image = useResident ? renderGeometry(true) : 0;
         if (!image) image = renderGeometry();

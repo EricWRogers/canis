@@ -135,6 +135,8 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/xr/interop.rs" "${xr_src}/src/
 file(READ "${canis_xr_native_SOURCE_DIR}/src/lib.rs" source)
 set(rust "${source}")
 xr_replace("multiview_mask: None," "multiview_mask: core::num::NonZeroU32::new(if hal::vulkan::CANIS_XR.get().0 {3} else {0}),")
+# Render bundles must match the same two-view mask as the render pass and pipeline.
+xr_replace("multiview: None," "multiview: core::num::NonZeroU32::new(if hal::vulkan::CANIS_XR.get().0 {3} else {0}),")
 xr_replace("let result = context.adapter_request_device(adapter_id, &desc, None, None);" "let mut desc=desc;
     if adapter_limits.max_multiview_view_count>=2 && context.adapter_features(adapter_id).contains(wgt::Features::MULTIVIEW) {
         desc.required_features |= wgt::Features::MULTIVIEW;

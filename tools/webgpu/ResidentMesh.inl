@@ -244,7 +244,15 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
             desc.colorFormatCount = 2;
             desc.colorFormats = formats;
         }
+#ifdef CANIS_XR_VULKAN
+        // A bundle must use the view mask of its destination pass. Shared
+        // shadow maps remain single-layer even when the eyes are paired.
+        if (multiview && !shadow) canis_xr_pass(true, false, nullptr);
+#endif
         auto encoder = wgpuDeviceCreateRenderBundleEncoder(device, &desc);
+#ifdef CANIS_XR_VULKAN
+        if (multiview && !shadow) canis_xr_pass(false, false, nullptr);
+#endif
         Pass current = PassCount;
         const ResidentMesh *bound = nullptr;
         WGPUBindGroup textures{};

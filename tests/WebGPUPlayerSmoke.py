@@ -17,7 +17,11 @@ def main():
     parser.add_argument("--scene")
     parser.add_argument("--xr-fixture", type=Path, help="Linux CanisXRPlayerFixture module")
     parser.add_argument("--vulkan", action="store_true", help="Require direct XR and test BGRA and fallback")
+    parser.add_argument("--require-resident", action="store_true",
+                        help="Compare a resident-compatible XR scene against expanded geometry")
     args = parser.parse_args()
+    if args.require_resident and not args.vulkan:
+        parser.error("--require-resident requires --vulkan")
     if args.vulkan and not args.xr_fixture:
         parser.error("--vulkan requires --xr-fixture")
     player = args.player.resolve()
@@ -36,6 +40,8 @@ def main():
             modes["openxr-bgra"] = ["--vr", "--vr-foveation", "fixed"]
             modes["openxr-off"] = ["--vr", "--vr-foveation", "off"]
             modes["openxr-dual"] = modes["openxr-off"]
+            if args.require_resident:
+                modes["openxr-expanded"] = modes["openxr-off"]
             modes["openxr-scaled"] = modes["openxr-off"]
             modes["openxr-rejected"] = ["--vr"]
 
@@ -45,6 +51,9 @@ def main():
         for key in ("CANIS_RENDERER", "CANIS_EDITOR_RENDERER", "CANIS_TEST_XR_BGRA", "CANIS_TEST_XR_MISSING_EXTENSION"):
             env.pop(key, None)
         env.pop("CANIS_XR_TWO_PASS", None)
+        env.pop("CANIS_WEBGPU_EXPANDED", None)
+        if name == "openxr-expanded":
+            env["CANIS_WEBGPU_EXPANDED"] = "1"
         env.pop("CANIS_VR_RENDER_PERCENT", None)
         if name == "openxr-scaled":
             env["CANIS_VR_RENDER_PERCENT"] = "75"
@@ -96,7 +105,7 @@ def main():
                     size = "1080x1200" if name == "openxr-scaled" else "1440x1600"
                     assert text.count("submitted 1440x1600 internal=" + size) == 2, log
                     assert not re.search(r"imported textures=[1-9]", text), log
-                    if name in ("openxr-off", "openxr-dual"):
+                    if name in ("openxr-off", "openxr-dual", "openxr-expanded"):
                         assert "foveation: off" in text and "shading-rate attachments" not in text, log
                     elif "foveation: Vulkan" in text:
                         assert "shading-rate attachments=1" in text, log
@@ -105,10 +114,13 @@ def main():
                 assert f"XR fixture projections={frames} releases={eyes} violations=0" in text, log
                 if "OpenXR direct WebGPU Vulkan session" in text:
                     assert text.count("XR fixture verified Vulkan eye pixels") == 2, log
+        if args.require_resident and name in ("openxr-off", "openxr-dual", "openxr-expanded"):
+            assert ("WebGPU stereo resident meshes active" in text) == (name != "openxr-expanded"), log
         if name == "openxr-off":
             reference = image
         if name == "openxr-dual":
             assert "multiview right layer reused" not in text, log
+        if name in ("openxr-dual", "openxr-expanded"):
             assert image.size == reference.size
             assert max(ImageStat.Stat(ImageChops.difference(reference, image)).mean) < 1, log
         print(name, image.size, "passed")
