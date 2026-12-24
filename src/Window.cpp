@@ -1,4 +1,8 @@
+#include "PresentationTimings.hpp"
 #include "GraphicsBackend.hpp"
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "EditorGPU.hpp"
+#endif
 #include <Canis/EditorGraphics.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/RenderMetrics.hpp>
@@ -31,9 +35,13 @@ namespace Canis
         WindowOptions _options)
     {
         m_offscreen = _offscreen;
-        // if linux
 #ifdef __linux__
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+        // GLX, detached editor windows and the headset mirror still use X11.
+        // Native Wayland avoids an extra XWayland presentation round trip on
+        // hybrid laptops. SDL honors an explicit SDL_VIDEO_DRIVER override.
+        const bool nativePlayer = GraphicsBackend::webGPUOnly && !CANIS_EDITOR &&
+            !_options.vrContext && !_offscreen && std::getenv("WAYLAND_DISPLAY");
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, nativePlayer ? "wayland,x11" : "x11");
 #endif
         // FPS capture should keep the native pointer centered instead of
         // allowing its hidden absolute position to drift toward an edge.
@@ -348,7 +356,10 @@ namespace Canis
 #if CANIS_EDITOR
         if (EditorGraphics::UsesWebGPU()) return;
 #endif
-        SDL_GL_SwapWindow((SDL_Window*)m_window);
+        if (SDL_GL_SwapWindow(static_cast<SDL_Window *>(m_window)))
+            RecordBenchmarkPresentation();
+        else if (std::getenv("CANIS_BENCH_TIMING"))
+            Debug::Warning("Benchmark missed presentation: %s", SDL_GetError());
     }
 
     void Window::SetWindowIcon(std::string _path)
@@ -395,6 +406,14 @@ namespace Canis
         
         glewExperimental = GL_TRUE; // required for core profile
         GLenum err = glewInit();
+#if defined(__linux__) && defined(GLEW_ERROR_NO_GLX_DISPLAY)
+        // SDL uses EGL on Wayland. GLEW has already loaded the core entry
+        // points when its optional GLX initialization reports no X display.
+        const auto *driver = SDL_GetCurrentVideoDriver();
+        if (err == GLEW_ERROR_NO_GLX_DISPLAY && driver && SDL_strcmp(driver, "wayland") == 0 &&
+            GLEW_VERSION_3_3 && glGetString(GL_VERSION))
+            return;
+#endif
         if (err != GLEW_OK)
         {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -439,6 +458,11 @@ namespace Canis
 
     Window::Sync Window::GetSync()
     {
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (!m_context && m_window)
+            return SDL_GetBooleanProperty(SDL_GetWindowProperties(static_cast<SDL_Window*>(m_window)),
+                                          WebGPU::immediateProperty, false) ? IMMEDIATE : VSYNC;
+#endif
         if (!m_context) return VSYNC;
         int sync = 0;
         if (!SDL_GL_GetSwapInterval(&sync))

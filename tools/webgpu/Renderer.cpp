@@ -147,7 +147,7 @@ WGPURenderPipeline Renderer::pipeline(WGPUShaderModule module, bool sun, bool sk
 }
 
 WGPURenderPipeline Renderer::spritePipeline(WGPUShaderModule module, bool useDepth, bool particles,
-                                            bool additive)
+                                            bool additive, bool withIds)
 {
     WGPUVertexAttribute attrs[4];
     const WGPUVertexFormat formats[] = {WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4,
@@ -182,11 +182,14 @@ WGPURenderPipeline Renderer::spritePipeline(WGPUShaderModule module, bool useDep
     WGPUColorTargetState output = WGPU_COLOR_TARGET_STATE_INIT;
     output.format = colorFormat;
     output.blend = &blend;
+    WGPUColorTargetState targets[] = {output, WGPU_COLOR_TARGET_STATE_INIT};
+    targets[1].format = WGPUTextureFormat_R32Uint;
+    targets[1].writeMask = WGPUColorWriteMask_None;
     WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
     fragment.module = module;
     fragment.entryPoint = str(particles ? "particleFragment" : "spriteFragment");
-    fragment.targetCount = 1;
-    fragment.targets = &output;
+    fragment.targetCount = withIds ? 2 : 1;
+    fragment.targets = targets;
     WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
     z.format = WGPUTextureFormat_Depth32Float;
     z.depthWriteEnabled = useDepth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
@@ -272,6 +275,10 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     if (nativeWindow)
     {
+        // wgpu-native can abort inside createSurface when the Vulkan loader
+        // has no ICD. Count adapters first so the player can retry on DXGI.
+        if (backend == WGPUBackendType_Vulkan && !wgpuInstanceEnumerateAdapters(instance, nullptr, nullptr))
+            throw std::runtime_error("No Vulkan adapters available");
         WGPUSurfaceDescriptor d = WGPU_SURFACE_DESCRIPTOR_INIT;
         d.nextInChain = nativeWindow;
         surface = own(wgpuInstanceCreateSurface(instance, &d), wgpuSurfaceRelease);
@@ -299,7 +306,13 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
               << " backend=" << int(info.backendType) << " type=" << int(info.adapterType) << std::endl;
     selectedAdapter = text(info.device);
     if (selectedAdapter.empty()) selectedAdapter = text(info.description);
+    [[maybe_unused]] const bool software = info.adapterType == WGPUAdapterType_CPU;
     wgpuAdapterInfoFreeMembers(info);
+#if defined(_WIN32) && !defined(CANIS_XR_VULKAN)
+    const char *requested = std::getenv("CANIS_WEBGPU_BACKEND");
+    if (nativeWindow && backend == WGPUBackendType_Vulkan && software && (!requested || !*requested))
+        throw std::runtime_error("Only software Vulkan available");
+#endif
     WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
     const WGPUFeatureName timestamp = WGPUFeatureName_TimestampQuery;
     if (const auto *enabled = std::getenv("CANIS_WEBGPU_PROFILE");
@@ -346,24 +359,48 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
                 break;
             }
         config.presentMode = WGPUPresentMode_Fifo;
-        // This benchmark option changes presentation scheduling only. Never
-        // request an unsupported swap mode or silently label FIFO as uncapped.
-        if (const auto *mode = std::getenv("CANIS_WEBGPU_PRESENT"); mode && std::string(mode) == "uncapped")
+        // Respect explicit diagnostics first, then the standalone player's
+        // sync setting. FIFO stays the fallback on synchronized-only surfaces.
+        const auto *mode = std::getenv("CANIS_WEBGPU_PRESENT");
+        if (mode && *mode ? std::strcmp(mode, "uncapped") == 0 : immediateRequested)
         {
+            // DXGI Mailbox can still wait for the desktop refresh. Immediate
+            // permits tearing when the player requests immediate presentation.
+#ifdef _WIN32
+            constexpr auto preferred = WGPUPresentMode_Immediate;
+#else
+            constexpr auto preferred = WGPUPresentMode_Mailbox;
+#endif
             for (size_t i = 0; i < caps.presentModeCount; ++i)
             {
-                if (caps.presentModes[i] == WGPUPresentMode_Mailbox)
-                {
-                    config.presentMode = WGPUPresentMode_Mailbox;
-                    break;
-                }
-                if (caps.presentModes[i] == WGPUPresentMode_Immediate)
-                    config.presentMode = WGPUPresentMode_Immediate;
+                const auto candidate = caps.presentModes[i];
+                if (candidate == WGPUPresentMode_Immediate || candidate == WGPUPresentMode_Mailbox)
+                    config.presentMode = candidate;
+                if (candidate == preferred) break;
             }
         }
         wgpuSurfaceCapabilitiesFreeMembers(caps);
         if (colorFormat == WGPUTextureFormat_Undefined)
             throw std::runtime_error("Surface lacks an 8-bit unorm target");
+        if (immediateRequested && config.presentMode != WGPUPresentMode_Fifo)
+        {
+            // Only request additional swapchain buffering for uncapped Vulkan
+            // players on Windows. The driver may clamp the requested depth.
+            unsigned latency = 2;
+#ifdef _WIN32
+            if (backend == WGPUBackendType_Vulkan) latency = 4;
+#endif
+            if (const char *value = std::getenv("CANIS_WEBGPU_FRAME_LATENCY"))
+            {
+                if (value[0] >= '1' && value[0] <= '6' && !value[1])
+                    latency = unsigned(value[0] - '0');
+                else std::cerr << "Ignoring invalid CANIS_WEBGPU_FRAME_LATENCY (expected 1 to 6)\n";
+            }
+            pacing.chain.sType = WGPUSType(WGPUSType_SurfaceConfigurationExtras);
+            pacing.desiredMaximumFrameLatency = latency;
+            config.nextInChain = &pacing.chain;
+            std::cout << "Requested surface frame latency: " << latency << std::endl;
+        }
         config.device = device;
         config.width = outputWidth;
         config.height = outputHeight;

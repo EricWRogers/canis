@@ -1,3 +1,4 @@
+#include <cstring>
 #include "../../GraphicsBackend.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
@@ -649,6 +650,9 @@ namespace Canis
         }
     } // namespace
 
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "../../ResidentGeometry.inl"
+#endif
     struct MeshRendererCache
     {
 #ifdef CANIS_WEBGPU_PREVIEW
@@ -1926,7 +1930,9 @@ void main()
                 const bool hasLODBounds=cullable && LODBounds(handle,model,minimum,maximum);
                 // Moving rigid models use per-view bounds tests. Keep the spatial
                 // tree static so one moving actor cannot rebuild the city BVH.
-                if(cullable && !asset->HasDeformingGeometry() && !_registry.try_get<ModelAnimation>(handle) && StaticRenderTransform(_registry, handle, model)) {
+                // The native viewport tests camera and caster bounds together
+                // and classifies alpha per primitive. Only GL uses this BVH.
+                if(!GraphicsBackend::webGPUOnly && cullable && !asset->HasDeformingGeometry() && !_registry.try_get<ModelAnimation>(handle) && StaticRenderTransform(_registry, handle, model)) {
                     auto& record=cache.frameMatrices.at(handle);
                     if(record.boundsRevision!=record.revision || record.localMinimum!=minimum || record.localMaximum!=maximum) {
                         Vector3 lo(FLT_MAX),hi(-FLT_MAX);
@@ -1943,9 +1949,10 @@ void main()
                     }
                     if(record.finiteBounds)cache.staticBounds.push_back({cache.candidates.size(),record.worldMinimum,record.worldMaximum});
                 }
-                cache.candidates.push_back({handle, asset, EntityUsesTransparency(_registry, handle),cullable,hasLODBounds,minimum,maximum});
+                const bool transparent = !GraphicsBackend::webGPUOnly && EntityUsesTransparency(_registry, handle);
+                cache.candidates.push_back({handle, asset, transparent, cullable, hasLODBounds, minimum, maximum});
             }
-            cache.visibility.Update(cache.staticBounds);
+            if (!GraphicsBackend::webGPUOnly) cache.visibility.Update(cache.staticBounds);
             // Bound memory across entity churn, including generation-bearing handles.
             for (auto it = cache.frameMatrices.begin(); it != cache.frameMatrices.end();)
                 if (it->second.frame != cache.preparationFrame) it = cache.frameMatrices.erase(it);

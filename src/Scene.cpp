@@ -1,3 +1,4 @@
+#include "PlayerUILayers.hpp"
 #include <Canis/Time.hpp>
 #include <Canis/AudioComponents.hpp>
 #include <Canis/Audio.hpp>
@@ -428,9 +429,18 @@ namespace Canis
         // Snapshot once: scripts attached during Update start on the next frame.
         // Handles invalidate immediately on removal, including later phases.
         std::vector<ScriptHandle<ScriptableEntity>> frameScripts;
+        const auto scriptView = m_registry.view<ScriptComponent>();
+        const auto owners = m_registry.view<EntityMetadata>();
+        frameScripts.reserve(scriptView.size_hint());
+        // Preserve scene order without resolving metadata or allocating an
+        // intermediate vector for every entity that has no scripts.
         for (Entity* e : m_entities)
-            if (e && e->Active())
-                for (auto handle : e->GetScripts()) frameScripts.push_back(handle);
+        {
+            if (!e || !scriptView.contains(e->GetHandle()) ||
+                !owners.get<EntityMetadata>(e->GetHandle()).active) continue;
+            for (auto* script : scriptView.get<ScriptComponent>(e->GetHandle()).instances)
+                frameScripts.emplace_back(script);
+        }
         for (int phase = 0; phase < static_cast<int>(ScriptUpdatePhase::Count); ++phase)
         {
             if (phase == static_cast<int>(ScriptUpdatePhase::Presentation) && !m_paused)
@@ -439,13 +449,16 @@ namespace Canis
                 Profiler::Scope scope("C# Scripts.Update", Profiler::Category::Scripts);
                 managedUpdate(_deltaTime);
             }
-            for (auto handle : frameScripts)
+            for (const auto& handle : frameScripts)
             {
                 auto* se = handle.TryGet();
-                if (!se || !se->entity.Active() || !se->m_onReadyCalled ||
+                // TryGet validates the owner after every callback. Read its
+                // current metadata, since scripts can deactivate each other.
+                if (!se || !se->m_onReadyCalled ||
+                    !owners.get<EntityMetadata>(se->entity.GetHandle()).active ||
                     static_cast<int>(se->UpdatePhase()) != phase ||
                     (m_paused && !se->UpdateWhenPaused())) continue;
-                Profiler::Scope scope(se->entity.GetName(), Profiler::Category::Scripts);
+                Profiler::Scope scope(owners.get<EntityMetadata>(se->entity.GetHandle()).name, Profiler::Category::Scripts);
                 se->Update(_deltaTime);
             }
 
@@ -505,7 +518,8 @@ namespace Canis
             glClearColor(clear.r, clear.g, clear.b, clear.a);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         }
-        //Canis::Debug::Log("Render Update %i", m_renderSystems.size());
+        auto *playerUI = _deferScreenSpaceUI ? m_registry.ctx().find<PlayerUILayers>() : nullptr;
+        bool sawUI = false;
         for (System* renderer : m_renderSystems)
         {
             Profiler::Scope scope(renderer->GetName(), RenderMetrics::ProfileCategory());
@@ -515,7 +529,13 @@ namespace Canis
                 // 2D scene coordinates retain their native logical layout even
                 // when their world pass uses a smaller framebuffer viewport.
                 if (scaled) m_window->SetRenderSize(width, height);
-                ui->RenderWorldUI(m_registry, _deltaTime);
+                if (playerUI && !sawUI && renderer == m_renderSystems.back() && !scaled)
+                {
+                    playerUI->combined = true;
+                    ui->Update(m_registry, _deltaTime);
+                }
+                else ui->RenderWorldUI(m_registry, _deltaTime);
+                sawUI = true;
                 if (scaled) m_window->SetRenderSize(renderWidth, renderHeight);
             }
             else

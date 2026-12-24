@@ -17,7 +17,12 @@ namespace
             if (auto *ui = scene.GetSystem<SpriteRenderer2DSystem>())
                 ui->Update(scene.GetRegistry(),delta);
         }
-        else scene.Render(delta,true);
+        else
+        {
+            WebGPU::beginPlayerFrame(!VR::GPU::mirror && !std::getenv("CANIS_IMGUI_PRESENT"));
+            scene.GetRegistry().ctx().emplace<PlayerUILayers>().combined = false;
+            scene.Render(delta,true);
+        }
 
         if (!target.gameImage)
         {
@@ -26,7 +31,13 @@ namespace
             empty.clear = {bg.r,bg.g,bg.b,1};
             target.gameImage = WebGPU::drawViewport(false,w,h,empty);
         }
-        if (!eye && target.gameImage) scene.CompositeScreenSpaceUI(0,w,h);
+        if (!eye)
+        {
+            auto &context = scene.GetRegistry().ctx();
+            if (!context.get<PlayerUILayers>().combined && target.gameImage)
+                scene.CompositeScreenSpaceUI(0,w,h);
+            context.erase<PlayerUILayers>();
+        }
         const auto image = target.gameImage;
         target = previous;
         return image;
@@ -57,6 +68,11 @@ namespace
 
     void PresentPlayer(uint64_t image, bool mirror)
     {
+        if (!mirror && !VR::GPU::mirror && !std::getenv("CANIS_IMGUI_PRESENT"))
+        {
+            WebGPU::presentPlayer(image);
+            return;
+        }
         EditorGraphics::NewFrame();
         ImGui::NewFrame();
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(ImTextureID(image)),{0,0},

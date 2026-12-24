@@ -119,6 +119,9 @@ class Renderer
     WGPUSurface surface{};
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_RGBA8Unorm;
+    bool immediateRequested = false;
+    // The descriptor is reused when the drawable is resized.
+    WGPUSurfaceConfigurationExtras pacing{};
     std::string selectedAdapter;
     WGPUDevice device{};
     WGPUQueue queue{};
@@ -128,7 +131,7 @@ class Renderer
     std::vector<WGPUBindGroup> spriteGroups[2];
     WGPUBuffer spriteVertices{}, spriteIndices{};
     WGPURenderPipeline spritePipeline(WGPUShaderModule, bool useDepth, bool particles = false,
-                                      bool additive = false);
+                                      bool additive = false, bool withIds = false);
     void uploadSprites(const Sprites::Frame &);
     void renderSprites(WGPURenderPassEncoder, const Sprites::Frame &, int depthFilter = -1);
     struct PostStage

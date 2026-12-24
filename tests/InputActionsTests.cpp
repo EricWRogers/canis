@@ -304,5 +304,50 @@ int main()
     Check(prompts.PromptRevision() != revision, "Applied binding document did not invalidate prompts");
     revision = prompts.PromptRevision(); prompts.InvalidatePrompts();
     Check(prompts.PromptRevision() != revision, "Keyboard layout invalidation missing");
+    InputActionSystem polled;
+    Setup(polled);
+    bool keys[512]{};
+    const auto spaceKey = FindInputControl("Keyboard/Space")->key;
+    keys[spaceKey] = true;
+    polled.ReconcileKeyboard(keys, 512);
+    polled.Evaluate(true);
+    Check(polled.Action({1001}).pressed, "Polling missed a key press");
+    polled.ReconcileKeyboard(keys, 512);
+    polled.Evaluate(true);
+    Check(!polled.Action({1001}).pressed && polled.Action({1001}).down, "Held key repeated a press");
+    keys[spaceKey] = false;
+    polled.ReconcileKeyboard(keys, 512);
+    polled.Evaluate(true);
+    Check(polled.Action({1001}).released, "Polling missed a key release");
+    polled.Record("Keyboard/Space", {1,0});
+    polled.ReconcileKeyboard(keys, 512);
+    polled.Evaluate(true);
+    Check(polled.Action({1001}).pressed && polled.Action({1001}).released,
+          "Reconciliation dropped a same-frame transition");
+
+    // A scheme change can happen without a document or glyph revision.
+    InputActionSystem cached;
+    Setup(cached);
+    const auto keyboard = cached.Action({1001}).prompt;
+    cached.Evaluate(true);
+    Check(keyboard && cached.Action({1001}).prompt == keyboard, "Idle prompt was replaced");
+    cached.Record("Gamepad/South", {1,0}, 7);
+    cached.Evaluate(true);
+    auto pad = cached.Action({1001});
+    Check(pad.pressed && pad.prompt && pad.prompt->text == cached.Prompt({1001}, InputScheme::Gamepad).text,
+          "Controller transition used stale keyboard prompt");
+    cached.Record("Gamepad/South", {0,0}, 7);
+    cached.Record("Keyboard/Space", {1,0});
+    cached.Evaluate(true);
+    Check(cached.Action({1001}).prompt->text == keyboard->text, "Keyboard prompt did not return");
+    cached.TrackController(7, "xbox", false);
+    cached.Evaluate(true);
+    Check(cached.Action({1001}, 7).button.has_value(), "Controller binding missing");
+    cached.TrackController(7, "xbox", true);
+    cached.SetNativePrompt({1001}, {"Native jump", {}});
+    cached.Evaluate(true);
+    const auto nativeJump = cached.Action({1001}, 7);
+    Check(!nativeJump.button && nativeJump.prompt && nativeJump.prompt->text == "Native jump",
+          "Controller backend change retained stale button or prompt");
     std::cout << "Input action tests passed\n";
 }

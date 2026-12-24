@@ -1,4 +1,5 @@
 #include "GraphicsBackend.hpp"
+#include "PlayerUILayers.hpp"
 #include "VR/WebGPUXR.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
@@ -151,6 +152,7 @@ namespace Canis
         std::unique_ptr<Editor> editor;
         std::unique_ptr<InputManager> inputManager;
         GameCodeObject gameCodeObject = {};
+        std::ofstream frameTimings;
         bool editorRuntimeEnabled = false;
 #ifdef CANIS_WEBGPU_PREVIEW
         bool playerGraphics = false;
@@ -2274,6 +2276,16 @@ namespace Canis
             std::string_view(renderer) == "webgpu-native" ||
             (!runtime.editorRuntimeEnabled && std::string_view(renderer) == "webgpu");
 #endif
+#ifdef CANIS_WEBGPU_PREVIEW
+        const bool immediatePlayer = GraphicsBackend::webGPUOnly && !runtime.editorRuntimeEnabled &&
+            !runtime.launch.vr && !runtime.launch.offscreen && GetProjectConfig().syncMode == Window::IMMEDIATE;
+#ifdef __APPLE__
+        // A separate fullscreen Space can stall drawable acquisition for a
+        // refresh cycle. Keep the desktop Space for uncapped fullscreen play.
+        if (immediatePlayer && windowOptions.mode == NativeWindowMode::FULLSCREEN)
+            SDL_SetHintWithPriority(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0", SDL_HINT_DEFAULT);
+#endif
+#endif
         runtime.window = std::make_unique<Window>(
             windowTitle.c_str(), startupWidth, startupHeight, runtime.launch.offscreen, windowOptions);
         runtime.window->SetClearColor(Color(1.0f));
@@ -2281,6 +2293,8 @@ namespace Canis
 #ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly && !runtime.editorRuntimeEnabled)
         {
+            auto *playerWindow = static_cast<SDL_Window*>(runtime.window->GetSDLWindow());
+            SDL_SetBooleanProperty(SDL_GetWindowProperties(playerWindow), WebGPU::immediateProperty, immediatePlayer);
             ImGui::CreateContext();
             ImGui::GetIO().IniFilename = nullptr;
             if (!EditorGraphics::Initialize(static_cast<SDL_Window*>(runtime.window->GetSDLWindow()),nullptr))
@@ -2451,6 +2465,12 @@ namespace Canis
         }
 #endif
         runtime.launch.launchScene = startupScenePath;
+        if (const char *path = std::getenv("CANIS_BENCH_TIMING"); path && *path)
+        {
+            runtime.frameTimings.open(path);
+            if (!runtime.frameTimings)
+                Debug::Warning("Cannot write frame timestamps to %s", path);
+        }
         if(const char* includeEditor=std::getenv("CANIS_PROFILE_EDITOR"))
             Profiler::Get().SetProfileEditor(std::string(includeEditor)!="0");
         if (const char* capture = std::getenv("CANIS_PROFILE_OUTPUT"); capture && *capture) {
@@ -2483,6 +2503,9 @@ namespace Canis
             return false;
 
         RuntimeContext &runtime = *m_runtime;
+        if (runtime.frameTimings.is_open())
+            runtime.frameTimings << SDL_GetTicksNS() << '\n';
+
         if (runtime.window == nullptr || runtime.inputManager == nullptr ||
             runtime.editor == nullptr || !runtime.gameCodeInitialized)
             return false;

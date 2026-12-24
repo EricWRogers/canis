@@ -1,3 +1,4 @@
+#include "../../src/PresentationTimings.hpp"
 #include "EditorGPU.hpp"
 #include "EditorViewport.hpp"
 #include "Renderer.hpp"
@@ -5,6 +6,9 @@
 #include <SDL3/SDL_metal.h>
 #include <iostream>
 #include <atomic>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 #include <cstring>
 #include <cstdlib>
 #include <memory>
@@ -63,6 +67,9 @@ struct WindowTarget
     std::unique_ptr<void, decltype(&SDL_Metal_DestroyView)> metal{nullptr, SDL_Metal_DestroyView};
 #endif
     SDL_Window *window{};
+#if defined(_WIN32) && !defined(CANIS_XR_VULKAN)
+    WGPUBackendType windowsBackend = WGPUBackendType_D3D12;
+#endif
     template<class Create> void attach(SDL_Window *win, Create create)
     {
         if (!win)
@@ -84,7 +91,7 @@ struct WindowTarget
 #ifdef CANIS_XR_VULKAN
         create(WGPUBackendType_Vulkan, &src.chain);
 #else
-        create(WGPUBackendType_D3D12, &src.chain);
+        create(windowsBackend, &src.chain);
 #endif
 #else
         if (auto display = ptr(SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER))
@@ -127,20 +134,32 @@ struct EditorSurface : WindowTarget
     EditorViewport sceneViewport, gameViewport;
     struct SkyEntry { std::shared_ptr<MaterialImage> image; bool used = false; };
     std::unordered_map<std::string, SkyEntry> skies;
+    bool isUncapped() const { return gpu.config.presentMode != WGPUPresentMode_Fifo; }
     WGPUDevice device() const
     {
         return gpu.device;
     }
     std::unordered_map<uint64_t, std::unique_ptr<Image>> images, persistent;
     std::vector<std::unique_ptr<Image>> retired;
-    void open(SDL_Window *win)
+    void openDevice(SDL_Window *win)
     {
         int w = 0, h = 0;
         SDL_SyncWindow(win); // Wait for pending fullscreen and size changes before creating the swapchain.
         SDL_GetWindowSizeInPixels(win, &w, &h);
         if (w < 1 || h < 1)
             throw std::runtime_error("Empty editor window");
-        attach(win, [&](auto backend, auto chain) { gpu.initializeDevice(backend, chain, w, h); });
+        attach(win, [&](auto backend, auto chain) {
+            gpu.immediateRequested = SDL_GetBooleanProperty(SDL_GetWindowProperties(win), immediateProperty, false);
+            gpu.initializeDevice(backend, chain, w, h);
+            SDL_SetBooleanProperty(SDL_GetWindowProperties(win), immediateProperty,
+                                   gpu.config.presentMode != WGPUPresentMode_Fifo);
+            // Reusing the FP16 lighting snapshot caused speckling on D3D12.
+            // Relight every pixel there while keeping resident GPU geometry.
+            gameViewport.allowLightingHistory = backend != WGPUBackendType_D3D12;
+        });
+    }
+    void openUI()
+    {
         ImGui_ImplWGPU_InitInfo init;
         init.Device = gpu.device;
         init.RenderTargetFormat = gpu.colorFormat;
@@ -178,6 +197,8 @@ struct EditorSurface : WindowTarget
         return reinterpret_cast<uintptr_t>(image->view);
     }
 
+#include "PlayerDisplay.inl"
+
     void encodeUI(ImDrawData *draw, WGPUCommandEncoder encoder, WGPUTextureView view, bool transparent = false)
     {
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -189,7 +210,13 @@ struct EditorSurface : WindowTarget
         passDesc.colorAttachmentCount = 1;
         passDesc.colorAttachments = &color;
         auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
-        ImGui_ImplWGPU_RenderDrawData(draw, pass);
+        if (draw) ImGui_ImplWGPU_RenderDrawData(draw, pass);
+        else
+        {
+            wgpuRenderPassEncoderSetPipeline(pass,displayPipeline);
+            wgpuRenderPassEncoderSetBindGroup(pass,0,displayGroup,0,nullptr);
+            wgpuRenderPassEncoderDraw(pass,3,1,0,0);
+        }
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
     }
@@ -249,11 +276,14 @@ struct EditorSurface : WindowTarget
         return mapped;
     }
 
-    bool present(ImDrawData *draw, SDL_Window *target, WGPUSurface surface, WGPUSurfaceConfiguration &config)
+#include "PlayerQueue.inl"
+    bool present(ImDrawData *draw, SDL_Window *target, WGPUSurface surface, WGPUSurfaceConfiguration &config,
+                 const PlayerPacket *packet = nullptr)
     {
         int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(target, &w, &h);
-        if (!draw || draw->DisplaySize.x <= 0 || draw->DisplaySize.y <= 0 || w <= 0 || h <= 0 || SDL_GetWindowFlags(target) & SDL_WINDOW_MINIMIZED)
+        if (packet) { w = packet->outputWidth; h = packet->outputHeight; }
+        else SDL_GetWindowSizeInPixels(target, &w, &h);
+        if ((draw && (draw->DisplaySize.x <= 0 || draw->DisplaySize.y <= 0)) || w <= 0 || h <= 0 || (packet ? packet->minimized : SDL_GetWindowFlags(target) & SDL_WINDOW_MINIMIZED))
             return false;
         if (unsigned(w) != config.width || unsigned(h) != config.height)
         {
@@ -261,6 +291,12 @@ struct EditorSurface : WindowTarget
             config.height = h;
             wgpuSurfaceConfigure(surface, &config);
         }
+#ifdef __APPLE__
+        // Metal can block in nextDrawable. Let the GPU finish the scene
+        // and both sprite layers while the compositor releases a drawable.
+        if (target == window)
+            if (auto world = gameViewport.takePlayerFrame()) gpu.submit(world);
+#endif
         WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
         wgpuSurfaceGetCurrentTexture(surface, &frame);
         if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
@@ -275,19 +311,26 @@ struct EditorSurface : WindowTarget
                 throw std::runtime_error("Lost editor surface");
             return false;
         }
-        auto encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
+        // Standalone world, sprite layers and final display share a submission.
+        auto encoder = target == window ? gameViewport.takePlayerFrame() : nullptr;
+        if (!encoder) encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
         auto view = wgpuTextureCreateView(frame.texture, nullptr);
         // The compositor may resize the drawable between layout and acquisition.
-        const auto scale = draw->FramebufferScale;
-        draw->FramebufferScale = {w / draw->DisplaySize.x, h / draw->DisplaySize.y};
-        encodeUI(draw, encoder, view);
-        draw->FramebufferScale = scale;
+        if (draw)
+        {
+            const auto scale = draw->FramebufferScale;
+            draw->FramebufferScale = {w / draw->DisplaySize.x, h / draw->DisplaySize.y};
+            encodeUI(draw, encoder, view);
+            draw->FramebufferScale = scale;
+        }
+        else encodeUI(nullptr,encoder,view);
         gpu.submit(encoder);
         auto status = wgpuSurfacePresent(surface);
         wgpuTextureViewRelease(view);
         wgpuTextureRelease(frame.texture);
         if (status != WGPUStatus_Success)
             throw std::runtime_error("Could not present editor");
+        if (target == window) Canis::RecordBenchmarkPresentation();
         return true;
     }
     bool presentMain(ImDrawData *draw)
@@ -313,15 +356,57 @@ struct EditorSurface : WindowTarget
 
 };
 static thread_local std::unique_ptr<EditorSurface> editor;
+void beginPlayerFrame(bool direct)
+{
+    if (!editor) return;
+    const auto *setting = std::getenv("CANIS_RENDER_THREAD");
+    const bool useWorker = setting ? std::strcmp(setting, "1") == 0
+                                   : editor->isUncapped();
+    if (direct && useWorker)
+        editor->collecting = std::make_unique<EditorSurface::PlayerPacket>();
+    else
+    {
+        editor->drain();
+        editor->gameViewport.beginPlayerFrame();
+    }
+}
+bool queuePlayerGeometry(uint32_t width, uint32_t height, ViewportFrame &&frame)
+{
+    // Only native opaque player scenes own every resource they reference.
+    // Cloud volumes have borrowed storage and custom shaders can require
+    // immediate validation or a synchronous fallback to expanded geometry.
+    if (!editor || !editor->collecting || editor->collecting->width || frame.cloudNoise ||
+        !frame.surfaces.empty() || !frame.effects.empty() || frame.paired || frame.reuseGeometry)
+        return false;
+    auto &packet = *editor->collecting;
+    packet.width = width;
+    packet.height = height;
+    packet.world = std::move(frame);
+    return true;
+}
 uint64_t drawViewport(bool scene, uint32_t width, uint32_t height, const ViewportFrame &frame)
 {
     if (!editor) return 0;
+    if (!scene)
+    {
+        editor->drain();
+        if (editor->collecting)
+        {
+            editor->collecting.reset();
+            editor->gameViewport.beginPlayerFrame();
+        }
+    }
     auto &view = scene ? editor->sceneViewport : editor->gameViewport;
     return view.draw(editor->device(), width, height, frame);
 }
-void drawEditorSprites(bool scene, const std::vector<Sprite> &vertices, const std::vector<uint32_t> &counts,
-                       const std::vector<std::shared_ptr<MaterialImage>> &images, bool depth)
+void drawEditorSprites(bool scene, std::vector<Sprite> vertices, std::vector<uint32_t> counts,
+                       std::vector<std::shared_ptr<MaterialImage>> images, bool depth)
 {
+    if (editor && editor->collecting && !scene)
+    {
+        editor->collecting->layers.push_back({std::move(vertices), std::move(counts), std::move(images), depth});
+        return;
+    }
     if (editor) (scene ? editor->sceneViewport : editor->gameViewport).sprites(vertices,counts,images,depth);
 }
 uint32_t pickViewport(uint32_t x, uint32_t y)
@@ -335,7 +420,33 @@ bool startEditor(SDL_Window *window)
     try
     {
         auto state = std::make_unique<EditorSurface>();
-        state->open(window);
+#if defined(_WIN32) && !defined(CANIS_XR_VULKAN)
+        const char *requested = std::getenv("CANIS_WEBGPU_BACKEND");
+#if defined(CANIS_EDITOR) && !CANIS_EDITOR
+        const bool automatic = !requested || !*requested;
+#else
+        const bool automatic = false;
+#endif
+        if (automatic || (requested && std::strcmp(requested, "vulkan") == 0))
+            state->windowsBackend = WGPUBackendType_Vulkan;
+        try
+        {
+            state->openDevice(window);
+        }
+        catch (const std::runtime_error &error)
+        {
+            if (!automatic) throw;
+            // Drop the entire failed instance and its surface before trying
+            // DXGI. Explicit selections must fail visibly for diagnostics.
+            std::cerr << "WebGPU Vulkan unavailable, retrying D3D12: " << error.what() << std::endl;
+            state.reset();
+            state = std::make_unique<EditorSurface>();
+            state->openDevice(window);
+        }
+#else
+        state->openDevice(window);
+#endif
+        state->openUI();
         editor = std::move(state);
         auto &io = ImGui::GetIO();
         auto &platform = ImGui::GetPlatformIO();
@@ -452,8 +563,10 @@ bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, uns
 {
     if (!editor || !pixels || !w || !h || w > 8192 || h > 8192 || uint64_t(w) * h > 16777216)
         return false;
+    editor->drain();
     if (!image)
     {
+        if (editor->directDisplay) return editor->capture(nullptr,w,h,pixels);
         if (!draw || !draw->Valid || draw->DisplaySize.x <= 0 || draw->DisplaySize.y <= 0)
             return false;
         const auto scale = draw->FramebufferScale;
@@ -478,8 +591,27 @@ bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, uns
     single.AddDrawList(&quad);
     return editor->capture(&single, w, h, pixels, true);
 }
+void presentPlayer(uint64_t image)
+{
+    if (editor->collecting && image == deferredPlayerImage)
+    {
+        editor->directDisplay = true;
+        editor->enqueue();
+        return;
+    }
+    editor->selectDisplaySource(reinterpret_cast<WGPUTextureView>(image));
+    editor->directDisplay=true;
+    if (!editor->presentMain(nullptr) && std::getenv("CANIS_BENCH_TIMING"))
+        std::cerr << "Benchmark missed presentation" << std::endl;
+}
+bool hasPlayerDisplay()
+{
+    return editor && editor->directDisplay;
+}
 bool presentEditor(ImDrawData *draw)
 {
+    editor->drain();
+    editor->directDisplay=false;
     return editor->presentMain(draw);
 }
 unsigned detachedEditorFrames()
@@ -490,6 +622,7 @@ void stopEditor()
 {
     if (!editor)
         return;
+    editor->joinPlayerQueue();
     clearBindings();
     ImGui::DestroyPlatformWindows();
     auto &platform = ImGui::GetPlatformIO();

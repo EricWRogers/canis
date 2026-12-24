@@ -34,7 +34,7 @@ namespace Canis
         virtual bool Free() = 0;
     };
 
-    namespace WebGPU { struct MaterialImage; }
+    namespace WebGPU { struct MaterialImage; struct ResidentMesh; }
 
     class TextureAsset : public Asset
     {
@@ -662,6 +662,8 @@ namespace Canis
                 std::vector<Matrix4> matrices;
                 std::vector<Color> colors;
             };
+            // Shared immutable bind geometry, discarded with the primitive on reload.
+            mutable std::shared_ptr<WebGPU::ResidentMesh> residentMesh;
             std::vector<InstanceBuffer> instanceCache;
             uint64_t instanceSequence=0;
             unsigned int vao = 0;
@@ -843,6 +845,8 @@ namespace Canis
         bool GetPoseBounds(const Pose3D &_pose, Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
         bool GetPoseVisibilityBounds(const Pose3D &_pose, Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
         bool HasDeformingGeometry() const;
+        const std::vector<Primitive3D>& BindPrimitives() const { return m_primitives; }
+        const Pose3D& SharedPose() const { return m_sharedPose; }
         bool BuildTriangleMesh(std::vector<Vector3> &_vertices, std::vector<u32> &_indices, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
 
     private:

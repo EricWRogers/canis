@@ -177,7 +177,7 @@ bool Capture(uint64_t image, unsigned w, unsigned h, unsigned char *pixels)
 #ifdef CANIS_WEBGPU_PREVIEW
     if (UsesWebGPU())
     {
-        if (image)
+        if (image || WebGPU::hasPlayerDisplay())
             return WebGPU::captureEditor(nullptr, image, w, h, pixels);
 
         auto *draw = ImGui::GetDrawData();

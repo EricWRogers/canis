@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <webgpu/wgpu.h>
 
 namespace Canis::WebGPU
@@ -67,11 +68,44 @@ struct ViewportCamera
     float viewport[4], probeInfo[4];
     ViewportProbe probes[6];
     float weather[4];
+    float shadowChanges[8][4]{};
+    uint32_t history[4]{};
     float inverseProjection[16];
     float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
 };
+// One immutable vertex/index pair per asset primitive. Pose matrices are
+// streamed separately, so animated copies share the same bind geometry.
+struct ResidentMesh
+{
+    WGPUDevice device{};
+    WGPUBuffer vertices{}, indices{};
+    uint32_t count{};
+    float minimumAlpha = 1;
+    struct Bounds { float low[3], high[3]; int joint; };
+    std::vector<Bounds> bounds;
+    ResidentMesh() = default;
+    ResidentMesh(const ResidentMesh &) = delete;
+    ResidentMesh &operator=(const ResidentMesh &) = delete;
+    ~ResidentMesh();
+};
+struct MeshVertex
+{
+    float position[3], normal[3], uv[2], color[4], joints[4], weights[4];
+};
+std::shared_ptr<ResidentMesh> uploadMesh(WGPUDevice, const std::vector<MeshVertex> &,
+                                        const std::vector<uint32_t> &);
+struct MeshInstance
+{
+    float world[16], normal[12], node[16], nodeNormal[12];
+    float tint[4], surface[4], glow[4];
+    uint32_t id, palette, jointCount, flags;
+    float program, weather, padding[2]{};
+};
 struct ViewportFrame
 {
+    std::vector<std::shared_ptr<ResidentMesh>> meshes;
+    std::vector<MeshInstance> instances;
+    std::vector<std::array<float,16>> joints;
     bool useRates = false, reuseStereoShadows = false, reuseGeometry = false;
     bool paired = false, rateCapable = false;
     float rateX = .5f, rateY = .5f, otherX = .5f, otherY = .5f;
@@ -110,13 +144,52 @@ class EditorViewport
     WGPUTextureView resolvedView{};
     std::string postFunctions;
     bool postValid = true;
-    WGPUBuffer spriteData{}, quadIndices{};
+    // Queue writes happen before submission. Give each sprite pass its own
+    // vertex buffer so the HUD cannot overwrite world labels in flight.
+    std::vector<WGPUBuffer> spriteBuffers;
+    size_t spritePass = 0;
+    // Auto layouts differ between the depth-tested and overlay pipelines.
+    struct SpriteBinding
+    {
+        std::weak_ptr<MaterialImage> image;
+        WGPUBindGroup group{};
+    };
+    std::unordered_map<const MaterialImage *, SpriteBinding> spriteBindings[4];
+    WGPURenderPipeline inlineSprites[2]{};
+    WGPURenderPassEncoder playerPass{};
+    void endPlayerPass();
+    WGPUBuffer quadIndices{};
+    WGPUCommandEncoder pending{};
+    bool playerFrame = false;
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Trails, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Trails, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, Albedo, AlbedoRecord, SunOnly, SunHistory, PrimeDepth, PassCount };
+    struct DrawKey
+    {
+        std::shared_ptr<ResidentMesh> mesh;
+        uint32_t first;
+        Pass pipeline;
+        Maps maps;
+        bool operator==(const DrawKey &) const = default;
+    };
+    struct DrawList
+    {
+        WGPURenderBundle bundle{};
+        std::vector<DrawKey> keys;
+        void reset();
+    };
+    DrawList opaqueList, shadowLists[2];
+    void drawList(WGPURenderPassEncoder, DrawList &, const ViewportFrame &, int layer, bool recordIds = false);
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
+    WGPUBuffer instanceData{}, jointData{};
+    bool resident = false;
+    struct LightingHistory;
+    std::shared_ptr<LightingHistory> history;
+    WGPURenderPipeline packLighting{};
+    void recordLighting(WGPUCommandEncoder);
+    void updateInstances(const ViewportFrame &, const std::vector<MeshInstance> &);
     std::shared_ptr<MaterialImage> white, blackSky, noise, emptyNoise;
     void drawSky(WGPURenderPassEncoder, const ViewportFrame &);
     WGPUTexture shadowMap{};
@@ -145,15 +218,23 @@ class EditorViewport
     EditorViewport(const EditorViewport &) = delete;
     EditorViewport &operator=(const EditorViewport &) = delete;
     ~EditorViewport();
+    bool allowLightingHistory = true;
+    void beginPlayerFrame();
+    WGPUCommandEncoder takePlayerFrame();
     uint64_t draw(WGPUDevice, uint32_t, uint32_t, const ViewportFrame &);
     void sprites(const std::vector<Sprite> &, const std::vector<uint32_t> &,
                  const std::vector<std::shared_ptr<MaterialImage>> &, bool);
     std::vector<uint16_t> readRadiance();
     uint32_t pick(uint32_t x, uint32_t y);
 };
+void beginPlayerFrame(bool direct);
+// A deferred player image is an internal completion token. Only presentPlayer
+// consumes it. ImGui, mirrors, picking and probe captures need real views.
+inline constexpr uint64_t deferredPlayerImage = UINT64_MAX;
+bool queuePlayerGeometry(uint32_t width, uint32_t height, ViewportFrame &&frame);
 uint64_t drawViewport(bool scene, uint32_t width, uint32_t height, const ViewportFrame &frame);
-void drawEditorSprites(bool scene, const std::vector<Sprite> &, const std::vector<uint32_t> &,
-                       const std::vector<std::shared_ptr<MaterialImage>> &, bool depth);
+void drawEditorSprites(bool scene, std::vector<Sprite> vertices, std::vector<uint32_t> counts,
+                       std::vector<std::shared_ptr<MaterialImage>> images, bool depth);
 // Engine-owned images are resolved without a framebuffer readback.
 std::shared_ptr<MaterialImage> spriteImage(unsigned id);
 unsigned uploadSpriteImage(unsigned w, unsigned h, const uint8_t *pixels);
