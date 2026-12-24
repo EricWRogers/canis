@@ -1,7 +1,7 @@
 option(CANIS_ENABLE_OPENXR "Build desktop OpenXR headset support" OFF)
 if(CANIS_ENABLE_OPENXR)
     if(CANIS_PLATFORM_WEB OR ANDROID OR APPLE OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-        message(FATAL_ERROR "The OpenXR backend currently supports Windows OpenGL and Linux X11/GLX. Android/GLES, Vulkan and web XR need separate backends.")
+        message(FATAL_ERROR "The OpenXR backend currently supports Windows and Linux with Vulkan or OpenGL. Android/GLES and web XR need separate backends.")
     endif()
     find_package(OpenXR CONFIG REQUIRED)
     target_link_libraries(CanisEngine PRIVATE OpenXR::openxr_loader)
@@ -37,6 +37,9 @@ endif()
 # ELF symbol interposition lets this test exercise the real backend against a
 # strict API test double. It does not replace runtime validation on hardware.
 if(BUILD_TESTING AND CANIS_ENABLE_OPENXR AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CANIS_XVFB_RUN)
+    add_library(CanisXRPlayerFixture MODULE EXCLUDE_FROM_ALL tests/VRNativeTests.cpp)
+    target_compile_definitions(CanisXRPlayerFixture PRIVATE CANIS_XR_PLAYER_FIXTURE=1)
+    target_link_libraries(CanisXRPlayerFixture PRIVATE CanisEngine libglew_static OpenXR::openxr_loader)
     add_executable(CanisVRNativeTests tests/VRNativeTests.cpp)
     target_link_libraries(CanisVRNativeTests PRIVATE CanisEngine libglew_static OpenXR::openxr_loader)
     set_target_properties(CanisVRNativeTests PROPERTIES ENABLE_EXPORTS ON)

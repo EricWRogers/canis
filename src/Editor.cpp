@@ -35,6 +35,7 @@
 #include <Canis/Components.hpp>
 #include <Canis/App.hpp>
 #include <Canis/VR/VRSystem.hpp>
+#include "VR/WebGPUXR.hpp"
 #include <Canis/Time.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/IOManager.hpp>
@@ -6361,7 +6362,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         }
         grid.normals = grid.mode == SceneGrid::Mode::Normals;
         const bool nativeEditor = EditorGraphics::UsesWebGPU() && m_mode != EditorMode::HIDDEN &&
-                                  m_app->GetVR() == nullptr;
+                                  (GraphicsBackend::webGPUOnly || m_app->GetVR() == nullptr);
         const bool canvasView = nativeEditor && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D;
         const bool inspect = nativeEditor && (canvasView || grid.mode != SceneGrid::Mode::Authored);
 
@@ -9062,10 +9063,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             const ImVec2 available = ImGui::GetContentRegionAvail();
             const float width = std::max(1.0f, std::min(available.x, available.y * aspect));
             ImGui::Image(
-                (ImTextureID)(intptr_t)vr->MirrorTexture(),
+                VR::GPU::mirror ? VR::GPU::mirror : GraphicsBackend::webGPUOnly ? GraphicsBackend::mirrorToken : (ImTextureID)(intptr_t)vr->MirrorTexture(),
                 ImVec2(width, width / aspect),
-                ImVec2(eyeStart, 1.0f),
-                ImVec2(eyeEnd, 0.0f));
+                ImVec2(eyeStart, VR::GPU::mirror ? 0.f : 1.f),
+                ImVec2(eyeEnd, VR::GPU::mirror ? 1.f : 0.f));
             m_scene->GetInputManager().ClearGameMouseViewport();
             ImGui::End();
             return;
@@ -10070,7 +10071,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_playStatus.clear();
 
         m_vrPlayError.clear();
-        if (m_playTarget != 0 && !m_app->StartEditorVR(m_playTarget == 2, m_vrPlayError))
+        if (m_playTarget != 0 && !m_app->StartEditorVR(m_playTarget == 2, m_vrPlayError, m_vrFoveation))
         {
             if (m_playTarget == 2)
             {
@@ -19483,6 +19484,13 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             ImGui::Combo("##PlayTarget", &m_playTarget, "Desktop\0Headset\0VR Simulation\0");
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("Choose a desktop, headset or simulated VR session.");
+            if (m_playTarget == 1)
+            {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(ImGui::CalcTextSize("Eye tracked").x + 38.f);
+                ImGui::Combo("##VRFoveation", &m_vrFoveation, "Auto\0Fixed\0Eye tracked\0Off\0");
+                ImGui::SetItemTooltip("Foveated rendering. Auto uses eye tracking when available, otherwise fixed. Off keeps full quality.");
+            }
             static bool autoPlayRequested=false;
             const char* autoPlay=std::getenv("CANIS_EDITOR_AUTOPLAY");
             const bool startAutomatically=!autoPlayRequested && autoPlay && std::string(autoPlay)=="1";

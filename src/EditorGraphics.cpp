@@ -1,5 +1,5 @@
 #include "GraphicsBackend.hpp"
-#if CANIS_EDITOR
+#if CANIS_EDITOR || defined(CANIS_WEBGPU_PREVIEW)
 #include <Canis/EditorGraphics.hpp>
 #include <Canis/OpenGL.hpp>
 #include <SDL3/SDL.h>
@@ -70,14 +70,16 @@ class PanelImages
             {
                 if (cmd.UserCallback || cmd.TexRef._TexData || cmd.TexRef._TexID > UINT32_MAX)
                     continue;
-                const auto id = GLuint(cmd.TexRef._TexID);
-                if (auto native = WebGPU::spriteImage(id))
+                const bool mirror = GraphicsBackend::webGPUOnly && GraphicsBackend::xrMirror &&
+                                    cmd.TexRef._TexID == GraphicsBackend::mirrorToken;
+                const auto id = mirror ? GraphicsBackend::xrMirror : GLuint(cmd.TexRef._TexID);
+                if (auto native = WebGPU::spriteImage(id); !mirror && native)
                 {
                     edits.push_back({&cmd,cmd.TexRef});
                     cmd.TexRef = ImTextureRef(ImTextureID(reinterpret_cast<uintptr_t>(native->view)));
                     continue;
                 }
-                if (GraphicsBackend::webGPUOnly)
+                if (GraphicsBackend::webGPUOnly && !mirror)
                 {
                     static bool reported = false;
                     if (!reported)
@@ -125,7 +127,8 @@ class PanelImages
 bool Initialize(SDL_Window *window, void *context)
 {
 #ifdef CANIS_WEBGPU_PREVIEW
-    const auto *choice = std::getenv("CANIS_EDITOR_RENDERER");
+    const char *choice = std::getenv("CANIS_RENDERER");
+    if (!choice || !*choice) choice = std::getenv("CANIS_EDITOR_RENDERER");
     if (GraphicsBackend::webGPUOnly || (choice && std::string_view(choice) == "webgpu"))
     {
         if (!ImGui_ImplSDL3_InitForOther(window))

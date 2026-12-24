@@ -91,6 +91,7 @@ namespace Canis
         Matrix4 m_stereoViews[2]{Matrix4(1),Matrix4(1)}, m_stereoProjections[2]{Matrix4(1),Matrix4(1)};
         Vector3 m_stereoEyes[2]{};
         bool m_stereoFrame = false;
+        float m_stereoShaderTime = 0.f;
         bool m_stereoPrepared = false;
         bool m_stereoShadowReady = false;
         Vector3 m_stereoShadowCenter{0.0f};

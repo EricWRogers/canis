@@ -77,7 +77,11 @@ struct WindowTarget
         WGPUSurfaceSourceWindowsHWND src = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
         src.hinstance = ptr(SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER);
         src.hwnd = ptr(SDL_PROP_WINDOW_WIN32_HWND_POINTER);
+#ifdef CANIS_XR_VULKAN
+        create(WGPUBackendType_Vulkan, &src.chain);
+#else
         create(WGPUBackendType_D3D12, &src.chain);
+#endif
 #else
         if (auto display = ptr(SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER))
         {

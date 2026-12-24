@@ -20,6 +20,14 @@
 #include <GL/glx.h>
 #define XR_USE_PLATFORM_XLIB
 #endif
+#ifdef CANIS_XR_VULKAN
+#include "WebGPUXR.hpp"
+#include "../GraphicsBackend.hpp"
+#include "EditorGPU.hpp"
+#include <webgpu/wgpu.h>
+#include <vulkan/vulkan.h>
+#define XR_USE_GRAPHICS_API_VULKAN
+#endif
 #define XR_USE_GRAPHICS_API_OPENGL
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -45,15 +53,22 @@ namespace Canis::VR
                 {p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z}, valid};
         }
         constexpr XrSpaceLocationFlags validPose = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+#ifdef CANIS_XR_VULKAN
+#include "VulkanBinding.inl"
+#endif
         struct Chain
         {
             XrSwapchain handle = XR_NULL_HANDLE;
             int width = 0, height = 0;
             GLuint framebuffer = 0, depth = 0;
             std::vector<XrSwapchainImageOpenGLKHR> images;
+#ifdef CANIS_XR_VULKAN
+            std::vector<WGPUTextureView> views;
+#endif
         };
         class NativeBackend final : public OpenXRBackend
         {
+            bool direct = false;
             XrInstance instance = XR_NULL_HANDLE;
             XrSystemId system = XR_NULL_SYSTEM_ID;
             XrSession session = XR_NULL_HANDLE;
@@ -378,6 +393,13 @@ namespace Canis::VR
                 }
                 for (auto& chain : chains)
                 {
+#ifdef CANIS_XR_VULKAN
+                    if (!chain.views.empty())
+                    {
+                        for (auto view : chain.views) wgpuTextureViewRelease(view);
+                        wgpuDevicePoll(WebGPU::editorDevice(), true, nullptr);
+                    }
+#endif
                     if (chain.framebuffer) glDeleteFramebuffers(1, &chain.framebuffer);
                     if (chain.depth) glDeleteRenderbuffers(1, &chain.depth);
                     if (chain.handle) xrDestroySwapchain(chain.handle);
@@ -401,10 +423,15 @@ namespace Canis::VR
                 std::vector<XrExtensionProperties> extensions(count, {XR_TYPE_EXTENSION_PROPERTIES});
                 Check(xrEnumerateInstanceExtensionProperties(nullptr, count, &count, extensions.data()), "xrEnumerateInstanceExtensionProperties");
                 for (const auto& e : extensions) diagnostics.extensions.emplace_back(e.extensionName);
-                if (std::find(diagnostics.extensions.begin(), diagnostics.extensions.end(), XR_KHR_OPENGL_ENABLE_EXTENSION_NAME) == diagnostics.extensions.end())
-                    throw std::runtime_error("The active OpenXR runtime does not support desktop OpenGL (XR_KHR_opengl_enable). Select SteamVR or a compatible OpenGL runtime.");
-                std::vector<const char*> enabled{XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
-                const bool gazeExtension = config.foveation == FoveationMode::EyeTracked &&
+                const char *graphics = XR_KHR_OPENGL_ENABLE_EXTENSION_NAME;
+#ifdef CANIS_XR_VULKAN
+                direct = GraphicsBackend::webGPUOnly;
+                if (direct) graphics = XR_KHR_VULKAN_ENABLE_EXTENSION_NAME;
+#endif
+                if (std::find(diagnostics.extensions.begin(), diagnostics.extensions.end(), graphics) == diagnostics.extensions.end())
+                    throw std::runtime_error(std::string("OpenXR runtime lacks ") + graphics);
+                std::vector<const char*> enabled{graphics};
+                const bool gazeExtension = (config.foveation == FoveationMode::EyeTracked || config.foveation == FoveationMode::Auto) &&
                     std::find(diagnostics.extensions.begin(), diagnostics.extensions.end(), XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME) != diagnostics.extensions.end();
                 if (gazeExtension) enabled.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
                 const bool handExtension = std::find(diagnostics.extensions.begin(), diagnostics.extensions.end(), XR_EXT_HAND_TRACKING_EXTENSION_NAME) != diagnostics.extensions.end();
@@ -433,43 +460,57 @@ namespace Canis::VR
                     gazeSupported = gaze.supportsEyeGazeInteraction;
                     diagnostics.eyeGazeSupported = gazeSupported;
                 }
-                PFN_xrGetOpenGLGraphicsRequirementsKHR requirementsFn = nullptr;
-                Check(xrGetInstanceProcAddr(instance, "xrGetOpenGLGraphicsRequirementsKHR", reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)), "xrGetInstanceProcAddr");
-                XrGraphicsRequirementsOpenGLKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR};
-                Check(requirementsFn(instance, system, &requirements), "xrGetOpenGLGraphicsRequirementsKHR");
-                GLint major = 0, minor = 0;
-                glGetIntegerv(GL_MAJOR_VERSION, &major); glGetIntegerv(GL_MINOR_VERSION, &minor);
-                auto version = XR_MAKE_VERSION(major, minor, 0);
-                if (version < requirements.minApiVersionSupported || version > requirements.maxApiVersionSupported)
-                    throw std::runtime_error("Current OpenGL context version is outside the OpenXR runtime's supported range");
-#ifdef _WIN32
-                XrGraphicsBindingOpenGLWin32KHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR};
-                // Borrow the exact DC/context pair owned by SDL; do not acquire
-                // or release a second window DC around a live WGL context.
-                binding.hDC = wglGetCurrentDC(); binding.hGLRC = wglGetCurrentContext();
-                if (!binding.hDC || !binding.hGLRC) throw std::runtime_error("OpenXR requires an active WGL context");
-#else
-                (void)window;
-                XrGraphicsBindingOpenGLXlibKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR};
-                binding.xDisplay = glXGetCurrentDisplay(); binding.glxContext = glXGetCurrentContext(); binding.glxDrawable = glXGetCurrentDrawable();
-                if (!binding.xDisplay || !binding.glxContext) throw std::runtime_error("OpenXR OpenGL requires an active X11/GLX context; EGL/Wayland is not implemented");
-                int configID = 0;
-                if (glXQueryContext(binding.xDisplay, binding.glxContext, GLX_FBCONFIG_ID, &configID) != Success)
-                    throw std::runtime_error("Cannot query GLX framebuffer configuration");
-                int screen = 0;
-                glXQueryContext(binding.xDisplay, binding.glxContext, GLX_SCREEN, &screen);
-                const int attrs[] = {GLX_FBCONFIG_ID, configID, None};
-                int configsCount = 0;
-                auto configs = glXChooseFBConfig(binding.xDisplay, screen, attrs, &configsCount);
-                if (!configs || !configsCount) { if (configs) XFree(configs); throw std::runtime_error("No matching GLX framebuffer configuration"); }
-                binding.glxFBConfig = configs[0];
-                auto visual = glXGetVisualFromFBConfig(binding.xDisplay, configs[0]);
-                XFree(configs);
-                if (!visual) throw std::runtime_error("No GLX visual");
-                binding.visualid = visual->visualid; XFree(visual);
+#ifdef CANIS_XR_VULKAN
+                if (direct)
+                {
+                    auto binding = VulkanBinding(instance, system);
+                    XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO};
+                    info.systemId = system;
+                    info.next = &binding;
+                    Check(xrCreateSession(instance, &info, &session), "xrCreateSession(Vulkan)");
+                    Debug::Log("OpenXR direct WebGPU Vulkan session");
+                }
+                else
 #endif
-                XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO}; sessionInfo.systemId = system; sessionInfo.next = &binding;
-                Check(xrCreateSession(instance, &sessionInfo, &session), "xrCreateSession");
+                {
+                    PFN_xrGetOpenGLGraphicsRequirementsKHR requirementsFn = nullptr;
+                    Check(xrGetInstanceProcAddr(instance, "xrGetOpenGLGraphicsRequirementsKHR", reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)), "xrGetInstanceProcAddr");
+                    XrGraphicsRequirementsOpenGLKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR};
+                    Check(requirementsFn(instance, system, &requirements), "xrGetOpenGLGraphicsRequirementsKHR");
+                    GLint major = 0, minor = 0;
+                    glGetIntegerv(GL_MAJOR_VERSION, &major); glGetIntegerv(GL_MINOR_VERSION, &minor);
+                    auto version = XR_MAKE_VERSION(major, minor, 0);
+                    if (version < requirements.minApiVersionSupported || version > requirements.maxApiVersionSupported)
+                        throw std::runtime_error("Current OpenGL context version is outside the OpenXR runtime's supported range");
+#ifdef _WIN32
+                    XrGraphicsBindingOpenGLWin32KHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR};
+                    // Borrow the exact DC/context pair owned by SDL; do not acquire
+                    // or release a second window DC around a live WGL context.
+                    binding.hDC = wglGetCurrentDC(); binding.hGLRC = wglGetCurrentContext();
+                    if (!binding.hDC || !binding.hGLRC) throw std::runtime_error("OpenXR requires an active WGL context");
+#else
+                    (void)window;
+                    XrGraphicsBindingOpenGLXlibKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR};
+                    binding.xDisplay = glXGetCurrentDisplay(); binding.glxContext = glXGetCurrentContext(); binding.glxDrawable = glXGetCurrentDrawable();
+                    if (!binding.xDisplay || !binding.glxContext) throw std::runtime_error("OpenXR OpenGL requires an active X11/GLX context; EGL/Wayland is not implemented");
+                    int configID = 0;
+                    if (glXQueryContext(binding.xDisplay, binding.glxContext, GLX_FBCONFIG_ID, &configID) != Success)
+                        throw std::runtime_error("Cannot query GLX framebuffer configuration");
+                    int screen = 0;
+                    glXQueryContext(binding.xDisplay, binding.glxContext, GLX_SCREEN, &screen);
+                    const int attrs[] = {GLX_FBCONFIG_ID, configID, None};
+                    int configsCount = 0;
+                    auto configs = glXChooseFBConfig(binding.xDisplay, screen, attrs, &configsCount);
+                    if (!configs || !configsCount) { if (configs) XFree(configs); throw std::runtime_error("No matching GLX framebuffer configuration"); }
+                    binding.glxFBConfig = configs[0];
+                    auto visual = glXGetVisualFromFBConfig(binding.xDisplay, configs[0]);
+                    XFree(configs);
+                    if (!visual) throw std::runtime_error("No GLX visual");
+                    binding.visualid = visual->visualid; XFree(visual);
+#endif
+                    XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO}; sessionInfo.systemId = system; sessionInfo.next = &binding;
+                    Check(xrCreateSession(instance, &sessionInfo, &session), "xrCreateSession");
+                }
                 if (handExtension) HandTrackingSetup(diagnostics);
                 Check(xrEnumerateReferenceSpaces(session, 0, &count, nullptr), "xrEnumerateReferenceSpaces");
                 std::vector<XrReferenceSpaceType> spaces(count);
@@ -497,28 +538,57 @@ namespace Canis::VR
                 // Canis shaders emit display-encoded colors: store them in an sRGB
                 // texture with framebuffer conversion OFF so the compositor decodes once.
                 int64_t format = 0;
+#ifdef CANIS_XR_VULKAN
+                if (direct)
+                {
+                    for (auto candidate : {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB})
+                        if (!format && std::find(formats.begin(), formats.end(), candidate) != formats.end()) format = candidate;
+                    GPU::bgra = format == VK_FORMAT_B8G8R8A8_SRGB;
+                }
+                else
+#endif
                 for (int64_t candidate : {int64_t(GL_SRGB8_ALPHA8)})
                     if (!format && std::find(formats.begin(), formats.end(), candidate) != formats.end()) format = candidate;
                 if (!format) throw std::runtime_error("OpenXR has no sRGB8 color swapchain format required by the Canis shader output");
                 GLint oldFbo = 0, oldRbo = 0;
-                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo); glGetIntegerv(GL_RENDERBUFFER_BINDING, &oldRbo);
+                if (!direct) { glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo); glGetIntegerv(GL_RENDERBUFFER_BINDING, &oldRbo); }
                 for (unsigned i = 0; i < 2; ++i)
                 {
                     auto& chain = chains[i];
                     chain.width = recommendations[i].recommendedImageRectWidth; chain.height = recommendations[i].recommendedImageRectHeight;
                     XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-                    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+                    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | (direct ? 0 : XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT);
                     info.format = format; info.sampleCount = 1; info.width = chain.width; info.height = chain.height;
                     info.faceCount = 1; info.arraySize = 1; info.mipCount = 1;
                     Check(xrCreateSwapchain(session, &info, &chain.handle), "xrCreateSwapchain");
                     Check(xrEnumerateSwapchainImages(chain.handle, 0, &count, nullptr), "xrEnumerateSwapchainImages");
+#ifdef CANIS_XR_VULKAN
+                    if (direct)
+                    {
+                        std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+                        Check(xrEnumerateSwapchainImages(chain.handle, count, &count,
+                            reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())), "Vulkan swapchain images");
+                        chain.views.reserve(count);
+                        for (auto image : images)
+                        {
+                            auto texture = canis_import_eye(WebGPU::editorDevice(), uint64_t(image.image),
+                                chain.width, chain.height, GPU::bgra);
+                            if (!texture) throw std::runtime_error("Cannot import OpenXR image");
+                            auto view = wgpuTextureCreateView(texture, nullptr);
+                            wgpuTextureRelease(texture);
+                            if (!view) throw std::runtime_error("Cannot create OpenXR image view");
+                            chain.views.push_back(view);
+                        }
+                        continue;
+                    }
+#endif
                     chain.images.resize(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR});
                     Check(xrEnumerateSwapchainImages(chain.handle, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(chain.images.data())), "xrEnumerateSwapchainImages");
                     glGenFramebuffers(1, &chain.framebuffer); glGenRenderbuffers(1, &chain.depth);
                     glBindRenderbuffer(GL_RENDERBUFFER, chain.depth);
                     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, chain.width, chain.height);
                 }
-                glBindFramebuffer(GL_FRAMEBUFFER, oldFbo); glBindRenderbuffer(GL_RENDERBUFFER, oldRbo);
+                if (!direct) { glBindFramebuffer(GL_FRAMEBUFFER, oldFbo); glBindRenderbuffer(GL_RENDERBUFFER, oldRbo); }
             }
             void Begin(State& state) override
             {
@@ -577,6 +647,35 @@ namespace Canis::VR
                 ReadInput(state);
                 ReadHandJoints(state);
             }
+            // Refresh both eyes together after the game update and swapchain wait.
+            // Use the same predicted display time for rendering and projection submission.
+            void RefreshRenderViews(State &state)
+            {
+                XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+                locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                locate.displayTime = displayTime;
+                locate.space = space;
+                XrViewState status{XR_TYPE_VIEW_STATE};
+                uint32_t count = 0;
+                auto latest = views;
+                Check(xrLocateViews(session, &locate, &status, 2, &count, latest.data()), "xrLocateViews(render)");
+                constexpr auto valid = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+                if (count != 2 || (status.viewStateFlags & valid) != valid) return;
+                views = latest;
+                for (unsigned i = 0; i < 2; ++i)
+                {
+                    auto &eye = state.eyes[i];
+                    eye.pose = ConvertPose(views[i].pose, true, floorOffset);
+                    const auto &f = views[i].fov;
+                    // The game may have overridden the near and far planes after BeginFrame.
+                    const auto clip = eye.projection;
+                    eye.projection = Projection(f.angleLeft, f.angleRight, f.angleDown, f.angleUp,
+                                                config.nearClip, config.farClip);
+                    eye.projection[2][2] = clip[2][2];
+                    eye.projection[3][2] = clip[3][2];
+                }
+            }
+
             void RenderEnd(State& state, const System::RenderEye& render, const Matrix4& origin, unsigned int mirror, int mirrorWidth, int mirrorHeight) override
             {
                 if (!begun) return;
@@ -596,17 +695,29 @@ namespace Canis::VR
                             auto release = [&] { XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; return xrReleaseSwapchainImage(chain.handle, &info); };
                             try
                             {
-                                glBindFramebuffer(GL_FRAMEBUFFER, chain.framebuffer);
-                                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, chain.images.at(index).image, 0);
-                                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, chain.depth);
-                                if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("OpenXR eye framebuffer incomplete");
-                                glViewport(0, 0, chain.width, chain.height);
-                                glClearColor(0.05f, 0.06f, 0.08f, 1);
-                                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-                                render(state.eyes[i], glm::inverse(origin * PoseMatrix(state.eyes[i].pose)), chain.framebuffer);
-                                glBindFramebuffer(GL_READ_FRAMEBUFFER, chain.framebuffer); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mirror);
-                                glBlitFramebuffer(0, 0, chain.width, chain.height, i * (mirrorWidth / 2), 0, (i + 1) * (mirrorWidth / 2), mirrorHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-                                glFlush();
+#ifdef CANIS_XR_VULKAN
+                                if (direct)
+                                {
+                                    if (i == 0) RefreshRenderViews(state);
+                                    GPU::attachment = chain.views.at(index);
+                                    struct Reset { ~Reset() { GPU::attachment = nullptr; } } reset;
+                                    render(state.eyes[i], glm::inverse(origin * PoseMatrix(state.eyes[i].pose)), 0);
+                                }
+                                else
+#endif
+                                {
+                                    glBindFramebuffer(GL_FRAMEBUFFER, chain.framebuffer);
+                                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, chain.images.at(index).image, 0);
+                                    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, chain.depth);
+                                    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("OpenXR eye framebuffer incomplete");
+                                    glViewport(0, 0, chain.width, chain.height);
+                                    glClearColor(0.05f, 0.06f, 0.08f, 1);
+                                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                                    render(state.eyes[i], glm::inverse(origin * PoseMatrix(state.eyes[i].pose)), chain.framebuffer);
+                                    glBindFramebuffer(GL_READ_FRAMEBUFFER, chain.framebuffer); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mirror);
+                                    glBlitFramebuffer(0, 0, chain.width, chain.height, i * (mirrorWidth / 2), 0, (i + 1) * (mirrorWidth / 2), mirrorHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                                    glFlush();
+                                }
                             }
                             catch (...) { release(); throw; }
                             Check(release(), "xrReleaseSwapchainImage");

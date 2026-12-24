@@ -70,6 +70,7 @@ namespace Canis
         bool IsResized();
 
         void* GetSDLWindow() { return m_window; }
+        bool PrepareXRBinding();
         void* GetGLContext() { return m_context; }
 
         Sync GetSync();
@@ -79,6 +80,7 @@ namespace Canis
     private:
         void* m_window = nullptr;
         void* m_context = nullptr;
+        void* m_xrWindow = nullptr;
 
         Color m_clearColor;
 

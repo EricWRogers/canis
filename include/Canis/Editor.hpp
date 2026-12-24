@@ -471,6 +471,7 @@ namespace Canis
         int m_index = 0;
         bool m_forceRefresh = false;
         EditorMode m_mode = EditorMode::EDIT;
+        int m_vrFoveation = 0; // Auto, fixed, eye-tracked, off.
         int m_playTarget = 0; // Desktop, Headset, VR Simulation.
         int m_vrPreviewEye = 0; // Both eyes, left eye, right eye (editor preview only).
         bool m_playPending = false;

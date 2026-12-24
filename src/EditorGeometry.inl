@@ -1,6 +1,6 @@
 // Geometry inspection uses the renderer's live camera, LOD selection and
 // hierarchical transforms. Decline the whole view if a pose would be lost.
-if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebGPU::editorActive())
+if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || GraphicsBackend::webGPUOnly) && WebGPU::editorActive())
 {
     auto *request = _registry.ctx().find<SceneGrid>();
     if (request && request->requested)
@@ -12,9 +12,16 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
         unsigned localLights = 0, cascades = 0;
         auto renderGeometry = [&]() -> uint64_t {
             WebGPU::ViewportFrame frame;
+            frame.reuseStereoShadows = m_stereoFrame && m_stereoShadowReady;
+            frame.useRates = m_stereoFrame && VR::GPU::useRates;
+            frame.rateX = VR::GPU::centerX;
+            frame.rateY = VR::GPU::centerY;
             frame.camera.viewport[0] = float(window->GetScreenWidth());
             frame.camera.viewport[1] = float(window->GetScreenHeight());
-            frame.camera.viewport[2] = float(Time::TimeSinceLaunch()) / 1000.f;
+            // Both eyes must evaluate animated materials at one instant.
+            if (!m_stereoFrame || !m_stereoShadowReady)
+                m_stereoShaderTime = float(Time::TimeSinceLaunch()) / 1000.f;
+            frame.camera.viewport[2] = m_stereoShaderTime;
             auto wetness = scene->GetSurfaceWetnessSettings();
             wetness.Sanitize();
             frame.camera.weather[0] = wetness.enabled ? wetness.amount : -1.f;
@@ -155,8 +162,10 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
                         ? std::max(1.f, distance) : std::clamp(cameraFarClip * .5f, 40.f, 120.f));
                     const auto invP = glm::inverse(projection);
                     const auto invV = glm::inverse(view);
+                    const auto *views = m_stereoFrame ? m_stereoViews : nullptr;
+                    const auto *projections = m_stereoFrame ? m_stereoProjections : nullptr;
                     const auto farFit = FitDirectionalShadow(invP, invV, cameraPosition, sun.direction,
-                                                             reach, 20.f, 8.f, 50.f, size);
+                                                             reach, 20.f, 8.f, 50.f, size, views, projections);
                     shadowFit[0] = farFit.matrix;
                     cascades = settings.shadowCascades > 1 && reach >= 12.f ? 2 : 1;
                     const float nearEnd = std::min(24.f, reach / 3.f);
@@ -165,7 +174,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
                     if (cascades == 2)
                     {
                         const auto nearFit = FitDirectionalShadow(invP, invV, cameraPosition, sun.direction,
-                            nearEnd, 4.f, 2.f, (farFit.scale.y + .1f) * .5f, size);
+                            nearEnd, 4.f, 2.f, (farFit.scale.y + .1f) * .5f, size, views, projections);
                         shadowFit[1] = nearFit.matrix;
                         frame.camera.scale[2] = nearFit.scale.x;
                         frame.camera.scale[3] = nearFit.scale.y;
@@ -254,291 +263,320 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
                     frame.effects.push_back(stage);
                 }
             }
-            struct TranslucentPart
+            // Share only camera-independent data. The second eye still computes
+            // its own projection, lighting, fog, trail facing and gaze position.
+            auto &shared = m_batchCache->stereoGeometry;
+            const bool share = m_stereoFrame && !request->scenePass && !request->probeFrame;
+            if (share && !m_stereoShadowReady)
             {
-                int priority;
-                float distanceSquared;
-                bool writeDepth;
-                uint32_t material;
-                std::vector<uint32_t> indices;
+                shared = {};
+                m_batchCache->stereoGeometryReady = false;
+            }
+            auto moveGeometry = [](auto &to, auto &from) {
+                to.vertices = std::move(from.vertices);
+                to.indices = std::move(from.indices);
+                to.shadowIndices = std::move(from.shadowIndices);
+                to.shadowParts = std::move(from.shadowParts);
+                to.opaqueParts = std::move(from.opaqueParts);
+                to.materials = std::move(from.materials);
+                to.surfaces = std::move(from.surfaces);
             };
-            std::vector<TranslucentPart> translucent;
-            size_t indexCount = 0;
-            std::vector<ModelAsset::PrimitiveBuild3D> primitives;
-            for (const auto &candidate : m_batchCache->candidates)
+            if (share && m_stereoShadowReady && m_batchCache->stereoGeometryReady)
             {
-                const auto handle = candidate.handle;
-                auto &model = _registry.get<Model>(handle);
-                auto &transform = _registry.get<Transform>(handle);
-                auto *entity = model.entity ? model.entity : transform.entity;
-                const auto id = RenderModelId(handle, model);
-                if (id < 0) continue;
-                const auto &matrix = RenderMatrix(handle, transform);
-                // Keep off-camera casters whose shadows can fall into the view.
-                auto outside = [&](const Vector3 &low, const Vector3 &high) {
-                    if (!BoundsOutsideFrustum(vp * matrix, low, high)) return false;
-                    if (model.castShadow)
-                        for (unsigned layer = 0; layer < cascades; ++layer)
-                            if (!BoundsOutsideFrustum(shadowFit[layer] * matrix, low, high)) return false;
-                    return true;
-                };
-                if (candidate.cullable && outside(candidate.minimum, candidate.maximum))
-                    continue;
-                auto *asset = AssetManager::GetModel(id);
-                if (!entity || !asset) return 0;
-                const auto index = scene->GetEntityIndex(*entity);
-                if (index < 0) return 0;
-                const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(handle), model, *asset);
-                if (!asset->ExportInspectionPrimitives(primitives, pose, model.nodeIndex, model.applyNodeTransform))
-                    return 0;
-
-                // Replace resident overview ranges with their high-detail tiles.
-                // Drawing both surfaces causes z-fighting at tile boundaries.
-                if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !stream->tiles.empty())
+                moveGeometry(frame, shared);
+                frame.reuseGeometry = true;
+                m_batchCache->stereoGeometryReady = false;
+            }
+            else
+            {
+                struct TranslucentPart
                 {
-                    auto *terrain = _registry.try_get<Terrain>(handle);
-                    if (!terrain || primitives.size() != 1) return 0;
-                    auto *data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain->terrain));
-                    if (!data) return 0;
-                    stream->Update(*entity, *data, cameraPosition);
-                    auto overview = std::move(primitives.front().indices);
-                    primitives.front().indices.clear();
-                    std::vector<ModelAsset::PrimitiveBuild3D> detail;
-                    for (const auto &tile : stream->tiles)
+                    int priority;
+                    float distanceSquared;
+                    bool writeDepth;
+                    uint32_t material;
+                    std::vector<uint32_t> indices;
+                };
+                std::vector<TranslucentPart> translucent;
+                size_t indexCount = 0;
+                std::vector<ModelAsset::PrimitiveBuild3D> primitives;
+                const auto otherVP = share ? m_stereoProjections[1] * m_stereoViews[1] : vp;
+                for (const auto &candidate : m_batchCache->candidates)
+                {
+                    const auto handle = candidate.handle;
+                    auto &model = _registry.get<Model>(handle);
+                    auto &transform = _registry.get<Transform>(handle);
+                    auto *entity = model.entity ? model.entity : transform.entity;
+                    const auto id = RenderModelId(handle, model);
+                    if (id < 0) continue;
+                    const auto &matrix = RenderMatrix(handle, transform);
+                    // Keep off-camera casters whose shadows can fall into the view.
+                    auto outside = [&](const Vector3 &low, const Vector3 &high) {
+                        if (!BoundsOutsideFrustum(vp * matrix, low, high)) return false;
+                        if (share && !BoundsOutsideFrustum(otherVP * matrix, low, high)) return false;
+                        if (model.castShadow)
+                            for (unsigned layer = 0; layer < cascades; ++layer)
+                                if (!BoundsOutsideFrustum(shadowFit[layer] * matrix, low, high)) return false;
+                        return true;
+                    };
+                    if (candidate.cullable && outside(candidate.minimum, candidate.maximum))
+                        continue;
+                    auto *asset = AssetManager::GetModel(id);
+                    if (!entity || !asset) return 0;
+                    const auto index = scene->GetEntityIndex(*entity);
+                    if (index < 0) return 0;
+                    const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(handle), model, *asset);
+                    if (!asset->ExportInspectionPrimitives(primitives, pose, model.nodeIndex, model.applyNodeTransform))
+                        return 0;
+
+                    // Replace resident overview ranges with their high-detail tiles.
+                    // Drawing both surfaces causes z-fighting at tile boundaries.
+                    if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !stream->tiles.empty())
                     {
-                        if (outside(tile.low, tile.high)) continue;
-                        if (tile.detail)
-                        {
-                            if (!tile.detail->ExportStaticPrimitives(detail)) return 0;
-                            for (auto &part : detail) primitives.push_back(std::move(part));
-                        }
-                        else
-                        {
-                            const size_t start = tile.range.first, end = start + tile.range.count;
-                            if (end > overview.size()) return 0;
-                            auto &indices = primitives.front().indices;
-                            indices.insert(indices.end(), overview.begin() + start, overview.begin() + end);
-                        }
-                    }
-                }
-                const auto *material = _registry.try_get<Material>(handle);
-                // Bare terrain has white vertices and no albedo. Mid-gray keeps
-                // slopes legible under the scene's sun and bloom in Solid.
-                const bool bareTerrain = _registry.try_get<Terrain>(handle) && !material;
-                TerrainAsset *paint = nullptr;
-                if (materials)
-                    if (const auto *terrain = _registry.try_get<Terrain>(handle))
-                    {
+                        auto *terrain = _registry.try_get<Terrain>(handle);
+                        if (!terrain || primitives.size() != 1) return 0;
                         auto *data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain->terrain));
-                        if (data && std::any_of(std::begin(data->layers),std::end(data->layers),
-                            [](const auto &layer){return !layer.texturePath.empty();})) paint = data;
-                    }
-                auto appendParts = [&](const auto &parts, const Matrix4 &matrix, bool plant) -> bool {
-                    const auto basis = glm::mat3(matrix);
-                    const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
-                        ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
-                    for (const auto &part : parts)
-                    {
-                        if (part.indices.empty()) continue;
-                        if (frame.vertices.size() + part.vertices.size() > 4000000 ||
-                            indexCount + part.indices.size() > 16000000)
-                            return false;
-                        auto tint = LODColor(handle, model.color) * part.baseColor;
-                        if (bareTerrain && !paint && !plant)
-                            tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
-                        const MaterialAsset *surface = nullptr;
-                        if (material)
+                        if (!data) return 0;
+                        stream->Update(*entity, *data, cameraPosition);
+                        auto overview = std::move(primitives.front().indices);
+                        primitives.front().indices.clear();
+                        std::vector<ModelAsset::PrimitiveBuild3D> detail;
+                        for (const auto &tile : stream->tiles)
                         {
-                            tint *= material->color;
-                            auto id = material->materialId;
-                            const auto slot = part.materialSlot;
-                            if (slot >= 0 && size_t(slot) < material->materialIds.size() && material->materialIds[slot] >= 0)
-                                id = material->materialIds[slot];
-                            if (id >= 0)
-                                surface = AssetManager::GetMaterial(id);
-                            if (surface)
-                                tint *= surface->color;
-                        }
-                        const auto first = static_cast<uint32_t>(frame.vertices.size());
-                        bool blend = false;
-                        uint32_t mapIndex = 0;
-                        float program = 0;
-                        float normalScale = 0;
-                        Vector3 emission(0);
-                        if (materials)
-                        {
-                            int maps[] = {
-                                surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
-                                surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
-                                surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
-                                surface ? surface->metallicId : -1,
-                                surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
-                            };
-                            if (surface && surface->shaderId >= 0)
+                            if (outside(tile.low, tile.high)) continue;
+                            if (tile.detail)
                             {
-                                const auto &code = WebGPU::surfaceCode(*surface);
-                                if (!code.supported) return false;
-                                if (!code.body.empty())
+                                if (!tile.detail->ExportStaticPrimitives(detail)) return 0;
+                                for (auto &part : detail) primitives.push_back(std::move(part));
+                            }
+                            else
+                            {
+                                const size_t start = tile.range.first, end = start + tile.range.count;
+                                if (end > overview.size()) return 0;
+                                auto &indices = primitives.front().indices;
+                                indices.insert(indices.end(), overview.begin() + start, overview.begin() + end);
+                            }
+                        }
+                    }
+                    const auto *material = _registry.try_get<Material>(handle);
+                    // Bare terrain has white vertices and no albedo. Mid-gray keeps
+                    // slopes legible under the scene's sun and bloom in Solid.
+                    const bool bareTerrain = _registry.try_get<Terrain>(handle) && !material;
+                    TerrainAsset *paint = nullptr;
+                    if (materials)
+                        if (const auto *terrain = _registry.try_get<Terrain>(handle))
+                        {
+                            auto *data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain->terrain));
+                            if (data && std::any_of(std::begin(data->layers),std::end(data->layers),
+                                [](const auto &layer){return !layer.texturePath.empty();})) paint = data;
+                        }
+                    auto appendParts = [&](const auto &parts, const Matrix4 &matrix, bool plant) -> bool {
+                        const auto basis = glm::mat3(matrix);
+                        const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
+                            ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
+                        for (const auto &part : parts)
+                        {
+                            if (part.indices.empty()) continue;
+                            if (frame.vertices.size() + part.vertices.size() > 4000000 ||
+                                indexCount + part.indices.size() > 16000000)
+                                return false;
+                            auto tint = LODColor(handle, model.color) * part.baseColor;
+                            if (bareTerrain && !paint && !plant)
+                                tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
+                            const MaterialAsset *surface = nullptr;
+                            if (material)
+                            {
+                                tint *= material->color;
+                                auto id = material->materialId;
+                                const auto slot = part.materialSlot;
+                                if (slot >= 0 && size_t(slot) < material->materialIds.size() && material->materialIds[slot] >= 0)
+                                    id = material->materialIds[slot];
+                                if (id >= 0)
+                                    surface = AssetManager::GetMaterial(id);
+                                if (surface)
+                                    tint *= surface->color;
+                            }
+                            const auto first = static_cast<uint32_t>(frame.vertices.size());
+                            bool blend = false;
+                            uint32_t mapIndex = 0;
+                            float program = 0;
+                            float normalScale = 0;
+                            Vector3 emission(0);
+                            if (materials)
+                            {
+                                int maps[] = {
+                                    surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
+                                    surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
+                                    surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
+                                    surface ? surface->metallicId : -1,
+                                    surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
+                                };
+                                if (surface && surface->shaderId >= 0)
                                 {
-                                    program = WebGPU::registerSurface(frame,code.body);
-                                    blend = code.body.find("sgSceneColor(") != std::string::npos ||
-                                            code.body.find("sgSceneDepthDifference(") != std::string::npos;
-                                    const auto *shader = AssetManager::Get<ShaderAsset>(surface->shaderId);
-                                    if (shader && shader->IsShaderGraph())
+                                    const auto &code = WebGPU::surfaceCode(*surface);
+                                    if (!code.supported) return false;
+                                    if (!code.body.empty())
                                     {
-                                        // The graph loader marks an unconnected alpha output as instancing-safe.
-                                        blend |= !shader->SupportsGraphInstancing();
-                                        std::copy(code.textures.begin(),code.textures.end(),maps);
+                                        program = WebGPU::registerSurface(frame,code.body);
+                                        blend = code.body.find("sgSceneColor(") != std::string::npos ||
+                                                code.body.find("sgSceneDepthDifference(") != std::string::npos;
+                                        const auto *shader = AssetManager::Get<ShaderAsset>(surface->shaderId);
+                                        if (shader && shader->IsShaderGraph())
+                                        {
+                                            // The graph loader marks an unconnected alpha output as instancing-safe.
+                                            blend |= !shader->SupportsGraphInstancing();
+                                            std::copy(code.textures.begin(),code.textures.end(),maps);
+                                        }
+                                    }
+                                }
+                                mapIndex = uint32_t(frame.materials.size());
+                                auto &images = frame.materials.emplace_back();
+                                for (size_t m = 0; m < images.size(); ++m)
+                                {
+                                    if (maps[m] < 0) continue;
+                                    auto *asset = AssetManager::GetTexture(maps[m]);
+                                    if (!asset || !(images[m] = asset->GetInspectionImage())) return false;
+                                }
+                                if (paint && !plant && !program)
+                                {
+                                    images = {};
+                                    images[0] = paint->GetInspectionSplatmap();
+                                    if (!images[0]) return false;
+                                    for (int l=0; l<4; ++l)
+                                    {
+                                        const auto &path = paint->layers[l].texturePath;
+                                        if (path.empty()) continue;
+                                        auto *texture = AssetManager::GetTexture(path);
+                                        if (!texture || !(images[l+1]=texture->GetInspectionImage())) return false;
+                                    }
+                                    program = -1;
+                                    ++painted;
+                                }
+                                blend |= !program && images[0] && images[0]->translucent;
+                                if (!program && images[1]) normalScale = surface ? surface->normalScale : 1.f;
+                                emission = part.emissionFactor;
+                                if (surface && surface->emissionIntensity > 0)
+                                    emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
+                                               * surface->emissionIntensity;
+                            }
+                            // Baked meshes store linear light in COLOR_0 instead of pigment.
+                            // Match the authored renderer's fallback when a channel is missing.
+                            const bool baked = useBakes && part.bakedLighting;
+                            auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
+                                if (!baked || !scenario) return nullptr;
+                                const auto it = part.lightingScenarios.find(scenario->id);
+                                if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
+                                    return nullptr;
+                                return it->second.data();
+                            };
+                            const auto *from = channel(lighting.from);
+                            const auto *to = channel(lighting.to);
+                            const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
+                            for (size_t i = 0; i < part.vertices.size(); ++i)
+                            {
+                                const auto &v = part.vertices[i];
+                                const auto world = matrix * Vector4(v.position, 1);
+                                const auto color = materials && part.bakedLighting ? tint : tint * v.color;
+                                const float alpha = std::clamp(color.a, 0.f, 1.f);
+                                blend |= alpha < .999f;
+                                frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
+                                                          uint32_t(index + 1), alpha});
+                                if (materials)
+                                {
+                                    auto &vertex = frame.vertices.back();
+                                    const auto n = normals * v.normal;
+                                    vertex.weatherSurface = model.weatherSurface ? 1.f : 0.f;
+                                    vertex.object[3] = program;
+                                    if (program > 0)
+                                        for (int axis=0; axis<3; ++axis)
+                                            for (int c=0; c<3; ++c) vertex.basis[axis][c] = matrix[axis][c];
+                                    for (int c=0; c<3; ++c) vertex.object[c] = v.position[c];
+                                    vertex.uv[0] = v.uv.x;
+                                    vertex.uv[1] = v.uv.y;
+                                    for (int c = 0; c < 3; ++c)
+                                    {
+                                        vertex.normal[c] = n[c];
+                                        vertex.emission[c] = emission[c];
+                                    }
+                                    if (baked)
+                                    {
+                                        const auto light = from && to ? glm::mix(from[i], to[i], mix) : Vector3(v.color);
+                                        for (int c = 0; c < 3; ++c) vertex.baked[c] = light[c];
+                                        vertex.baked[3] = 1.f;
+                                    }
+                                    vertex.normalScale = normalScale;
+                                    if (surface)
+                                    {
+                                        vertex.surface[0] = surface->roughnessValue;
+                                        vertex.surface[1] = surface->specularValue;
+                                        vertex.surface[2] = surface->metallicValue;
+                                        vertex.surface[3] = float(std::clamp(surface->roughnessChannel, 0, 3));
                                     }
                                 }
                             }
-                            mapIndex = uint32_t(frame.materials.size());
-                            auto &images = frame.materials.emplace_back();
-                            for (size_t m = 0; m < images.size(); ++m)
+                            auto *destination = &frame.indices;
+                            if (blend)
                             {
-                                if (maps[m] < 0) continue;
-                                auto *asset = AssetManager::GetTexture(maps[m]);
-                                if (!asset || !(images[m] = asset->GetInspectionImage())) return false;
+                                const auto delta = Vector3(matrix[3]) - cameraPosition;
+                                translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
+                                                       surface && surface->transparentDepthWrite, mapIndex, {}});
+                                destination = &translucent.back().indices;
+                                destination->reserve(part.indices.size());
                             }
-                            if (paint && !plant && !program)
+                            else if (materials)
                             {
-                                images = {};
-                                images[0] = paint->GetInspectionSplatmap();
-                                if (!images[0]) return false;
-                                for (int l=0; l<4; ++l)
-                                {
-                                    const auto &path = paint->layers[l].texturePath;
-                                    if (path.empty()) continue;
-                                    auto *texture = AssetManager::GetTexture(path);
-                                    if (!texture || !(images[l+1]=texture->GetInspectionImage())) return false;
-                                }
-                                program = -1;
-                                ++painted;
+                                frame.opaqueParts.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()),
+                                                             true, mapIndex});
                             }
-                            blend |= !program && images[0] && images[0]->translucent;
-                            if (!program && images[1]) normalScale = surface ? surface->normalScale : 1.f;
-                            emission = part.emissionFactor;
-                            if (surface && surface->emissionIntensity > 0)
-                                emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
-                                           * surface->emissionIntensity;
-                        }
-                        // Baked meshes store linear light in COLOR_0 instead of pigment.
-                        // Match the authored renderer's fallback when a channel is missing.
-                        const bool baked = useBakes && part.bakedLighting;
-                        auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
-                            if (!baked || !scenario) return nullptr;
-                            const auto it = part.lightingScenarios.find(scenario->id);
-                            if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
-                                return nullptr;
-                            return it->second.data();
-                        };
-                        const auto *from = channel(lighting.from);
-                        const auto *to = channel(lighting.to);
-                        const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
-                        for (size_t i = 0; i < part.vertices.size(); ++i)
-                        {
-                            const auto &v = part.vertices[i];
-                            const auto world = matrix * Vector4(v.position, 1);
-                            const auto color = materials && part.bakedLighting ? tint : tint * v.color;
-                            const float alpha = std::clamp(color.a, 0.f, 1.f);
-                            blend |= alpha < .999f;
-                            frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
-                                                      uint32_t(index + 1), alpha});
-                            if (materials)
+                            if (cascades && model.castShadow && !blend && materials)
+                                frame.shadowParts.push_back({uint32_t(frame.shadowIndices.size()),
+                                                             uint32_t(part.indices.size()), true, mapIndex});
+                            indexCount += part.indices.size();
+                            for (auto i : part.indices)
                             {
-                                auto &vertex = frame.vertices.back();
-                                const auto n = normals * v.normal;
-                                vertex.weatherSurface = model.weatherSurface ? 1.f : 0.f;
-                                vertex.object[3] = program;
-                                if (program > 0)
-                                    for (int axis=0; axis<3; ++axis)
-                                        for (int c=0; c<3; ++c) vertex.basis[axis][c] = matrix[axis][c];
-                                for (int c=0; c<3; ++c) vertex.object[c] = v.position[c];
-                                vertex.uv[0] = v.uv.x;
-                                vertex.uv[1] = v.uv.y;
-                                for (int c = 0; c < 3; ++c)
-                                {
-                                    vertex.normal[c] = n[c];
-                                    vertex.emission[c] = emission[c];
-                                }
-                                if (baked)
-                                {
-                                    const auto light = from && to ? glm::mix(from[i], to[i], mix) : Vector3(v.color);
-                                    for (int c = 0; c < 3; ++c) vertex.baked[c] = light[c];
-                                    vertex.baked[3] = 1.f;
-                                }
-                                vertex.normalScale = normalScale;
-                                if (surface)
-                                {
-                                    vertex.surface[0] = surface->roughnessValue;
-                                    vertex.surface[1] = surface->specularValue;
-                                    vertex.surface[2] = surface->metallicValue;
-                                    vertex.surface[3] = float(std::clamp(surface->roughnessChannel, 0, 3));
-                                }
+                                if (i >= part.vertices.size()) return false;
+                                destination->push_back(first + i);
+                                if (cascades && model.castShadow && !blend)
+                                    frame.shadowIndices.push_back(first + i);
                             }
-                        }
-                        auto *destination = &frame.indices;
-                        if (blend)
-                        {
-                            const auto delta = Vector3(matrix[3]) - cameraPosition;
-                            translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                                   surface && surface->transparentDepthWrite, mapIndex, {}});
-                            destination = &translucent.back().indices;
-                            destination->reserve(part.indices.size());
-                        }
-                        else if (materials)
-                        {
-                            frame.opaqueParts.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()),
-                                                         true, mapIndex});
-                        }
-                        if (cascades && model.castShadow && !blend && materials)
-                            frame.shadowParts.push_back({uint32_t(frame.shadowIndices.size()),
-                                                         uint32_t(part.indices.size()), true, mapIndex});
-                        indexCount += part.indices.size();
-                        for (auto i : part.indices)
-                        {
-                            if (i >= part.vertices.size()) return false;
-                            destination->push_back(first + i);
-                            if (cascades && model.castShadow && !blend)
-                                frame.shadowIndices.push_back(first + i);
-                        }
-                    }
-                    return true;
-                };
-                if (!appendParts(primitives, matrix, false)) return 0;
-                if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !m_capturingProbe)
-                {
-                    VisibilityView visibility{};
-                    visibility.count = 1;
-                    visibility.eye[0] = cameraPosition;
-                    visibility.clip[0] = vp;
-                    std::vector<ModelAsset::PrimitiveBuild3D> foliage;
-                    auto appendPatch = [&](ModelAsset &mesh, const std::vector<Matrix4> &instances, Vector2 range) {
-                        if (!mesh.ExportInspectionPrimitives(foliage, nullptr, -1, true)) return false;
-                        for (const auto &root : instances)
-                        {
-                            const float distance = glm::distance(cameraPosition, Vector3(root[3]));
-                            if (distance < range.x || distance >= range.y) continue;
-                            if (!appendParts(foliage, root, true)) return false;
-                            ++plants;
                         }
                         return true;
                     };
-                    if (!stream->VisitVisibleFoliage(visibility, appendPatch)) return 0;
+                    if (!appendParts(primitives, matrix, false)) return 0;
+                    if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !m_capturingProbe)
+                    {
+                        VisibilityView visibility{};
+                        visibility.count = 1;
+                        visibility.eye[0] = cameraPosition;
+                        visibility.clip[0] = vp;
+                        std::vector<ModelAsset::PrimitiveBuild3D> foliage;
+                        auto appendPatch = [&](ModelAsset &mesh, const std::vector<Matrix4> &instances, Vector2 range) {
+                            if (!mesh.ExportInspectionPrimitives(foliage, nullptr, -1, true)) return false;
+                            for (const auto &root : instances)
+                            {
+                                const float distance = glm::distance(cameraPosition, Vector3(root[3]));
+                                if (distance < range.x || distance >= range.y) continue;
+                                if (!appendParts(foliage, root, true)) return false;
+                                ++plants;
+                            }
+                            return true;
+                        };
+                        if (!stream->VisitVisibleFoliage(visibility, appendPatch)) return 0;
+                    }
                 }
-            }
-            // Match the authored camera's priority and far-to-near ordering.
-            std::stable_sort(translucent.begin(), translucent.end(), [](const auto &a, const auto &b) {
-                if (a.priority != b.priority) return a.priority < b.priority;
-                return a.distanceSquared > b.distanceSquared;
-            });
-            frame.indices.reserve(indexCount);
-            for (const auto &part : translucent)
-            {
-                frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material});
-                frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
-            }
+                // Match the authored camera's priority and far-to-near ordering.
+                std::stable_sort(translucent.begin(), translucent.end(), [](const auto &a, const auto &b) {
+                    if (a.priority != b.priority) return a.priority < b.priority;
+                    return a.distanceSquared > b.distanceSquared;
+                });
+                frame.indices.reserve(indexCount);
+                for (const auto &part : translucent)
+                {
+                    frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material});
+                    frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
+                }
 
+            }
             auto lineVertex = [&](const Vector3 &v, const Color &color) {
                 frame.vertices.push_back({{v.x, v.y, v.z}, {color.r, color.g, color.b}, 0, color.a});
             };
@@ -583,7 +621,17 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
             programCount = unsigned(frame.surfaces.size());
             probeCount = unsigned(frame.camera.probeInfo[0]);
             effectCount = frame.effects.size();
-            return WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
+            const auto image = WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
+            // Alpha order and streamed terrain can differ by eye. Keep the
+            // independent path for those cases and for camera-facing ribbons.
+            if (image && share && !m_stereoShadowReady && frame.alpha.empty() &&
+                !frame.trailVertices && !frame.depthLineVertices && !frame.overlayVertices &&
+                _registry.view<TerrainStream>().empty())
+            {
+                moveGeometry(shared, frame);
+                m_batchCache->stereoGeometryReady = true;
+            }
+            return image;
         };
         auto &image = request->scenePass ? request->sceneImage : request->gameImage;
         // Probe capture fills a private frame. Its caller validates the face
@@ -594,6 +642,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebG
             return;
         }
         image = renderGeometry();
+        if (m_stereoFrame && image) m_stereoShadowReady = true;
         if (!image && GraphicsBackend::webGPUOnly)
         {
             static bool warned[2]{};

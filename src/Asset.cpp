@@ -1,6 +1,6 @@
 #include "GraphicsBackend.hpp"
 #include <Canis/Asset.hpp>
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "EditorGPU.hpp"
 #include "EditorViewport.hpp"
 #endif
@@ -938,7 +938,7 @@ namespace Canis
         }
     }
 
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
     static std::shared_ptr<WebGPU::MaterialImage> UploadNativeTexture(
         WGPUDevice device, const DecodedImage &source, const TextureImportSettings &options)
     {
@@ -1009,7 +1009,7 @@ namespace Canis
                            image.error.empty() ? "" : ": ", image.error.c_str());
             return false;
         }
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         // Worker-decoded pixels can come from memory alone. Upload while
         // they are available and preserve the previous image if that fails.
         std::shared_ptr<WebGPU::MaterialImage> native;
@@ -1035,7 +1035,7 @@ namespace Canis
         return LoadDecoded(_path, DecodeTextureOnRenderThread(_path));
     }
 
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
     std::shared_ptr<WebGPU::MaterialImage> TextureAsset::GetInspectionImage()
     {
         auto device = WebGPU::editorDevice();
@@ -1052,7 +1052,7 @@ namespace Canis
 
     bool TextureAsset::Free()
     {
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         spriteTextures.erase(m_texture.id);
 #endif
         m_inspectionImage.reset();
@@ -1143,7 +1143,7 @@ namespace Canis
         return loadedAllFaces;
     }
 
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
     std::shared_ptr<WebGPU::MaterialImage> WebGPU::inspectionSky(const std::string &path)
     {
         auto &cached = cachedSky(path);
@@ -1165,7 +1165,7 @@ namespace Canis
     bool SkyboxAsset::Load(std::string _path)
     {
         Free();
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly) return bool(WebGPU::inspectionSky(_path));
 #endif
         glGenTextures(1, &m_cubemapTexture);
@@ -1362,7 +1362,7 @@ namespace Canis
         Character characters[127] = {};
         std::shared_ptr<WebGPU::MaterialImage> image;
         ~FontAtlas() {
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
             spriteFonts.erase(texture);
 #endif
             if (!GraphicsBackend::webGPUOnly && texture != 0) glDeleteTextures(1, &texture);
@@ -1476,7 +1476,7 @@ namespace Canis
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter); glBindTexture(GL_TEXTURE_2D, 0);
             }
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
             if (auto device = WebGPU::editorDevice())
             {
                 WebGPU::ImageSettings settings;
@@ -5406,7 +5406,7 @@ namespace Canis
         return true;
     }
 
-    #if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+    #ifdef CANIS_WEBGPU_PREVIEW
     std::shared_ptr<WebGPU::MaterialImage> TerrainAsset::GetInspectionSplatmap() const
     {
         auto device = WebGPU::editorDevice();

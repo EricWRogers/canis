@@ -3,11 +3,16 @@
 #include <Canis/VR/VRSystem.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/OpenGL.hpp>
+#ifdef CANIS_XR_VULKAN
+#include <vulkan/vulkan.h>
+#define XR_USE_GRAPHICS_API_VULKAN
+#endif
 #define XR_USE_GRAPHICS_API_OPENGL
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <map>
@@ -28,7 +33,11 @@ namespace Fake
     bool handExtension=true, handSupport=true, handsActive=true, failRightTracker=false;
     bool badJoint=false, failLocate=false, controllerActive=true;
     std::map<std::string,XrPath> paths;
+#ifdef CANIS_XR_PLAYER_FIXTURE
+    std::deque<XrSessionState> events{XR_SESSION_STATE_READY,XR_SESSION_STATE_FOCUSED};
+#else
     std::deque<XrSessionState> events;
+#endif
     bool instance=false, session=false, actionSet=false, running=false, waited=false, begun=false;
     bool shouldRender=true, viewsValid=true, stage=true, focused=true, failSecondChain=false;
     unsigned frames=0, projections=0, empty=0, releases=0, haptics=0, violations=0;
@@ -44,12 +53,18 @@ namespace Fake
     XrPosef Pose(float x=0) { XrPosef p{};p.orientation.w=1;p.position={x,1.65f,0};return p; }
     void Require(bool condition,const char* text) { if(!condition) throw std::runtime_error(text); }
 }
+#ifdef CANIS_XR_VULKAN
+#include "VulkanFixture.inl"
+#endif
 extern "C"
 {
 XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char*,uint32_t n,uint32_t* count,XrExtensionProperties* p)
 {
     XrExtensionProperties gl{XR_TYPE_EXTENSION_PROPERTIES};std::strcpy(gl.extensionName,XR_KHR_OPENGL_ENABLE_EXTENSION_NAME);gl.extensionVersion=1;
     XrExtensionProperties gaze{XR_TYPE_EXTENSION_PROPERTIES};std::strcpy(gaze.extensionName,XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);gaze.extensionVersion=2;
+#ifdef CANIS_XR_VULKAN
+    std::strcpy(gl.extensionName, XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
+#endif
     std::vector<XrExtensionProperties> extensions{gl,gaze};
     if(Fake::handExtension) { XrExtensionProperties hand{XR_TYPE_EXTENSION_PROPERTIES};
         std::strcpy(hand.extensionName,XR_EXT_HAND_TRACKING_EXTENSION_NAME);hand.extensionVersion=4;extensions.push_back(hand); }
@@ -114,6 +129,13 @@ XRAPI_ATTR XrResult XRAPI_CALL FakeGraphicsRequirements(XrInstance,XrSystemId,Xr
 { p->minApiVersionSupported=XR_MAKE_VERSION(3,3,0);p->maxApiVersionSupported=XR_MAKE_VERSION(4,6,0);return XR_SUCCESS; }
 XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance,const char* name,PFN_xrVoidFunction* p)
 {
+#ifdef CANIS_XR_VULKAN
+    if(!std::strcmp(name,"xrGetVulkanGraphicsRequirementsKHR")) *p=reinterpret_cast<PFN_xrVoidFunction>(VkRequirements);
+    else if(!std::strcmp(name,"xrGetVulkanInstanceExtensionsKHR")) *p=reinterpret_cast<PFN_xrVoidFunction>(VkInstanceNames);
+    else if(!std::strcmp(name,"xrGetVulkanDeviceExtensionsKHR")) *p=reinterpret_cast<PFN_xrVoidFunction>(VkDeviceNames);
+    else if(!std::strcmp(name,"xrGetVulkanGraphicsDeviceKHR")) *p=reinterpret_cast<PFN_xrVoidFunction>(VkAdapter);
+    else
+#endif
     if(!std::strcmp(name,"xrGetOpenGLGraphicsRequirementsKHR"))*p=reinterpret_cast<PFN_xrVoidFunction>(FakeGraphicsRequirements);
     else if(!std::strcmp(name,"xrCreateHandTrackerEXT"))*p=reinterpret_cast<PFN_xrVoidFunction>(FakeCreateHandTracker);
     else if(!std::strcmp(name,"xrDestroyHandTrackerEXT"))*p=reinterpret_cast<PFN_xrVoidFunction>(FakeDestroyHandTracker);
@@ -122,7 +144,12 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance,const char* name
     return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrCreateSession(XrInstance,const XrSessionCreateInfo* info,XrSession* p)
-{ if(!info->next) return XR_ERROR_GRAPHICS_DEVICE_INVALID;Fake::session=true;*p=Fake::sessionHandle=Fake::Handle<XrSession>();return XR_SUCCESS; }
+{ if(!info->next) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+#ifdef CANIS_XR_VULKAN
+    Fake::binding=*static_cast<const XrGraphicsBindingVulkanKHR*>(info->next);
+    Fake::Require(Fake::binding.type==XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR,"Expected Vulkan binding");
+#endif
+    Fake::session=true;*p=Fake::sessionHandle=Fake::Handle<XrSession>();return XR_SUCCESS; }
 XRAPI_ATTR XrResult XRAPI_CALL xrDestroySession(XrSession)
 { auto r=Fake::Guard(Fake::chains.empty()&&Fake::spaces.empty()&&Fake::trackers.empty()&&!Fake::begun);Fake::session=false;Fake::running=false;return r; }
 XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateReferenceSpaces(XrSession,uint32_t n,uint32_t* count,XrReferenceSpaceType* p)
@@ -165,14 +192,35 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance,XrSy
 {
     XrViewConfigurationView v{XR_TYPE_VIEW_CONFIGURATION_VIEW};v.recommendedImageRectWidth=v.maxImageRectWidth=64;
     v.recommendedImageRectHeight=v.maxImageRectHeight=64;v.recommendedSwapchainSampleCount=v.maxSwapchainSampleCount=1;
+#ifdef CANIS_XR_VULKAN
+    // Exercise headset-sized rendering independently of the smaller desktop mirror.
+    v.recommendedImageRectWidth = v.maxImageRectWidth = 1440;
+    v.recommendedImageRectHeight = v.maxImageRectHeight = 1600;
+    if (std::getenv("CANIS_TEST_XR_3036"))
+    {
+        v.recommendedImageRectWidth = v.maxImageRectWidth = 3036;
+        v.recommendedImageRectHeight = v.maxImageRectHeight = 3036;
+    }
+#endif
     return Fake::Enumerate<XrViewConfigurationView>({v,v},n,count,p);
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateSwapchainFormats(XrSession,uint32_t n,uint32_t* count,int64_t* p)
-{ return Fake::Enumerate<int64_t>({GL_SRGB8_ALPHA8},n,count,p); }
+{
+#ifdef CANIS_XR_VULKAN
+    const auto format = std::getenv("CANIS_TEST_XR_BGRA") ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB;
+    return Fake::Enumerate<int64_t>({format},n,count,p);
+#else
+    return Fake::Enumerate<int64_t>({GL_SRGB8_ALPHA8},n,count,p);
+#endif
+}
 XRAPI_ATTR XrResult XRAPI_CALL xrCreateSwapchain(XrSession,const XrSwapchainCreateInfo* info,XrSwapchain* p)
 {
     if(Fake::failSecondChain&&Fake::chains.size()==1)return XR_ERROR_RUNTIME_FAILURE;
     *p=Fake::Handle<XrSwapchain>();auto& c=Fake::chains[*p];c.width=info->width;c.height=info->height;
+#ifdef CANIS_XR_VULKAN
+    Fake::Allocate(*p,*info);
+    return XR_SUCCESS;
+#endif
     GLint previous=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous);
     glGenTextures(1,&c.texture);glBindTexture(GL_TEXTURE_2D,c.texture);
     glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8_ALPHA8,c.width,c.height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
@@ -180,9 +228,23 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSwapchain(XrSession,const XrSwapchainCrea
     glBindTexture(GL_TEXTURE_2D,previous);return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain p)
-{ auto c=Fake::chains.at(p);auto r=Fake::Guard(!c.acquired);glDeleteTextures(1,&c.texture);Fake::chains.erase(p);return r; }
+{ auto c=Fake::chains.at(p);auto r=Fake::Guard(!c.acquired);
+#ifdef CANIS_XR_VULKAN
+    Fake::Verify(p);
+#else
+    glDeleteTextures(1,&c.texture);
+#endif
+    Fake::chains.erase(p);return r; }
 XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateSwapchainImages(XrSwapchain chain,uint32_t n,uint32_t* count,XrSwapchainImageBaseHeader* p)
-{ *count=1;if(n)reinterpret_cast<XrSwapchainImageOpenGLKHR*>(p)->image=Fake::chains.at(chain).texture;return XR_SUCCESS; }
+{
+    *count=1;
+#ifdef CANIS_XR_VULKAN
+    if(n) reinterpret_cast<XrSwapchainImageVulkanKHR*>(p)->image=Fake::allocations.at(chain).image;
+#else
+    if(n) reinterpret_cast<XrSwapchainImageOpenGLKHR*>(p)->image=Fake::chains.at(chain).texture;
+#endif
+    return XR_SUCCESS;
+}
 XRAPI_ATTR XrResult XRAPI_CALL xrPollEvent(XrInstance,XrEventDataBuffer* p)
 {
     if(Fake::events.empty())return XR_EVENT_UNAVAILABLE;
@@ -206,7 +268,15 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateViews(XrSession,const XrViewLocateInfo*,X
 XRAPI_ATTR XrResult XRAPI_CALL xrLocateSpace(XrSpace,XrSpace,XrTime,XrSpaceLocation* p)
 { p->pose=Fake::Pose();p->locationFlags=XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;return XR_SUCCESS; }
 XRAPI_ATTR XrResult XRAPI_CALL xrSyncActions(XrSession,const XrActionsSyncInfo*) { return Fake::focused?XR_SUCCESS:XR_SESSION_NOT_FOCUSED; }
-XRAPI_ATTR XrResult XRAPI_CALL xrGetActionStatePose(XrSession,const XrActionStateGetInfo*,XrActionStatePose* p) { p->isActive=Fake::focused&&Fake::controllerActive;return XR_SUCCESS; }
+XRAPI_ATTR XrResult XRAPI_CALL xrGetActionStatePose(XrSession,const XrActionStateGetInfo* info,XrActionStatePose* p)
+{
+    p->isActive=Fake::focused&&Fake::controllerActive;
+#ifdef CANIS_XR_PLAYER_FIXTURE
+    if (std::getenv("CANIS_TEST_XR_BLINK") && Fake::actions[info->action] == "eye_gaze" &&
+        Fake::frames >= 6 && Fake::frames <= 8) p->isActive=XR_FALSE;
+#endif
+    return XR_SUCCESS;
+}
 XRAPI_ATTR XrResult XRAPI_CALL xrGetActionStateFloat(XrSession,const XrActionStateGetInfo*,XrActionStateFloat* p) { p->isActive=Fake::focused;p->currentState=0.8f;return XR_SUCCESS; }
 XRAPI_ATTR XrResult XRAPI_CALL xrGetActionStateVector2f(XrSession,const XrActionStateGetInfo*,XrActionStateVector2f* p) { p->isActive=Fake::focused;p->currentState={0.1f,0.2f};return XR_SUCCESS; }
 XRAPI_ATTR XrResult XRAPI_CALL xrGetActionStateBoolean(XrSession,const XrActionStateGetInfo* info,XrActionStateBoolean* p) {
@@ -235,6 +305,22 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEndFrame(XrSession,const XrFrameEndInfo* p)
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrApplyHapticFeedback(XrSession,const XrHapticActionInfo*,const XrHapticBaseHeader*) { ++Fake::haptics;return XR_SUCCESS; }
 }
+#ifdef CANIS_XR_PLAYER_FIXTURE
+// Launch the real application with this test runtime preloaded on Linux.
+namespace {
+struct CheckSubmissions {
+    ~CheckSubmissions()
+    {
+        using namespace Fake;
+        std::cerr << "XR fixture projections=" << projections << " releases=" << releases
+                  << " violations=" << violations << std::endl;
+        const bool rejected = std::getenv("CANIS_TEST_XR_MISSING_EXTENSION") != nullptr;
+        if ((rejected ? projections != 0 : projections == 0) || releases != projections*2 || violations || !chains.empty() || session || instance)
+            std::abort();
+    }
+} checkSubmissions;
+}
+#else
 int main()
 {
     using namespace Canis;
@@ -340,3 +426,5 @@ int main()
     }
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+
+#endif

@@ -1,6 +1,10 @@
 #include "GraphicsBackend.hpp"
+#include "VR/WebGPUXR.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
+#include "SceneGrid.hpp"
+#include "EditorViewport.hpp"
+#include "EditorGPU.hpp"
 #endif
 #include <Canis/WaterSurface.hpp>
 #if CANIS_MCP
@@ -121,7 +125,8 @@ namespace Canis
         bool offscreen = false;
         bool vr = false;
         bool vrSimulated = false;
-        VR::FoveationMode vrFoveation = VR::FoveationMode::Off;
+        VR::FoveationMode vrFoveation = VR::FoveationMode::Auto;
+        bool vrFoveationSet = false;
         bool captureFinal = true;
         bool prepareLightingScenarios = false;
         std::string launchScene = {};
@@ -133,6 +138,9 @@ namespace Canis
         double stopAt = -1.0;
     };
 
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "PlayerWebGPU.inl"
+#endif
     struct App::RuntimeContext
     {
         std::unique_ptr<Window> window;
@@ -143,6 +151,10 @@ namespace Canis
         std::unique_ptr<InputManager> inputManager;
         GameCodeObject gameCodeObject = {};
         bool editorRuntimeEnabled = false;
+#ifdef CANIS_WEBGPU_PREVIEW
+        bool playerGraphics = false;
+        std::vector<unsigned char> eyePixels;
+#endif
         RenderTarget runtimeRenderTarget = {};
         RenderTarget runtimePostProcessTarget = {};
         RenderTarget stereoOpaqueTarget = {};
@@ -180,7 +192,7 @@ namespace Canis
 
     namespace { int EnvironmentDimension(const char*, int, int, int); }
 
-    bool App::StartEditorVR(bool simulated, std::string &error)
+    bool App::StartEditorVR(bool simulated, std::string &error, int foveation)
     {
         if (!m_runtime || !m_runtime->editorRuntimeEnabled || m_runtime->vr)
         { error = "A headset session can only start from an idle editor."; return false; }
@@ -193,6 +205,10 @@ namespace Canis
         { error = "The editor graphics context is unavailable."; return false; }
         VR::Config config;
         config.mode = simulated ? VR::Mode::Simulated : VR::Mode::OpenXR;
+        if (!simulated && GraphicsBackend::webGPUOnly)
+            config.foveation = foveation == 1 ? VR::FoveationMode::Fixed :
+                foveation == 2 ? VR::FoveationMode::EyeTracked :
+                foveation == 3 ? VR::FoveationMode::Off : VR::FoveationMode::Auto;
         if (simulated) {
             config.simulationEyeWidth = EnvironmentDimension("CANIS_VR_SIM_EYE_WIDTH", config.simulationEyeWidth, 16, 4096);
             config.simulationEyeHeight = EnvironmentDimension("CANIS_VR_SIM_EYE_HEIGHT", config.simulationEyeHeight, 16, 4096);
@@ -230,6 +246,7 @@ namespace Canis
             const auto& d = runtime.vr->GetDiagnostics();
             Debug::Log("Editor VR stopped: frames=%llu eyes=%llu", (unsigned long long)d.frames, (unsigned long long)d.renderedEyes);
             runtime.vr.reset();
+            GraphicsBackend::xrMirror = 0;
             runtime.scriptedVRState.reset();
         }
         runtime.stopEditorVR = false;
@@ -380,12 +397,14 @@ namespace Canis
                 if (argument == "--prepare-lighting-scenarios") { _outOptions.prepareLightingScenarios=true; continue; }
                 if (argument == "--vr-foveation")
                 {
-                    if (++index >= _arguments.size()) { _outError = "--vr-foveation requires off, fixed, or eye."; return false; }
+                    if (++index >= _arguments.size()) { _outError = "--vr-foveation requires auto, off, fixed, or eye."; return false; }
                     const auto& mode = _arguments[index];
-                    if (mode == "off") _outOptions.vrFoveation = VR::FoveationMode::Off;
+                    _outOptions.vrFoveationSet = true;
+                    if (mode == "auto") _outOptions.vrFoveation = VR::FoveationMode::Auto;
+                    else if (mode == "off") _outOptions.vrFoveation = VR::FoveationMode::Off;
                     else if (mode == "fixed") _outOptions.vrFoveation = VR::FoveationMode::Fixed;
                     else if (mode == "eye") _outOptions.vrFoveation = VR::FoveationMode::EyeTracked;
-                    else { _outError = "--vr-foveation requires off, fixed, or eye."; return false; }
+                    else { _outError = "--vr-foveation requires auto, off, fixed, or eye."; return false; }
                     continue;
                 }
                 if (argument == "--vr" || argument == "--vr-sim")
@@ -511,7 +530,7 @@ namespace Canis
 
             if (_outOptions.forcedFPS > 0.0f && _outOptions.fixedDelta <= 0.0f)
                 _outOptions.fixedDelta = 1.0f / _outOptions.forcedFPS;
-            if (!_outOptions.vr && _outOptions.vrFoveation != VR::FoveationMode::Off)
+            if (!_outOptions.vr && _outOptions.vrFoveationSet)
             { _outError = "--vr-foveation requires --vr or --vr-sim."; return false; }
             if (_outOptions.interactive && _outOptions.fixedDelta <= 0.0f)
                 _outOptions.fixedDelta = 1.0f / 60.0f;
@@ -887,7 +906,7 @@ namespace Canis
 
             const size_t rowBytes = static_cast<size_t>(_width) * 4u;
             std::vector<unsigned char> pixels(rowBytes * static_cast<size_t>(_height));
-#if CANIS_EDITOR
+#if CANIS_EDITOR || defined(CANIS_WEBGPU_PREVIEW)
             if (!_framebuffer && EditorGraphics::UsesWebGPU())
             {
                 if (!EditorGraphics::Capture(0, _width, _height, pixels.data()))
@@ -2247,20 +2266,41 @@ namespace Canis
 #endif
         ApplyGpuPreference(GetProjectConfig().gpuPreference);
         SteamInputPlatform::Initialize();
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
-        const auto *renderer = std::getenv("CANIS_EDITOR_RENDERER");
-        GraphicsBackend::webGPUOnly = runtime.editorRuntimeEnabled && !runtime.launch.vr &&
-            renderer && std::string_view(renderer) == "webgpu-native";
+#ifdef CANIS_WEBGPU_PREVIEW
+        const char *renderer = std::getenv("CANIS_RENDERER");
+        if (!renderer || !*renderer) renderer = std::getenv("CANIS_EDITOR_RENDERER");
+        GraphicsBackend::webGPUOnly = !renderer || !*renderer ||
+            std::string_view(renderer) == "webgpu-native" ||
+            (!runtime.editorRuntimeEnabled && std::string_view(renderer) == "webgpu");
 #endif
         runtime.window = std::make_unique<Window>(
             windowTitle.c_str(), startupWidth, startupHeight, runtime.launch.offscreen, windowOptions);
         runtime.window->SetClearColor(Color(1.0f));
         runtime.window->SetSync(static_cast<Window::Sync>(GetProjectConfig().syncMode));
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (GraphicsBackend::webGPUOnly && !runtime.editorRuntimeEnabled)
+        {
+            ImGui::CreateContext();
+            ImGui::GetIO().IniFilename = nullptr;
+            if (!EditorGraphics::Initialize(static_cast<SDL_Window*>(runtime.window->GetSDLWindow()),nullptr))
+            {
+                ImGui::DestroyContext();
+                Debug::Error("WebGPU startup failed. Set CANIS_RENDERER=opengl to use OpenGL.");
+                m_exitCode = 4;
+                runtime.exitReason = "webgpu-startup-failed";
+                return;
+            }
+            runtime.playerGraphics = true;
+            Debug::Log("WebGPU standalone player: %s", WebGPU::editorAdapterName());
+        }
+#endif
         if (runtime.launch.vr)
         {
             runtime.vr = std::make_unique<VR::System>();
             VR::Config config;
             config.foveation = runtime.launch.vrFoveation;
+            if (!runtime.launch.vrFoveationSet && (!GraphicsBackend::webGPUOnly || runtime.launch.vrSimulated))
+                config.foveation = VR::FoveationMode::Off;
             config.mode = runtime.launch.vrSimulated ? VR::Mode::Simulated : VR::Mode::OpenXR;
             if (runtime.launch.vrSimulated)
             {
@@ -2772,7 +2812,7 @@ namespace Canis
             bool singlePass = false;
 #ifndef __EMSCRIPTEN__
             const char* stereoOption = std::getenv("CANIS_VR_SINGLE_PASS");
-            singlePass = stereoOption && std::string(stereoOption)=="1" && GLEW_VERSION_4_1 &&
+            singlePass = !GraphicsBackend::webGPUOnly && stereoOption && std::string(stereoOption)=="1" && GLEW_VERSION_4_1 &&
                 stereoRenderer && !runtime.stopEditorVR && !runtime.stereoSinglePassFailed &&
                 eyes[0].width==eyes[1].width && eyes[0].height==eyes[1].height &&
                 runtime.vr->GetDiagnostics().foveation.rfind("off",0)==0;
@@ -2783,6 +2823,31 @@ namespace Canis
                 [&](const VR::Eye& eye, const Matrix4& view, unsigned int framebuffer)
                 {
                     RenderMetrics::Scope timing("VR eye");
+#ifdef CANIS_WEBGPU_PREVIEW
+                    if (GraphicsBackend::webGPUOnly)
+                    {
+                        if (runtime.stopEditorVR) return;
+                        if (renderedEye == 0 && stereoRenderer)
+                        {
+                            const auto left = runtime.vr->WorldPose(eyes[0].pose);
+                            const auto right = runtime.vr->WorldPose(eyes[1].pose);
+                            stereoRenderer->SetStereoViews(glm::inverse(VR::PoseMatrix(left)),
+                                glm::inverse(VR::PoseMatrix(right)), eyes[0].projection, eyes[1].projection,
+                                left.position, right.position);
+                        }
+                        window.SetRenderSize(eye.width,eye.height);
+                        scene.SetVRCamera(view,eye.projection,clipPlanes.x,clipPlanes.y);
+                        const auto image = DrawPlayerCamera(scene,window,deltaTime,true);
+                        if (VR::GPU::mirror)
+                            VR::GPU::Submit(image, renderedEye, VR::GPU::fade);
+                        else
+                            SubmitWebGPUEye(image,eye,framebuffer,runtime.runtimeRenderTarget,runtime.eyePixels);
+                        if (runtime.vr->GetDiagnostics().frames == 0)
+                            Debug::Log("WebGPU XR eye %d submitted %dx%d",renderedEye,eye.width,eye.height);
+                        ++renderedEye;
+                        return;
+                    }
+#endif
                     const bool postProcess = (uint64_t)scene.GetEnvironmentPostProcessUUID() != 0;
                     const int eyeIndex = renderedEye++;
                     GLint eyeViewport[4], eyeScissor[4];
@@ -2892,11 +2957,20 @@ namespace Canis
 #endif
                 { m_exitCode = 7; runtime.exitReason = "vr-render-failed"; return false; }
             }
+            if (runtime.vr) GraphicsBackend::xrMirror = runtime.vr->MirrorTexture();
             if (!runtime.editorRuntimeEnabled)
             {
                 captureFramebuffer = runtime.vr->MirrorFramebuffer();
                 captureWidth = runtime.vr->MirrorWidth(); captureHeight = runtime.vr->MirrorHeight();
-                BlitFramebuffer(captureFramebuffer, captureWidth, captureHeight, 0, window.GetWindowWidth(), window.GetWindowHeight());
+#ifdef CANIS_WEBGPU_PREVIEW
+                if (runtime.playerGraphics)
+                {
+                    if (VR::GPU::mirror) PresentPlayer(VR::GPU::mirror,false);
+                    else PresentPlayer(GraphicsBackend::mirrorToken,true);
+                }
+                else
+#endif
+                    BlitFramebuffer(captureFramebuffer, captureWidth, captureHeight, 0, window.GetWindowWidth(), window.GetWindowHeight());
             }
             FinishEditorVR();
         }
@@ -2913,6 +2987,25 @@ namespace Canis
             captureWidth = window.GetWindowWidth();
             captureHeight = window.GetWindowHeight();
             inputManager.SetGameInputWindowID(editor.GetGameInputWindowID());
+        }
+        else
+#endif
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (!runtime.vr && runtime.playerGraphics)
+        {
+            RenderMetrics::Scope timing("WebGPU game viewport");
+            captureWidth = window.GetScreenWidth();
+            captureHeight = window.GetScreenHeight();
+            auto image = DrawPlayerCamera(scene,window,deltaTime,false);
+            if (!image)
+            {
+                Debug::Error("WebGPU player frame failed");
+                m_exitCode = 4;
+                runtime.exitReason = "webgpu-frame-failed";
+                return false;
+            }
+            PresentPlayer(image,false);
+            inputManager.SetGameInputWindowID(SDL_GetWindowID(static_cast<SDL_Window*>(window.GetSDLWindow())));
         }
         else
 #endif
@@ -3187,6 +3280,14 @@ namespace Canis
             Debug::Log("VR summary: frames=%llu eyes=%llu skipped=%llu lastRenderCpuMs=%.3f", static_cast<unsigned long long>(d.frames), static_cast<unsigned long long>(d.renderedEyes), static_cast<unsigned long long>(d.skippedFrames), d.renderCpuMs);
             runtime->vr.reset();
         }
+        GraphicsBackend::xrMirror = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (runtime->playerGraphics)
+        {
+            EditorGraphics::Shutdown();
+            ImGui::DestroyContext();
+        }
+#endif
         DestroyRenderTarget(runtime->stereoOpaqueTarget);
         DestroyRenderTarget(runtime->runtimeRenderTarget);
         DestroyRenderTarget(runtime->runtimePostProcessTarget);
@@ -3244,7 +3345,7 @@ namespace Canis
                 << "  --capture-final             Capture the final rendered frame (default).\n"
                 << "  --no-final-capture          Disable automatic final-frame capture.\n"
                 << "  --vr                       Run the OpenXR headset path (requires runtime).\n"
-                << "  --vr-foveation MODE        off (default), fixed, eye; experimental NVIDIA GL path.\n"
+                << "  --vr-foveation MODE        auto (WebGPU headset default), off, fixed, eye.\n"
                 << "  --vr-sim                   Run deterministic stereo simulation without a headset.\n"
                 << "                             Input events accept vr head/left/right/focus patches.\n"
                 << "  --prepare-lighting-scenarios Capture missing scenario probes before gameplay.\n"

@@ -24,9 +24,10 @@
 #include <Canis/OpenGL.hpp>
 #include "../../TextureSamplerBinding.hpp"
 #include "../../SceneGrid.hpp"
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "EditorGPU.hpp"
 #include "EditorViewport.hpp"
+#include "../../VR/WebGPUXR.hpp"
 #include "../../EditorSurfaces.hpp"
 #endif
 #include <Canis/Scene.hpp>
@@ -650,6 +651,10 @@ namespace Canis
 
     struct MeshRendererCache
     {
+#ifdef CANIS_WEBGPU_PREVIEW
+        WebGPU::ViewportFrame stereoGeometry;
+        bool stereoGeometryReady = false;
+#endif
         std::vector<std::tuple<int, int, MeshRenderer3DSystem::MaterialPass>> materialWarmups;
         std::unique_ptr<Shader> sceneGridShader;
         struct TransformRecord {
@@ -2048,7 +2053,7 @@ void main()
         SelectLODs(_registry,view,projection,lodViewKey);
         if(!m_capturingProbe)scene->SetLastRenderCamera(view, projection, cameraPosition, cameraNearClip, cameraFarClip);
 
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "../../EditorGeometry.inl"
 #endif
         if (GraphicsBackend::webGPUOnly) return;

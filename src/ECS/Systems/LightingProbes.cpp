@@ -1,7 +1,7 @@
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include <Canis/Scene.hpp>
 #include "../../GraphicsBackend.hpp"
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "../../SceneGrid.hpp"
 #include "EditorGPU.hpp"
 #include "EditorViewport.hpp"
@@ -22,7 +22,7 @@
 
 namespace Canis
 {
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "../../NativeProbeCapture.inl"
 #endif
     static bool ProbeArraysAvailable()
@@ -400,7 +400,7 @@ namespace Canis
             std::string skyPath=scenario.skyboxPath;
             if(skyPath.empty() && scenario.skyboxUUID)skyPath=AssetManager::GetPath(UUID(scenario.skyboxUUID));
             if(!skyPath.empty() && skyPath!="Path was not found in AssetLibrary") {
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
                 if (GraphicsBackend::webGPUOnly)
                 {
                     if (!WebGPU::inspectionSky(skyPath))
@@ -470,7 +470,7 @@ namespace Canis
             }
         }
         if(captures.empty()) { error=incompleteError;m_scenarioError=error;return false; }
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly)
         {
             try
@@ -574,7 +574,7 @@ namespace Canis
                 glActiveTexture(GL_TEXTURE8);glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY,m_scenarioProbeArray);
                 glTexSubImage3D(GL_TEXTURE_CUBE_MAP_ARRAY,0,0,0,int(i*6),size,size,6,GL_RGBA,GL_FLOAT,capture.pixels.data());
                 m_scenarioProbeIrradiance.push_back(capture.sh);
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
                 m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),capture.pixels.begin(),capture.pixels.end());
 #endif
             }
@@ -625,7 +625,7 @@ namespace Canis
         m_probesDirty = false;
         if (settings.empty())
             return;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly)
         {
             const auto sceneHash = ProbeSceneFingerprint(registry,*scene);
@@ -739,7 +739,7 @@ namespace Canis
             }
 #endif
             auto packProbe=[&](const std::vector<float>& cube) {
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
                 m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),cube.begin(),cube.end());
 #endif
                 if(!ProbeArraysAvailable())glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
