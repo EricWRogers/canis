@@ -1,12 +1,10 @@
 #include "../../GraphicsBackend.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
-#if CANIS_EDITOR
 #include "EditorViewport.hpp"
 #include "EditorGPU.hpp"
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include "../../SceneGrid.hpp"
-#endif
 #endif
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
 #include <Canis/RenderMetrics.hpp>
@@ -616,7 +614,7 @@ namespace Canis
         if (_registry.view<RectLayout>().empty()) return;
         
         bool native = false;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         auto *grid = _registry.ctx().find<SceneGrid>();
         const bool scenePass = grid && grid->scenePass && (!_screenOnly || scene->HasEditorCamera2DOverride());
         if (grid)
@@ -865,7 +863,7 @@ namespace Canis
 
             End();
             if (spriteRenderBatch.empty()) return;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
             if (native)
             {
                 auto projection = glm::ortho(0.f,float(window->GetScreenWidth()),0.f,float(window->GetScreenHeight()),0.f,100.f);

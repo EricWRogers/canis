@@ -121,19 +121,51 @@ namespace Canis
         if (m_context) { MakeContextCurrent(); RenderMetrics::Shutdown(); }
         if (m_context)
             SDL_GL_DestroyContext((SDL_GLContext)m_context);
+        if (m_xrWindow) SDL_DestroyWindow(static_cast<SDL_Window*>(m_xrWindow));
         if (m_window)
             SDL_DestroyWindow((SDL_Window*)m_window);
         SDL_Quit();
         GraphicsBackend::webGPUOnly = false;
     }
 
+    // The existing OpenXR extension requires a current WGL/GLX binding.
+    // Keep its drawable separate from the WebGPU presentation surface.
+    bool Window::PrepareXRBinding()
+    {
+        if (!GraphicsBackend::webGPUOnly || m_context) return MakeContextCurrent();
+#ifdef __EMSCRIPTEN__
+        return false;
+#else
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+#ifdef __APPLE__
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#else
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+#endif
+        auto *binding = SDL_CreateWindow("Canis XR transfer", 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+        if (!binding) return false;
+        auto context = SDL_GL_CreateContext(binding);
+        glewExperimental = GL_TRUE;
+        if (!context || !SDL_GL_MakeCurrent(binding,context) || glewInit() != GLEW_OK)
+        {
+            if (context) SDL_GL_DestroyContext(context);
+            SDL_DestroyWindow(binding);
+            return false;
+        }
+        m_xrWindow = binding;
+        m_context = context;
+        return true;
+#endif
+    }
+
     bool Window::MakeContextCurrent() const
     {
-        if (GraphicsBackend::webGPUOnly) return m_window != nullptr;
+        if (GraphicsBackend::webGPUOnly && !m_context) return m_window != nullptr;
         if (m_window == nullptr || m_context == nullptr)
             return false;
 
-        if (!SDL_GL_MakeCurrent(static_cast<SDL_Window*>(m_window), static_cast<SDL_GLContext>(m_context)))
+        if (!SDL_GL_MakeCurrent(static_cast<SDL_Window*>(m_xrWindow ? m_xrWindow : m_window), static_cast<SDL_GLContext>(m_context)))
         {
             Debug::Warning("SDL_GL_MakeCurrent failed: %s", SDL_GetError());
             return false;
@@ -296,7 +328,7 @@ namespace Canis
 
     void Window::Clear() const
     {
-        if (!m_context) return;
+        if (!m_context || GraphicsBackend::webGPUOnly) return;
         float r = m_clearColor.r;
         float g = m_clearColor.g;
         float b = m_clearColor.b;
@@ -312,6 +344,7 @@ namespace Canis
 
     void Window::SwapBuffer() const
     {
+        if (GraphicsBackend::webGPUOnly) return;
 #if CANIS_EDITOR
         if (EditorGraphics::UsesWebGPU()) return;
 #endif

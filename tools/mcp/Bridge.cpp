@@ -12,6 +12,8 @@
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include <Canis/Terrain.hpp>
 #include <Canis/Window.hpp>
+#include <Canis/VR/VRSystem.hpp>
+#include "../../src/VR/WebGPUXR.hpp"
 #include <imgui.h>
 #include <optional>
 #include <set>
@@ -205,10 +207,18 @@ class McpBridge {
     const auto *views = e.m_scene ? e.m_scene->GetRegistry().ctx().find<SceneGrid>() : nullptr;
     int w = e.m_window->GetWindowWidth(), h = e.m_window->GetWindowHeight();
     if (source == "game") {
-      target = Mcp::gameOutput;
-      image = views ? views->gameImage : 0;
-      w = e.m_playTextureWidth;
-      h = e.m_playTextureHeight;
+      // In XR the Game panel displays the stereo mirror, not the last desktop camera.
+      if (auto *vr = e.m_app->GetVR()) {
+        target = vr->MirrorFramebuffer();
+        image = VR::GPU::mirror;
+        w = vr->MirrorWidth();
+        h = vr->MirrorHeight();
+      } else {
+        target = Mcp::gameOutput;
+        image = views ? views->gameImage : 0;
+        w = e.m_playTextureWidth;
+        h = e.m_playTextureHeight;
+      }
       require((target || image) && e.m_showGamePanel, "game_view_unavailable");
     } else if (source == "scene") {
       target = Mcp::sceneOutput;

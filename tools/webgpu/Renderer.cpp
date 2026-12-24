@@ -1,4 +1,7 @@
 #include "Renderer.hpp"
+#ifdef CANIS_EMBED_PARTICLES
+#include "PlayerParticles.hpp"
+#endif
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -978,7 +981,11 @@ void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backe
     }
     else
         initializeDevice(backend, nullptr, width, height);
+#ifdef CANIS_EMBED_PARTICLES
+    auto module = shaderFile ? loadShader(shaderFile) : compileShader(playerParticles);
+#else
     auto module = loadShader(shaderFile);
+#endif
     if (!liveStage)
     {
         target = texture(stageWidth, stageHeight, colorFormat, WGPUTextureUsage_RenderAttachment |

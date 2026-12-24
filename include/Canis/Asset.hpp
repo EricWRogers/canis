@@ -49,7 +49,7 @@ namespace Canis
         bool Reload(std::string _path);
         bool LoadDecoded(const std::string &path, const struct DecodedImage &image);
         bool Free() override;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         std::shared_ptr<WebGPU::MaterialImage> GetInspectionImage();
 #endif
         GLTexture GetGLTexture() { return m_texture; }

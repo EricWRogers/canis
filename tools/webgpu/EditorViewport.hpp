@@ -72,6 +72,8 @@ struct ViewportCamera
 };
 struct ViewportFrame
 {
+    bool useRates = false, reuseStereoShadows = false, reuseGeometry = false;
+    float rateX = .5f, rateY = .5f;
     ViewportCamera camera{};
     WGPUColor clear{};
     std::shared_ptr<MaterialImage> sky, targetSky;

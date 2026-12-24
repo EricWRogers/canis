@@ -1,11 +1,14 @@
 #include <Canis/VR/VRSystem.hpp>
+#include "../GraphicsBackend.hpp"
 #include <Canis/OpenGL.hpp>
 #include <Canis/Window.hpp>
 #include "OpenXRBackend.hpp"
+#include "WebGPUXR.hpp"
 #include "GLFoveation.hpp"
 #include "GLComfortFade.hpp"
 #include <algorithm>
 #include <chrono>
+#include <iostream>
 #include <stdexcept>
 
 namespace Canis::VR
@@ -20,6 +23,10 @@ namespace Canis::VR
         Diagnostics diagnostics;
         Matrix4 origin{1.0f};
         std::unique_ptr<OpenXRBackend> backend;
+        bool ratesAvailable = false;
+        bool receivedGaze = false;
+        bool lostGaze = false;
+        bool direct = false;
         bool initialized = false;
         bool frameBegun = false;
         GLuint mirror = 0, color = 0, depth = 0;
@@ -44,6 +51,13 @@ namespace Canis::VR
                 !std::isfinite(config.player.localFloorHeight) || config.simulationEyeWidth < 16 || config.simulationEyeWidth > 4096 ||
                 config.simulationEyeHeight < 16 || config.simulationEyeHeight > 4096)
                 throw std::runtime_error("Invalid VR configuration");
+#ifdef CANIS_WEBGPU_PREVIEW
+            m->direct = GraphicsBackend::webGPUOnly && config.mode == Mode::Simulated;
+#ifdef CANIS_XR_VULKAN
+            m->direct = GraphicsBackend::webGPUOnly;
+#endif
+#endif
+            if (!m->direct && !window.PrepareXRBinding()) throw std::runtime_error("Cannot initialize XR graphics binding");
             if (config.mode == Mode::OpenXR)
             {
                 m->backend = CreateOpenXRBackend();
@@ -64,19 +78,40 @@ namespace Canis::VR
                     hand.aim = hand.grip;
                 }
             }
+            m->ratesAvailable = m->receivedGaze = m->lostGaze = false;
+            if (config.foveation == FoveationMode::Auto)
+                m->config.foveation = m->diagnostics.eyeGazeSupported ? FoveationMode::EyeTracked : FoveationMode::Fixed;
             if (config.foveation != FoveationMode::Off)
             {
-                if (config.mode == Mode::Simulated)
+                if (GraphicsBackend::webGPUOnly)
+                {
+                    m->diagnostics.foveation = "off: hardware shading rates unavailable";
+#ifdef CANIS_WEBGPU_PREVIEW
+                    m->ratesAvailable = m->direct && config.mode == Mode::OpenXR && GPU::SupportsRates();
+                    if (m->ratesAvailable)
+                        m->diagnostics.foveation = m->config.foveation == FoveationMode::Fixed
+                            ? "Vulkan fixed" : "Vulkan gaze, fixed until first valid sample";
+#endif
+                }
+                else if (config.mode == Mode::Simulated)
                     m->diagnostics.foveation = "off: simulation uses full-quality stereo";
                 else if (!m->foveation.Supported())
                     m->diagnostics.foveation = "off: GL_NV_shading_rate_image is unavailable on this GPU";
-                else if (config.foveation == FoveationMode::EyeTracked && !m->diagnostics.eyeGazeSupported)
+                else if (m->config.foveation == FoveationMode::EyeTracked && !m->diagnostics.eyeGazeSupported)
                     m->diagnostics.foveation = "off: runtime has no supported eye-gaze input";
-                else m->diagnostics.foveation = config.foveation == FoveationMode::Fixed ? "experimental fixed NVIDIA shading-rate image" : "experimental eye-tracked NVIDIA shading-rate image; invalid gaze uses full quality";
+                else m->diagnostics.foveation = m->config.foveation == FoveationMode::Fixed ? "experimental fixed NVIDIA shading-rate image" : "experimental eye-tracked NVIDIA shading-rate image; invalid gaze uses full quality";
             }
             // Fixed-size spectator target, independent of runtime eye sizes.
             m->width = config.simulationEyeWidth * 2;
             m->height = config.simulationEyeHeight;
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (m->direct)
+            {
+                GPU::Start(m->width, m->height);
+                m->initialized = true;
+                return true;
+            }
+#endif
             GLint oldFramebuffer = 0, oldTexture = 0, oldRenderbuffer = 0;
             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFramebuffer);
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
@@ -119,6 +154,10 @@ namespace Canis::VR
         m->fadeOpacity = 0;
         m->foveation.Reset();
         m->backend.reset();
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (m->direct) GPU::Stop();
+#endif
+        m->direct = false;
         if (m->depth) glDeleteRenderbuffers(1, &m->depth);
         if (m->color) glDeleteTextures(1, &m->color);
         if (m->mirror) glDeleteFramebuffers(1, &m->mirror);
@@ -160,6 +199,56 @@ namespace Canis::VR
     {
         if (!m->frameBegun) return true;
         const auto start = std::chrono::steady_clock::now();
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (m->direct)
+        {
+            m->frameBegun = false;
+            try
+            {
+                GPU::fade = m->fadeOpacity;
+                if (m->backend)
+                    m->backend->RenderEnd(m->state, [&](const Eye &eye, const Matrix4 &view, unsigned fb) {
+                        struct Reset { ~Reset() { GPU::useRates = false; } } reset;
+                        GPU::useRates = false;
+                        if (m->ratesAvailable)
+                        {
+                            Vector2 center(.5f);
+                            const bool tracked = m->config.foveation == FoveationMode::EyeTracked;
+                            // Decide once per pair. Never reuse a stale gaze or foveate only one eye.
+                            Vector2 left, right;
+                            const auto &eyes = m->state.eyes;
+                            const bool valid = tracked && m->state.focused &&
+                                GazeCenter(m->state.gaze, eyes[0].pose, eyes[0].projection, left) &&
+                                GazeCenter(m->state.gaze, eyes[1].pose, eyes[1].projection, right);
+                            if (valid)
+                            {
+                                center = &eye == &eyes[0] ? left : right;
+                                if (!m->receivedGaze) std::clog << "OpenXR gaze foveation active\n";
+                                m->receivedGaze = true;
+                            }
+                            else if (m->receivedGaze && !m->lostGaze)
+                            {
+                                m->lostGaze = true;
+                                std::clog << "OpenXR gaze unavailable, restoring full rate until valid\n";
+                            }
+                            GPU::useRates = !tracked || valid || !m->receivedGaze;
+                            GPU::centerX = center.x;
+                            GPU::centerY = 1.f - center.y;
+                        }
+                        render(eye, view, fb);
+                    }, m->origin, 0, m->width, m->height);
+                else if (m->state.shouldRender)
+                    for (const auto &eye : m->state.eyes)
+                        render(eye, glm::inverse(m->origin * PoseMatrix(eye.pose)), 0);
+            }
+            catch (const std::exception &e) { error = e.what(); return false; }
+            ++m->diagnostics.frames;
+            if (m->state.shouldRender) m->diagnostics.renderedEyes += 2;
+            else ++m->diagnostics.skippedFrames;
+            m->diagnostics.renderCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            return true;
+        }
+#endif
         GLint oldDraw = 0, oldRead = 0, viewport[4], scissor[4];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
@@ -182,7 +271,7 @@ namespace Canis::VR
                     bool enabled = m->config.foveation == FoveationMode::Fixed;
                     if (m->config.foveation == FoveationMode::EyeTracked)
                         enabled = m->state.focused && GazeCenter(m->state.gaze, eye.pose, eye.projection, center);
-                    if (enabled) m->foveation.Begin(eye.width, eye.height, center);
+                    if (enabled && !GraphicsBackend::webGPUOnly) m->foveation.Begin(eye.width, eye.height, center);
                     try { render(eye, view, framebuffer); }
                     catch (...) { m->foveation.End(); throw; }
                     m->foveation.End();

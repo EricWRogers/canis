@@ -1,4 +1,8 @@
 #include "EditorViewport.hpp"
+#include "FoveatedRegions.hpp"
+#ifdef CANIS_XR_VULKAN
+extern "C" uint32_t canis_vrs_regions(const void *);
+#endif
 #include "EditorPostShader.hpp"
 #include <algorithm>
 #include <atomic>
@@ -881,8 +885,20 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (!emptyProbes) emptyProbes = uploadProbes(device,1,nullptr);
     auto current = frame.probes ? frame.probes : emptyProbes;
     if (current != probes) { probes = current; mapSize = 0; }
+    const bool reuseShadows = frame.reuseStereoShadows && shadowMap &&
+        mapSize == camera.shadowSize && layers == camera.cascades;
+    if (frame.reuseGeometry || reuseShadows)
+    {
+        static bool loggedGeometry = false, loggedShadows = false;
+        if (frame.reuseGeometry && !loggedGeometry)
+            std::clog << "WebGPU stereo geometry shared" << std::endl;
+        if (reuseShadows && !loggedShadows)
+            std::clog << "WebGPU stereo shadows shared" << std::endl;
+        loggedGeometry |= frame.reuseGeometry;
+        loggedShadows |= reuseShadows;
+    }
     prepareShadows(camera.shadowSize, camera.cascades);
-    if (camera.cascades && !frame.shadowIndices.empty())
+    if (!reuseShadows && camera.cascades && !frame.shadowIndices.empty())
         upload(casters, WGPUBufferUsage_Index, frame.shadowIndices.data(), frame.shadowIndices.size() * sizeof(uint32_t));
     if (width != w || height != h)
         resize(w, h);
@@ -897,10 +913,10 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     };
     if (needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
     if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
-    if (!frame.vertices.empty())
+    if (!frame.reuseGeometry && !frame.vertices.empty())
         upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
            frame.vertices.size() * sizeof(ViewportVertex));
-    if (!frame.indices.empty())
+    if (!frame.reuseGeometry && !frame.indices.empty())
         upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
     wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
     WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
@@ -969,7 +985,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     pass.colorAttachments = outputs;
     pass.depthStencilAttachment = &z;
     auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
-    for (uint32_t layer = 0; layer < camera.cascades; ++layer)
+    for (uint32_t layer = 0; !reuseShadows && layer < camera.cascades; ++layer)
     {
         WGPURenderPassDepthStencilAttachment target = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         target.view = slices[layer];
@@ -1023,6 +1039,23 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         wgpuRenderPassEncoderRelease(shadow);
     }
     auto p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
+    const bool foveate = frame.useRates && !frame.materials.empty() && !frame.indices.empty();
+    const auto regions = EyeRegions(w, h, frame.rateX, frame.rateY);
+    auto submitGeometry = [&] {
+#ifdef CANIS_XR_VULKAN
+        if (foveate) canis_vrs_regions(regions.data());
+#endif
+        submit(encoder);
+#ifdef CANIS_XR_VULKAN
+        if (foveate)
+    {
+        const auto count = canis_vrs_regions(nullptr);
+        static bool reported = false;
+        if (!reported) std::cerr << "WebGPU Vulkan peripheral rate commands=" << count << std::endl;
+        reported = true;
+    }
+#endif
+    };
     auto bind = [&](Pass pass) {
         wgpuRenderPassEncoderSetPipeline(p, pipelines[pass]);
         wgpuRenderPassEncoderSetBindGroup(p, 0, groups[pass], 0, nullptr);
@@ -1094,8 +1127,22 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 wgpuRenderPassEncoderSetBindGroup(p, 1, textures, 0, nullptr);
                 wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
             };
-            for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
-            if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
+            auto drawWorld = [&] {
+                for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
+                if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
+            };
+            if (foveate)
+            {
+                for (const auto &region : regions)
+                {
+                    if (!region[2] || !region[3]) continue;
+                    wgpuRenderPassEncoderSetScissorRect(p, region[0], region[1], region[2], region[3]);
+                    drawWorld();
+                }
+                // Transparent geometry, UI and post effects retain full shading.
+                wgpuRenderPassEncoderSetScissorRect(p, 0, 0, w, h);
+            }
+            else drawWorld();
             // A material must never sample the attachment it writes. Freeze
             // the opaque scene once and resume with color, IDs and depth intact.
             if ((needsColor || needsDepth) && !frame.alpha.empty())
@@ -1154,7 +1201,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     {
         // Submit opaque geometry before queue writes for the first emitter.
         // Each emitter owns a submission so later atlases cannot overwrite it.
-        submit(encoder);
+        submitGeometry();
         if (!particles)
         {
             auto renderer = std::make_unique<Renderer>();
@@ -1175,7 +1222,8 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     }
     if (process)
         post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
-    submit(encoder);
+    if (frame.renderParticles) submit(encoder);
+    else submitGeometry();
     return reinterpret_cast<uintptr_t>(colorView);
 }
 // Draw camera UI and HUD after post-processing. World labels retain the

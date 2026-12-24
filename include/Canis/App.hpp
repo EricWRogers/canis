@@ -23,7 +23,7 @@ public:
 
     VR::System* GetVR();
     const VR::System* GetVR() const;
-    bool StartEditorVR(bool _simulated, std::string &_error);
+    bool StartEditorVR(bool _simulated, std::string &_error, int _foveation = 0);
     void RequestStopEditorVR();
 
     // Time

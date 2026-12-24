@@ -1,5 +1,5 @@
 #include <Canis/IOManager.hpp>
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "GraphicsBackend.hpp"
 #include "EditorViewport.hpp"
 #endif
@@ -130,7 +130,7 @@ namespace Canis
     void ReleaseUploadedImage(GLTexture &texture)
     {
         if (!texture.id) return;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly)
             WebGPU::releaseSpriteImage(texture.id);
         else
@@ -145,7 +145,7 @@ namespace Canis
         if (image.width<=0 || image.height<=0 || image.pixels.size()!=static_cast<size_t>(image.width)*image.height*4)
             return texture;
         texture.width=image.width;texture.height=image.height;
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly)
         {
             texture.id = WebGPU::uploadSpriteImage(image.width,image.height,image.pixels.data());
@@ -166,7 +166,7 @@ namespace Canis
 
 	GLTexture LoadImageToGLTexture(std::string filePath, int sourceFormat, int format)
 	{
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
         if (GraphicsBackend::webGPUOnly)
             return UploadDecodedImage(DecodeImageRGBA(filePath));
 #endif

@@ -1487,7 +1487,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         return !output.fail();
     }
 
-#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#ifdef CANIS_WEBGPU_PREVIEW
 #include "ShaderGraphWebGPU.inl"
 #endif
 

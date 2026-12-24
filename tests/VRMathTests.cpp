@@ -1,6 +1,8 @@
 #include <Canis/VR/VRMath.hpp>
 #include <Canis/VR/Interaction.hpp>
 #include <Canis/VR/Foveation.hpp>
+#include "../tools/webgpu/FoveatedRegions.hpp"
+#include <Canis/DirectionalShadowFit.hpp>
 #include <cstdlib>
 #include <iostream>
 using namespace Canis;
@@ -46,6 +48,34 @@ int main()
     Require(!FloorTeleport(aim, {0,1.65f,0}, {-0.2f,-0.2f}, {0.2f,0.2f}), "Teleport rejects outside standing area");
     aim.orientation = Quaternion(1,0,0,0);
     Require(!FloorTeleport(aim, {0,1.65f,0}, {-2,-2}, {2,2}), "Horizontal aim cannot teleport");
+    for (float x : {0.f, .05f, .5f, .9f, 1.f})
+    {
+        const auto regions = WebGPU::EyeRegions(71, 53, x, 1.f-x);
+        int coverage[53][71]{};
+        for (auto [left, top, w, h, sx, sy] : regions)
+        {
+            Require(left+w <= 71 && top+h <= 53 && sx >= 1 && sx <= 2 && sy >= 1 && sy <= 2,
+                    "Valid Vulkan scissors and rates");
+            for (unsigned y = top; y < top+h; ++y)
+                for (unsigned u = left; u < left+w; ++u) ++coverage[y][u];
+        }
+        for (auto &row : coverage)
+            for (int n : row) Require(n == 1, "Each pixel shaded exactly once");
+        Require(regions[8][4] == 1 && regions[8][5] == 1, "Full rate center");
+    }
+    Matrix4 views[] = {glm::translate(Matrix4(1), Vector3(.032f,0,0)),
+                       glm::translate(Matrix4(1), Vector3(-.032f,0,0))};
+    Matrix4 projections[] = {Projection(-1,.7f,-.7f,.7f,.1f,100), Projection(-.7f,1,-.7f,.7f,.1f,100)};
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        auto fit = FitDirectionalShadow(glm::inverse(projections[eye]),glm::inverse(views[eye]),{},
+            glm::normalize(Vector3(1,-1,1)),20,4,2,50,2048,views,projections);
+        for (float angle : {-1.f, 1.f})
+        {
+            const auto clip = fit.matrix * Vector4(20*std::tan(angle),0,-20,1);
+            Require(std::abs(clip.x) <= 1 && std::abs(clip.y) <= 1, "Both eyes inside shadow fit");
+        }
+    }
     auto rates = ShadingRateMap(1600, 1600, 16, 16, {0.5f,0.5f});
     Require(rates.size() == 10000 && rates[50*100+50] == 0 && rates[0] == 2, "Foveation preserves center and reduces peripheral shading");
     auto odd = ShadingRateMap(17, 33, 16, 16, {0.5f,0.5f});

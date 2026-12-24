@@ -6,7 +6,7 @@
 
 namespace Canis::VR
 {
-    enum class FoveationMode { Off, Fixed, EyeTracked };
+    enum class FoveationMode { Off, Fixed, EyeTracked, Auto };
     // Conservative full-rate center, 2x2 middle, 4x4 peripheral shading. Values
     // are palette indices, never pixel colors. Hardware uses complete tile coverage.
     inline std::vector<uint8_t> ShadingRateMap(int width, int height, int tileWidth, int tileHeight, Vector2 center)
