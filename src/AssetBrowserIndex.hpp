@@ -177,6 +177,8 @@ inline Snapshot scan(Snapshot previous = {})
                 {
                     auto fragment = fs::path(target).replace_extension(".fs").generic_string();
                     if (idx.files.contains(fragment)) add(f.uses, fragment);
+                    auto companion = fs::path(target).replace_extension(".wgsl").generic_string();
+                    if (idx.files.contains(companion)) add(f.uses, companion);
                 }
             }
             else
@@ -190,6 +192,7 @@ inline Snapshot scan(Snapshot previous = {})
             {
                 add(f.uses, path + ".vs");
                 if (idx.files.contains(path + ".fs")) add(f.uses, path + ".fs");
+                if (idx.files.contains(path + ".wgsl")) add(f.uses, path + ".wgsl");
             }
             else if (!idx.folders.contains(path))
                 add(f.missing, path);

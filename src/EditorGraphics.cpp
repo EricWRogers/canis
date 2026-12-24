@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #if CANIS_EDITOR
 #include <Canis/EditorGraphics.hpp>
 #include <Canis/OpenGL.hpp>
@@ -28,6 +29,7 @@ class PanelImages
         ImTextureRef saved;
     };
     std::vector<Edit> edits;
+    bool importing = false;
     std::unordered_map<GLuint, ImTextureID> views;
     std::vector<unsigned char> bytes;
     GLint texture, pbo, row, rows, pixels, alignment;
@@ -50,10 +52,10 @@ class PanelImages
     }
     ~PanelImages()
     {
-        if (views.empty())
-            return;
+
         for (auto &edit : edits)
             edit.command->TexRef = edit.saved;
+        if (!importing) return;
         glBindTexture(GL_TEXTURE_2D, texture);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
         glPixelStorei(GL_PACK_ROW_LENGTH, row);
@@ -69,8 +71,24 @@ class PanelImages
                 if (cmd.UserCallback || cmd.TexRef._TexData || cmd.TexRef._TexID > UINT32_MAX)
                     continue;
                 const auto id = GLuint(cmd.TexRef._TexID);
-                if (views.empty())
-                    beginImport();
+                if (auto native = WebGPU::spriteImage(id))
+                {
+                    edits.push_back({&cmd,cmd.TexRef});
+                    cmd.TexRef = ImTextureRef(ImTextureID(reinterpret_cast<uintptr_t>(native->view)));
+                    continue;
+                }
+                if (GraphicsBackend::webGPUOnly)
+                {
+                    static bool reported = false;
+                    if (!reported)
+                        std::cerr << "Unregistered image in native editor panel: " << id << std::endl;
+                    reported = true;
+                    const uint32_t missing = 0xffff00ff;
+                    edits.push_back({&cmd, cmd.TexRef});
+                    cmd.TexRef = ImTextureRef(WebGPU::editorImage(0, 1, 1, &missing));
+                    continue;
+                }
+                if (!importing) { beginImport(); importing = true; }
                 auto &view = views[id];
                 if (!view)
                 {
@@ -108,17 +126,17 @@ bool Initialize(SDL_Window *window, void *context)
 {
 #ifdef CANIS_WEBGPU_PREVIEW
     const auto *choice = std::getenv("CANIS_EDITOR_RENDERER");
-    if (choice && std::string_view(choice) == "webgpu")
+    if (GraphicsBackend::webGPUOnly || (choice && std::string_view(choice) == "webgpu"))
     {
         if (!ImGui_ImplSDL3_InitForOther(window))
             return false;
         if (WebGPU::startEditor(window))
         {
-            ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
             std::cout << "CANIS_EDITOR_RENDERER=webgpu" << std::endl;
             return true;
         }
         ImGui_ImplSDL3_Shutdown();
+        if (GraphicsBackend::webGPUOnly) return false;
         std::cerr << "Falling back to OpenGL editor" << std::endl;
     }
 #endif
@@ -183,6 +201,15 @@ void Render()
                 std::cout << "WebGPU editor frames=" << frames << " imported textures=" << images.count()
                           << std::endl;
         }
+        if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        {
+            ImGui::UpdatePlatformWindows();
+            auto &windows = ImGui::GetPlatformIO().Viewports;
+            for (int i = 1; i < windows.Size; ++i)
+                if (windows[i]->DrawData)
+                    images.import(windows[i]->DrawData);
+            ImGui::RenderPlatformWindowsDefault();
+        }
         return;
     }
 #endif
@@ -226,7 +253,10 @@ void Shutdown()
 {
 #ifdef CANIS_WEBGPU_PREVIEW
     if (UsesWebGPU())
+    {
+        WebGPU::clearSpriteImages();
         WebGPU::stopEditor();
+    }
     else
 #endif
         ImGui_ImplOpenGL3_Shutdown();

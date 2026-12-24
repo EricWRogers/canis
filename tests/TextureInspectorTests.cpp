@@ -92,6 +92,22 @@ namespace Canis
     // or reaching into the draft/state implementations under test.
     struct EditorSceneTabsTestAccess
     {
+        static ImGuiID AssetCardID(ImGuiWindow *contents, const std::string &path)
+        {
+            // Both the file row and its preview card push the asset path.
+            const auto row = ImHashStr(path.c_str(), 0, contents->ID);
+            return ImHashStr("##AssetCard", 0, ImHashStr(path.c_str(), 0, row));
+        }
+
+        static ImGuiWindow *AssetContents()
+        {
+            for (auto *child : ImGui::GetCurrentContext()->Windows)
+                if (child->ParentWindow == ImGui::FindWindowByName("Assets") &&
+                    std::string(child->Name).find("##contents") != std::string::npos)
+                    return child;
+            throw std::runtime_error("Assets contents child was not created");
+        }
+
         static void RunMultiple(App &app, Editor &editor, Window &window, const fs::path &artifacts)
         {
             InputManager input;
@@ -127,6 +143,7 @@ namespace Canis
                 io.AddKeyEvent(ImGuiMod_Ctrl, ctrl); io.AddKeyEvent(ImGuiMod_Shift, shift);
                 io.AddMousePosEvent(mouse.x, mouse.y); io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
                 ImGui::NewFrame();
+                editor.UpdateAssetBrowser();
                 ImGui::SetNextWindowPos(ImVec2(640,0),ImGuiCond_Always);
                 ImGui::SetNextWindowSize(ImVec2(1280,400),ImGuiCond_Always); editor.DrawAssetsPanel();
                 ImGui::SetNextWindowPos(ImVec2(0,0),ImGuiCond_Always);
@@ -150,15 +167,16 @@ namespace Canis
                 throw std::runtime_error("Could not locate multi-texture control " + std::to_string(id));
             };
             frame(); frame();
+            for (int i = 0; i < 240 && editor.m_visibleAssetPaths != paths; ++i) frame();
             Check(editor.m_visibleAssetPaths == paths,"Range selection order differs from visible alphabetical cards");
             auto card = [&](int index)
             {
-                auto *assets = ImGui::FindWindowByName("Assets");
+                auto *assets = AssetContents();
                 const float spacing = ImGui::GetStyle().ItemSpacing.x;
-                const float available = assets->Size.x - ImGui::GetStyle().WindowPadding.x * 2;
-                const int columns = int((available+spacing)/(108.f+spacing));
+                const float available = assets->WorkRect.GetWidth();
+                const int columns = int((available+spacing)/(104.f+spacing));
                 const float width = (available-spacing*(columns-1))/columns;
-                const auto id = ImHashStr("##AssetCard",0,ImHashStr(paths[index].c_str(),0,assets->ID));
+                const auto id = AssetCardID(assets, paths[index]);
                 const auto slot = std::find(editor.m_visibleAssetPaths.begin(),editor.m_visibleAssetPaths.end(),paths[index]) - editor.m_visibleAssetPaths.begin();
                 return locate(id,assets->Pos.x+30.f+(slot%columns)*(width+spacing),70.f,380.f);
             };
@@ -188,7 +206,7 @@ namespace Canis
             { return ImHashStr(label,0,ImHashStr("##TextureSelection",0,ImGui::FindWindowByName("Inspector")->ID)); };
             frame(ImVec2(-100,-100),false,artifacts/"multi-texture-mixed.png");
             // An individual field must not copy the primary texture's other settings.
-            click(locate(id("##Texture mipmaps"),190.f,25.f,ScreenHeight-20.f));
+            click(locate(id("##Texture mipmaps"),205.f,25.f,ScreenHeight-20.f));
             const auto apply=locate(id("Apply"),30.f,25.f,ScreenHeight-20.f);
             for (int i=0;i<2;++i) Check(LoadTextureImportSettings(paths[i])==original[i],"Multi-edit saved before Apply");
             click(apply);
@@ -197,7 +215,7 @@ namespace Canis
                 auto expected=original[i]; expected.mipmaps=true;
                 Check(LoadTextureImportSettings(paths[i])==expected,"Multi-edit overwrote unrelated per-texture values");
             }
-            click(locate(id("##Texture alpha bleed"),190.f,25.f,ScreenHeight-20.f));
+            click(locate(id("##Texture alpha bleed"),205.f,25.f,ScreenHeight-20.f));
             click(locate(id("Revert"),90.f,25.f,ScreenHeight-20.f));
             click(apply);
             for (int i=0;i<2;++i)
@@ -270,6 +288,7 @@ namespace Canis
                 io.AddMousePosEvent(mouse.x, mouse.y);
                 io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
                 ImGui::NewFrame();
+                editor.UpdateAssetBrowser();
                 if (showAssets)
                 {
                     ImGui::SetNextWindowPos(ImVec2(640, 0), ImGuiCond_Always);
@@ -359,10 +378,10 @@ namespace Canis
             };
 
             frame(); frame();
-            auto *assets = ImGui::FindWindowByName("Assets");
-            Check(assets != nullptr, "Actual Assets panel was not drawn");
-            const auto cardSeed = ImHashStr(TexturePath.c_str(), 0, assets->ID);
-            const auto cardID = ImHashStr("##AssetCard", 0, cardSeed);
+            auto *assets = AssetContents();
+            for (int i = 0; i < 240 && editor.m_visibleAssetPaths.empty(); ++i) frame();
+            Check(!editor.m_visibleAssetPaths.empty(), "Assets index never became ready");
+            const auto cardID = AssetCardID(assets, TexturePath);
             const auto card = locate("Texture thumbnail in Assets", cardID, assets->Pos.x + 30.f, 70.f, 350.f);
             Check(editor.m_selectedAssetPath.empty(), "Texture was selected without clicking its asset card");
             click(card);
@@ -376,15 +395,15 @@ namespace Canis
             frame(); frame();
 
             // Toggle a real importer widget, then discard it through Revert.
-            click(locate("Generate mipmaps", inspectorID("##Texture mipmaps"), 190.f));
+            click(locate("Generate mipmaps", inspectorID("##Texture mipmaps"), 205.f));
             Check(Contents(TexturePath + ".meta") == original && texture->GetImportSettings() == originalImport,
                   "A staged importer edit changed disk or the live texture before Apply");
             click(locate("Inspector Revert", inspectorID("Revert"), 90.f));
             Check(Contents(TexturePath + ".meta") == original && texture->GetImportSettings() == originalImport,
                   "Revert wrote metadata or changed the applied texture");
 
-            click(locate("Generate mipmaps", inspectorID("##Texture mipmaps"), 190.f));
-            click(locate("Edge color bleed", inspectorID("##Texture alpha bleed"), 190.f));
+            click(locate("Generate mipmaps", inspectorID("##Texture mipmaps"), 205.f));
+            click(locate("Edge color bleed", inspectorID("##Texture alpha bleed"), 205.f));
             Check(Contents(TexturePath + ".meta") == original, "Staged settings were saved without Apply");
             click(locate("Inspector Apply", inspectorID("Apply"), 30.f));
             const auto applied = LoadTextureImportSettings(TexturePath);

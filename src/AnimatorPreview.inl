@@ -338,12 +338,18 @@
                                 static const AnimatorContactSettings defaults;
                                 AnimatorMotion::CorrectContacts(*previewModel,pose,Matrix4(1),
                                     found==controller->contacts.end()?defaults:found->second,history);
-                                auto texture = view.skeleton ? 0u
+                                uint64_t nativePose = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+                                if (!view.skeleton && EditorGraphics::UsesWebGPU())
+                                    nativePose = Studio::render(Studio::Animator, *previewModel, &pose, nullptr,
+                                                               view.previewAngle, view.pitch, view.zoom, width / height);
+#endif
+                                auto texture = nativePose ? nativePose : view.skeleton ? 0u
                                                              : RenderAnimatorPreview(*previewModel, pose, view.previewAngle, view.pitch,
                                                                                      view.zoom, width / height);
                                 if (texture)
                                     draw->AddImage((ImTextureID)(intptr_t)texture, pos, ImVec2(pos.x + width, pos.y + height),
-                                                   ImVec2(0, 1), ImVec2(1, 0));
+                                                   ImVec2(0, nativePose ? 0 : 1), ImVec2(1, nativePose ? 1 : 0));
                                 else
                                 {
                                     if (!view.skeleton)

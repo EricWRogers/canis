@@ -18,6 +18,7 @@ class Renderer
     friend struct EditorSurface;
     friend class EditorViewport;
   public:
+    const std::string &adapterName() const { return selectedAdapter; }
     Renderer() = default;
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
@@ -56,7 +57,8 @@ class Renderer
         Occlusion,
         Bloom,
         Correction,
-        Fog
+        Fog,
+        Custom
     };
     struct PostSettings
     {
@@ -71,6 +73,7 @@ class Renderer
     {
         Effect effect;
         PostSettings settings{};
+        std::string body{};
     };
     void setPostProcess(const char *shader, const std::vector<PostPass> &passes);
     static std::vector<PostPass> studyPasses();
@@ -112,9 +115,11 @@ class Renderer
     WGPUBindGroup particleGroups[2]{};
     WGPUBuffer particleVertices{}, projectionBuffer{};
     WGPUTexture particleAtlas{};
+    WGPUInstance instance{};
     WGPUSurface surface{};
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_RGBA8Unorm;
+    std::string selectedAdapter;
     WGPUDevice device{};
     WGPUQueue queue{};
     std::vector<Sprites::Frame> spriteFrames;
@@ -129,13 +134,14 @@ class Renderer
     struct PostStage
     {
         WGPURenderPipeline pipeline{};
-        WGPUBindGroup group{}, groups[4]{};
+        WGPUBindGroup group{}, groups[20]{};
         WGPUBuffer uniform{};
         PostPass pass{};
     };
     std::vector<PostStage> postStages;
-    std::array<WGPURenderPipeline, 4> postPipelines{};
+    std::array<WGPURenderPipeline, 20> postPipelines{};
     size_t activeStages{};
+    WGPUTexture postSource{}; // Owned by the renderer alongside the post-process views.
     WGPUTextureView postColors[2]{}, postDepth{};
     WGPUSampler postLinear{}, postNearest{};
     WGPUShaderModule postModule{};

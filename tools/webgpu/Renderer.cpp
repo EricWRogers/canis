@@ -268,7 +268,7 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
                                                              : WGPUInstanceBackend_GL;
         instanceDesc.nextInChain = &extras.chain;
     }
-    auto instance = own(wgpuCreateInstance(&instanceDesc), wgpuInstanceRelease);
+    instance = own(wgpuCreateInstance(&instanceDesc), wgpuInstanceRelease);
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     if (nativeWindow)
     {
@@ -297,6 +297,8 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
         throw std::runtime_error("Missing adapter info");
     std::cout << "Adapter " << text(info.device) << " " << text(info.description)
               << " backend=" << int(info.backendType) << " type=" << int(info.adapterType) << std::endl;
+    selectedAdapter = text(info.device);
+    if (selectedAdapter.empty()) selectedAdapter = text(info.description);
     wgpuAdapterInfoFreeMembers(info);
     WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
     const WGPUFeatureName timestamp = WGPUFeatureName_TimestampQuery;

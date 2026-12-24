@@ -23,6 +23,9 @@ void Editor::UpdateAssetBrowser()
                     ++it;
                     continue;
                 }
+#ifdef CANIS_WEBGPU_PREVIEW
+                Studio::discard(it->first);
+#endif
                 DestroyRenderTarget(it->second.renderTarget);
                 it = cache.erase(it);
             }
@@ -44,7 +47,7 @@ void Editor::UpdateAssetBrowser()
                 if (changed.insert(owner).second) work.push_back(owner);
         bool shaderChanged = false;
         for (auto &p : changed)
-            if (p.ends_with(".vs") || p.ends_with(".fs")) shaderChanged = true;
+            if (p.ends_with(".vs") || p.ends_with(".fs") || p.ends_with(".wgsl")) shaderChanged = true;
         for (auto &[p, f] : next->files)
         {
             if (f.type != "MODEL" && f.type != "MATERIAL") continue;
@@ -95,9 +98,18 @@ void Editor::UpdateAssetBrowser()
     // Load an older image first, then replace it on a subsequent frame.
     if (cache.lastRenderSeconds < 0 && fs::exists(png, ec))
     {
-        AssetPreviewGLState state;
-        EnsureRenderTarget(cache.renderTarget, 256, 256);
-        if (LoadPngIntoRenderTarget(png, cache.renderTarget))
+        bool loaded = false;
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (EditorGraphics::UsesWebGPU())
+            loaded = Studio::load(p, png);
+        else
+#endif
+        {
+            AssetPreviewGLState state;
+            EnsureRenderTarget(cache.renderTarget, 256, 256);
+            loaded = LoadPngIntoRenderTarget(png, cache.renderTarget);
+        }
+        if (loaded)
         {
             cache.lastRenderSeconds = 0;
             if (f.fresh && !force)
@@ -162,6 +174,35 @@ void Editor::UpdateAssetBrowser()
             AssetManager::GetModel("assets/defaults/models/sphere.glb");
         Browser::PreviewResources resources(p, model);
         resources.decoded = std::move(inputs);
+#ifdef CANIS_WEBGPU_PREVIEW
+        if (EditorGraphics::UsesWebGPU())
+        {
+            // Only read back a generated thumbnail when persisting its PNG.
+            // The visible gallery samples persistent WebGPU images directly.
+            const auto view = Studio::asset(Studio::Thumbnail, p, model);
+            std::vector<unsigned char> pixels(256 * 256 * 4);
+            if (view && EditorGraphics::Capture(view, 256, 256, pixels.data()))
+            {
+                constexpr int stride = 256 * 4;
+                for (int y=0; y<128; ++y)
+                    std::swap_ranges(pixels.begin()+y*stride, pixels.begin()+(y+1)*stride,
+                                     pixels.begin()+(255-y)*stride);
+                if (Studio::replace(p, pixels.data(), 256, 256))
+                {
+                    cache.lastRenderSeconds = now;
+                    cache.diskCacheChecked = true;
+                    b.failed.erase(p);
+                    b.encoding = std::async(std::launch::async, [png, pixels=std::move(pixels)] {
+                        std::error_code error;
+                        std::filesystem::create_directories(png.parent_path(), error);
+                        return !error && stbi_write_png(png.string().c_str(),256,256,4,pixels.data(),256*4) != 0;
+                    });
+                    return;
+                }
+            }
+            Studio::discard(p);
+        }
+#endif
         unsigned int id = 0;
         if (model ? GetModelPreviewTexture(p, id) : GetMaterialPreviewTexture(p, id))
             b.failed.erase(p);

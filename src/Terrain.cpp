@@ -294,6 +294,16 @@ namespace Canis
         if (!foliage || foliage->patches.empty())
             return;
         _shader.SetBool("canisTerrain", false);
+        VisitVisibleFoliage(_view, [&](ModelAsset& model, const std::vector<Matrix4>& matrices, Vector2 range) {
+            _shader.SetVec2("canisFoliageRange", range);
+            model.DrawInstanced(_shader, matrices, -1, Color(1.f), -1, true, nullptr, _material);
+            return true;
+        });
+        _shader.SetVec2("canisFoliageRange", Vector2(0));
+    }
+
+    bool TerrainStream::VisitVisibleFoliage(const VisibilityView& _view, const VisitPatch& visit) {
+        if (!foliage) return true;
         const auto now = std::chrono::steady_clock::now();
         for (auto& patch : foliage->patches)
         {
@@ -309,12 +319,11 @@ namespace Canis
             {
                 patch.lastVisible = now;
                 patch.Prepare(foliage->transform);
-                _shader.SetVec2("canisFoliageRange", patch.range);
                 RenderMetrics::SetLODLevel(level);
-                model->DrawInstanced(_shader, patch.matrices, -1, Color(1.f), -1, true, nullptr, _material);
+                if (!visit(*model, patch.matrices, patch.range)) return false;
             }
         }
-        _shader.SetVec2("canisFoliageRange", Vector2(0));
+        return true;
     }
 
     void TerrainStream::Rebuild(Entity& _entity, TerrainAsset& _terrain, ModelAsset::PrimitiveBuild3D& _overview) {

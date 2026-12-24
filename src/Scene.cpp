@@ -3,6 +3,8 @@
 #include <Canis/Audio.hpp>
 #include <Canis/Scripting/ManagedComponents.hpp>
 #include <Canis/Scene.hpp>
+#include "SceneGrid.hpp"
+#include "GraphicsBackend.hpp"
 #include <exception>
 #include <Canis/RectLayoutSerialization.hpp>
 #include <Canis/Profiler.hpp>
@@ -485,7 +487,7 @@ namespace Canis
         Profiler::Scope frameScope("Scene.Render", RenderMetrics::ProfileCategory());
         const int width = m_window->GetScreenWidth(), height = m_window->GetScreenHeight();
         const auto [renderWidth, renderHeight] = GraphicsRenderSize(width, height, GetGraphicsSettings());
-        const bool scaled = !HasEditorCamera3DOverride() && !GetVRCamera().enabled &&
+        const bool scaled = !GraphicsBackend::webGPUOnly && !HasEditorCamera3DOverride() && !GetVRCamera().enabled &&
             (renderWidth != width || renderHeight != height);
         GLint draw = 0, read = 0, viewport[4] = {};
         if (scaled)
@@ -541,12 +543,19 @@ namespace Canis
     {
         if (!m_window || _width <= 0 || _height <= 0) return;
         RenderMetrics::Scope timing("Screen-space UI composition");
+        const auto *views = m_registry.ctx().find<SceneGrid>();
+        const bool native = GraphicsBackend::webGPUOnly || (views && (HasEditorCamera2DOverride() ? views->sceneImage : views->gameImage));
         GLint draw=0,read=0,viewport[4];
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
-        glGetIntegerv(GL_VIEWPORT,viewport);
+        if (!native)
+        {
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+            glGetIntegerv(GL_VIEWPORT,viewport);
+            glBindFramebuffer(GL_FRAMEBUFFER,_framebuffer);
+            glViewport(0,0,_width,_height);
+        }
         const int width=m_window->GetScreenWidth(),height=m_window->GetScreenHeight();
         m_window->SetRenderSize(_width,_height);
-        glBindFramebuffer(GL_FRAMEBUFFER,_framebuffer);glViewport(0,0,_width,_height);
         for (System* renderer : m_renderSystems)
         {
             if (auto* ui = dynamic_cast<SpriteRenderer2DSystem*>(renderer))
@@ -558,6 +567,7 @@ namespace Canis
             }
         }
         m_window->SetRenderSize(width,height);
+        if (native) return;
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
     }

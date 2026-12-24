@@ -906,6 +906,7 @@ namespace Canis
         bool Save(const std::string &_path = "") const;
         bool EnsureDefaults();
         void MarkSplatmapDirty() const;
+        std::shared_ptr<WebGPU::MaterialImage> GetInspectionSplatmap() const;
         GLTexture GetSplatmapTexture() const;
         // Call after bulk edits to heights. SetHeight invalidates automatically.
         void MarkHeightmapDirty() const { m_heightmapDirty = true; }
@@ -946,5 +947,6 @@ namespace Canis
         mutable bool m_heightmapDirty = true;
         mutable GLTexture m_splatmapTexture = {};
         mutable bool m_splatmapTextureDirty = true;
+        mutable std::shared_ptr<WebGPU::MaterialImage> m_inspectionSplatmap;
     };
 } // end of Canis namespace

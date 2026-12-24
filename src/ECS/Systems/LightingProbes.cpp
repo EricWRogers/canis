@@ -1,5 +1,12 @@
 #include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
 #include <Canis/Scene.hpp>
+#include "../../GraphicsBackend.hpp"
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "../../SceneGrid.hpp"
+#include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
+#include <glm/gtc/packing.hpp>
+#endif
 #include <Canis/Components.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/OpenGL.hpp>
@@ -15,6 +22,9 @@
 
 namespace Canis
 {
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "../../NativeProbeCapture.inl"
+#endif
     static bool ProbeArraysAvailable()
     {
 #if defined(__EMSCRIPTEN__)
@@ -33,6 +43,8 @@ namespace Canis
             glDeleteTextures(static_cast<GLsizei>(m_probeTextures.size()), m_probeTextures.data());
         m_probeTextures.clear();
         m_probeIrradiance.clear();
+        m_inspectionProbes.reset();
+        m_inspectionProbePixels.clear();
         if(m_scenarioProbeArray)glDeleteTextures(1,&m_scenarioProbeArray);
         m_scenarioProbeArray=0;m_scenariosReady=false;m_scenarioProbeRepairable=false;
         m_scenarioProbeIrradiance.clear();
@@ -340,7 +352,7 @@ namespace Canis
         const auto* scenario=scene->FindLightingScenario(id);
         const auto signature=m_scenarioReadySignatures.find(id);
         if(!scenario || signature==m_scenarioReadySignatures.end() || signature->second!=ScenarioReadySignature(*scenario,*scene))return false;
-        return m_probeSettings.empty() || (m_scenarioProbeArray && std::find(m_scenarioProbeIds.begin(),m_scenarioProbeIds.end(),id)!=m_scenarioProbeIds.end());
+        return m_probeSettings.empty() || ((m_scenarioProbeArray || m_inspectionProbes || !m_inspectionProbePixels.empty()) && std::find(m_scenarioProbeIds.begin(),m_scenarioProbeIds.end(),id)!=m_scenarioProbeIds.end());
     }
 
     bool MeshRenderer3DSystem::PrepareLightingScenarios(bool captureMissing, std::string& error)
@@ -349,9 +361,9 @@ namespace Canis
         m_scenarioProbeRepairable=false;
         // Warm the resident density texture before a clear-to-storm fade starts,
         // so its first nonzero coverage never generates/uploads noise in play.
-        if(scene->GetCloudVolumeSettings().enabled && std::any_of(scene->GetLightingScenarios().begin(),scene->GetLightingScenarios().end(),
+        if(!GraphicsBackend::webGPUOnly && scene->GetCloudVolumeSettings().enabled && std::any_of(scene->GetLightingScenarios().begin(),scene->GetLightingScenarios().end(),
             [](const auto& scenario){return scenario.cloudCoverage>0 && scenario.cloudDensity>0;}))CreateCloudNoiseTexture();
-        if(!ProbeArraysAvailable()) { error="Lighting scenario probe blending requires desktop OpenGL 4.0 or cube-map arrays.";m_scenarioError=error;return false; }
+        if(!GraphicsBackend::webGPUOnly && !ProbeArraysAvailable()) { error="Lighting scenario probe blending requires desktop OpenGL 4.0 or cube-map arrays.";m_scenarioError=error;return false; }
 #if !defined(__EMSCRIPTEN__)
         DestroyLightingProbes();
         m_scenarioProbeIds.clear();
@@ -388,6 +400,18 @@ namespace Canis
             std::string skyPath=scenario.skyboxPath;
             if(skyPath.empty() && scenario.skyboxUUID)skyPath=AssetManager::GetPath(UUID(scenario.skyboxUUID));
             if(!skyPath.empty() && skyPath!="Path was not found in AssetLibrary") {
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+                if (GraphicsBackend::webGPUOnly)
+                {
+                    if (!WebGPU::inspectionSky(skyPath))
+                    {
+                        incompleteError = "Could not load WebGPU sky for "+scenario.name;
+                        continue;
+                    }
+                    surfaceReady.push_back(&scenario);
+                    continue;
+                }
+#endif
                 GLint active=0,binding=0;glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
                 glActiveTexture(GL_TEXTURE0);glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP,&binding);
                 auto* sky=AssetManager::GetSkybox(skyPath);
@@ -446,6 +470,29 @@ namespace Canis
             }
         }
         if(captures.empty()) { error=incompleteError;m_scenarioError=error;return false; }
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly)
+        {
+            try
+            {
+                if (captures.size()>42) throw std::runtime_error("WebGPU supports 42 reflection cubemaps");
+                for (auto &capture : captures)
+                {
+                    if (!capture.cached)
+                    {
+                        CaptureNativeProbe(*capture.probe,capture.scenario,capture.pixels,capture.sh);
+                        SaveNativeProbe(capture.path,capture.fingerprint,capture.pixels,capture.sh);
+                    }
+                    m_scenarioProbeIrradiance.push_back(capture.sh);
+                    m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),capture.pixels.begin(),capture.pixels.end());
+                }
+                m_scenariosReady=incompleteError.empty();
+                error=m_scenarioError=incompleteError;
+                return m_scenariosReady;
+            }
+            catch (const std::exception &e) { DestroyLightingProbes(); error=m_scenarioError=e.what(); return false; }
+        }
+#endif
         GLint maximumLayers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&maximumLayers);
         if(captures.size()*6>size_t(maximumLayers)) {
             error="Lighting scenarios exceed this GPU's cube-map array capacity. Reduce scenarios or probes.";
@@ -527,6 +574,9 @@ namespace Canis
                 glActiveTexture(GL_TEXTURE8);glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY,m_scenarioProbeArray);
                 glTexSubImage3D(GL_TEXTURE_CUBE_MAP_ARRAY,0,0,0,int(i*6),size,size,6,GL_RGBA,GL_FLOAT,capture.pixels.data());
                 m_scenarioProbeIrradiance.push_back(capture.sh);
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+                m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),capture.pixels.begin(),capture.pixels.end());
+#endif
             }
             glActiveTexture(GL_TEXTURE8);glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY,m_scenarioProbeArray);
             glGenerateMipmap(GL_TEXTURE_CUBE_MAP_ARRAY);restore();
@@ -575,6 +625,47 @@ namespace Canis
         m_probesDirty = false;
         if (settings.empty())
             return;
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly)
+        {
+            const auto sceneHash = ProbeSceneFingerprint(registry,*scene);
+            for (const auto &probe : settings)
+            {
+                uint64_t hash = sceneHash;
+                auto mix = [&](float value) {
+                    uint32_t bits;
+                    std::memcpy(&bits,&value,sizeof(bits));
+                    hash = (hash ^ bits)*1099511628211ULL;
+                };
+                for (int i=0;i<3;++i) { mix(probe.position[i]); mix(probe.halfExtents[i]); }
+                mix(probe.nearClip);
+                mix(probe.farClip);
+                std::vector<float> pixels(6*64*64*4);
+                std::array<Vector3,9> sh{};
+                bool cached = false;
+                if (!m_forceProbeCapture && !probe.cachePath.empty())
+                {
+                    std::ifstream file(probe.cachePath,std::ios::binary);
+                    uint64_t header[3]{};
+                    if (file.read(reinterpret_cast<char*>(header),sizeof(header)) &&
+                        header[0]==0x43414e4953505231ULL && header[1]==hash && header[2]==64)
+                    {
+                        file.read(reinterpret_cast<char*>(pixels.data()),pixels.size()*sizeof(float));
+                        cached = bool(file.read(reinterpret_cast<char*>(sh.data()),sizeof(sh)));
+                    }
+                }
+                if (!cached)
+                {
+                    CaptureNativeProbe(probe,nullptr,pixels,sh);
+                    SaveNativeProbe(probe.cachePath,hash,pixels,sh);
+                }
+                m_probeIrradiance.push_back(sh);
+                m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),pixels.begin(),pixels.end());
+            }
+            m_forceProbeCapture = false;
+            return;
+        }
+#endif
         // One synchronous capture on load or explicit recapture; never once per eye.
         constexpr int size = 64;
         GLint drawFbo, readFbo, viewport[4], renderbuffer, active, pack;
@@ -648,6 +739,9 @@ namespace Canis
             }
 #endif
             auto packProbe=[&](const std::vector<float>& cube) {
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+                m_inspectionProbePixels.insert(m_inspectionProbePixels.end(),cube.begin(),cube.end());
+#endif
                 if(!ProbeArraysAvailable())glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
 #if !defined(__EMSCRIPTEN__)
                 if(ProbeArraysAvailable()) {

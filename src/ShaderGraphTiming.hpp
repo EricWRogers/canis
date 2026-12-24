@@ -1,4 +1,5 @@
 #pragma once
+#include "GraphicsBackend.hpp"
 #include <Canis/OpenGL.hpp>
 #include <algorithm>
 #include <array>
@@ -30,7 +31,7 @@ inline bool supported()
 #ifdef __EMSCRIPTEN__
     return false;
 #else
-    return GLEW_VERSION_3_3 || GLEW_ARB_timer_query;
+    return !GraphicsBackend::webGPUOnly && (GLEW_VERSION_3_3 || GLEW_ARB_timer_query);
 #endif
 }
 

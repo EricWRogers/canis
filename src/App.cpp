@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
 #endif
@@ -2246,6 +2247,11 @@ namespace Canis
 #endif
         ApplyGpuPreference(GetProjectConfig().gpuPreference);
         SteamInputPlatform::Initialize();
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        const auto *renderer = std::getenv("CANIS_EDITOR_RENDERER");
+        GraphicsBackend::webGPUOnly = runtime.editorRuntimeEnabled && !runtime.launch.vr &&
+            renderer && std::string_view(renderer) == "webgpu-native";
+#endif
         runtime.window = std::make_unique<Window>(
             windowTitle.c_str(), startupWidth, startupHeight, runtime.launch.offscreen, windowOptions);
         runtime.window->SetClearColor(Color(1.0f));

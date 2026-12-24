@@ -6,6 +6,7 @@
 #include <iostream>
 #include <atomic>
 #include <cstring>
+#include <cstdlib>
 #include <memory>
 #include <unordered_map>
 
@@ -52,29 +53,17 @@ struct Image
     }
 };
 } // namespace
-struct EditorSurface
+struct WindowTarget
 {
 #ifdef __APPLE__
     std::unique_ptr<void, decltype(&SDL_Metal_DestroyView)> metal{nullptr, SDL_Metal_DestroyView};
 #endif
-    Renderer gpu;
-    EditorViewport sceneViewport, gameViewport;
-    struct SkyEntry { std::shared_ptr<MaterialImage> image; bool used = false; };
-    std::unordered_map<std::string, SkyEntry> skies;
-    WGPUDevice device() const
-    {
-        return gpu.device;
-    }
     SDL_Window *window{};
-    std::unordered_map<uint64_t, std::unique_ptr<Image>> images, persistent;
-    std::vector<std::unique_ptr<Image>> retired;
-    void open(SDL_Window *win)
+    template<class Create> void attach(SDL_Window *win, Create create)
     {
+        if (!win)
+            throw std::runtime_error("Missing SDL viewport window");
         window = win;
-        int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(win, &w, &h);
-        if (w < 1 || h < 1)
-            throw std::runtime_error("Empty editor window");
         auto p = SDL_GetWindowProperties(win);
         auto ptr = [p](const char *key) { return SDL_GetPointerProperty(p, key, nullptr); };
 #ifdef __APPLE__
@@ -83,19 +72,19 @@ struct EditorSurface
             throw std::runtime_error(SDL_GetError());
         WGPUSurfaceSourceMetalLayer src = WGPU_SURFACE_SOURCE_METAL_LAYER_INIT;
         src.layer = SDL_Metal_GetLayer(metal.get());
-        gpu.initializeDevice(WGPUBackendType_Metal, &src.chain, w, h);
+        create(WGPUBackendType_Metal, &src.chain);
 #elif defined(_WIN32)
         WGPUSurfaceSourceWindowsHWND src = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
         src.hinstance = ptr(SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER);
         src.hwnd = ptr(SDL_PROP_WINDOW_WIN32_HWND_POINTER);
-        gpu.initializeDevice(WGPUBackendType_D3D12, &src.chain, w, h);
+        create(WGPUBackendType_D3D12, &src.chain);
 #else
         if (auto display = ptr(SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER))
         {
             WGPUSurfaceSourceWaylandSurface src = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
             src.display = display;
             src.surface = ptr(SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER);
-            gpu.initializeDevice(WGPUBackendType_Vulkan, &src.chain, w, h);
+            create(WGPUBackendType_Vulkan, &src.chain);
         }
         else
         {
@@ -104,9 +93,45 @@ struct EditorSurface
             src.window = SDL_GetNumberProperty(p, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
             if (!src.display || !src.window)
                 throw std::runtime_error("Expected X11 or Wayland");
-            gpu.initializeDevice(WGPUBackendType_Vulkan, &src.chain, w, h);
+            create(WGPUBackendType_Vulkan, &src.chain);
         }
 #endif
+    }
+};
+
+struct DetachedWindow : WindowTarget
+{
+    WGPUSurface surface{};
+    WGPUSurfaceConfiguration config{};
+    ~DetachedWindow()
+    {
+        if (surface && config.width)
+            wgpuSurfaceUnconfigure(surface);
+        if (surface)
+            wgpuSurfaceRelease(surface);
+    }
+};
+
+struct EditorSurface : WindowTarget
+{
+    unsigned detachedFrames{};
+    Renderer gpu;
+    EditorViewport sceneViewport, gameViewport;
+    struct SkyEntry { std::shared_ptr<MaterialImage> image; bool used = false; };
+    std::unordered_map<std::string, SkyEntry> skies;
+    WGPUDevice device() const
+    {
+        return gpu.device;
+    }
+    std::unordered_map<uint64_t, std::unique_ptr<Image>> images, persistent;
+    std::vector<std::unique_ptr<Image>> retired;
+    void open(SDL_Window *win)
+    {
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(win, &w, &h);
+        if (w < 1 || h < 1)
+            throw std::runtime_error("Empty editor window");
+        attach(win, [&](auto backend, auto chain) { gpu.initializeDevice(backend, chain, w, h); });
         ImGui_ImplWGPU_InitInfo init;
         init.Device = gpu.device;
         init.RenderTargetFormat = gpu.colorFormat;
@@ -144,13 +169,13 @@ struct EditorSurface
         return reinterpret_cast<uintptr_t>(image->view);
     }
 
-    void encodeUI(ImDrawData *draw, WGPUCommandEncoder encoder, WGPUTextureView view)
+    void encodeUI(ImDrawData *draw, WGPUCommandEncoder encoder, WGPUTextureView view, bool transparent = false)
     {
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = view;
         color.loadOp = WGPULoadOp_Clear;
         color.storeOp = WGPUStoreOp_Store;
-        color.clearValue = {.07, .09, .12, 1};
+        color.clearValue = transparent ? WGPUColor{0, 0, 0, 0} : WGPUColor{.07, .09, .12, 1};
         WGPURenderPassDescriptor passDesc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         passDesc.colorAttachmentCount = 1;
         passDesc.colorAttachments = &color;
@@ -162,7 +187,7 @@ struct EditorSurface
 
     // Only explicit screenshot requests pay for the extra render and readback.
     // Replaying to a private target also works on swapchains without CopySrc.
-    bool capture(ImDrawData *draw, unsigned w, unsigned h, unsigned char *pixels)
+    bool capture(ImDrawData *draw, unsigned w, unsigned h, unsigned char *pixels, bool transparent = false)
     {
         WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
         desc.size = {w, h, 1};
@@ -177,7 +202,7 @@ struct EditorSurface
         staging.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
         auto buffer = wgpuDeviceCreateBuffer(gpu.device, &staging);
         auto encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
-        encodeUI(draw, encoder, view);
+        encodeUI(draw, encoder, view, transparent);
         WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         src.texture = target;
         WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -215,27 +240,27 @@ struct EditorSurface
         return mapped;
     }
 
-    bool present(ImDrawData *draw)
+    bool present(ImDrawData *draw, SDL_Window *target, WGPUSurface surface, WGPUSurfaceConfiguration &config)
     {
         int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(window, &w, &h);
-        if (w <= 0 || h <= 0 || SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
+        SDL_GetWindowSizeInPixels(target, &w, &h);
+        if (!draw || draw->DisplaySize.x <= 0 || draw->DisplaySize.y <= 0 || w <= 0 || h <= 0 || SDL_GetWindowFlags(target) & SDL_WINDOW_MINIMIZED)
             return false;
-        if (unsigned(w) != gpu.config.width || unsigned(h) != gpu.config.height)
+        if (unsigned(w) != config.width || unsigned(h) != config.height)
         {
-            gpu.config.width = w;
-            gpu.config.height = h;
-            wgpuSurfaceConfigure(gpu.surface, &gpu.config);
+            config.width = w;
+            config.height = h;
+            wgpuSurfaceConfigure(surface, &config);
         }
         WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
-        wgpuSurfaceGetCurrentTexture(gpu.surface, &frame);
+        wgpuSurfaceGetCurrentTexture(surface, &frame);
         if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
             frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
         {
             if (frame.texture)
                 wgpuTextureRelease(frame.texture);
             if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated)
-                wgpuSurfaceConfigure(gpu.surface, &gpu.config);
+                wgpuSurfaceConfigure(surface, &config);
             else if (frame.status != WGPUSurfaceGetCurrentTextureStatus_Timeout &&
                      unsigned(frame.status) != unsigned(WGPUSurfaceGetCurrentTextureStatus_Occluded))
                 throw std::runtime_error("Lost editor surface");
@@ -243,15 +268,40 @@ struct EditorSurface
         }
         auto encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
         auto view = wgpuTextureCreateView(frame.texture, nullptr);
+        // The compositor may resize the drawable between layout and acquisition.
+        const auto scale = draw->FramebufferScale;
+        draw->FramebufferScale = {w / draw->DisplaySize.x, h / draw->DisplaySize.y};
         encodeUI(draw, encoder, view);
+        draw->FramebufferScale = scale;
         gpu.submit(encoder);
-        auto status = wgpuSurfacePresent(gpu.surface);
+        auto status = wgpuSurfacePresent(surface);
         wgpuTextureViewRelease(view);
         wgpuTextureRelease(frame.texture);
         if (status != WGPUStatus_Success)
             throw std::runtime_error("Could not present editor");
         return true;
     }
+    bool presentMain(ImDrawData *draw)
+    {
+        return present(draw, window, gpu.surface, gpu.config);
+    }
+
+    void attachChild(ImGuiViewport *viewport)
+    {
+        auto child = std::make_unique<DetachedWindow>();
+        auto id = static_cast<SDL_WindowID>(reinterpret_cast<uintptr_t>(viewport->PlatformHandle));
+        child->attach(SDL_GetWindowFromID(id), [&](auto, auto chain) {
+            WGPUSurfaceDescriptor desc = WGPU_SURFACE_DESCRIPTOR_INIT;
+            desc.nextInChain = chain;
+            child->surface = wgpuInstanceCreateSurface(gpu.instance, &desc);
+        });
+        if (!child->surface)
+            throw std::runtime_error("Cannot create detached editor surface");
+        child->config = gpu.config;
+        child->config.width = child->config.height = 0;
+        viewport->RendererUserData = child.release();
+    }
+
 };
 static thread_local std::unique_ptr<EditorSurface> editor;
 uint64_t drawViewport(bool scene, uint32_t width, uint32_t height, const ViewportFrame &frame)
@@ -259,6 +309,11 @@ uint64_t drawViewport(bool scene, uint32_t width, uint32_t height, const Viewpor
     if (!editor) return 0;
     auto &view = scene ? editor->sceneViewport : editor->gameViewport;
     return view.draw(editor->device(), width, height, frame);
+}
+void drawEditorSprites(bool scene, const std::vector<Sprite> &vertices, const std::vector<uint32_t> &counts,
+                       const std::vector<std::shared_ptr<MaterialImage>> &images, bool depth)
+{
+    if (editor) (scene ? editor->sceneViewport : editor->gameViewport).sprites(vertices,counts,images,depth);
 }
 uint32_t pickViewport(uint32_t x, uint32_t y)
 {
@@ -273,6 +328,43 @@ bool startEditor(SDL_Window *window)
         auto state = std::make_unique<EditorSurface>();
         state->open(window);
         editor = std::move(state);
+        auto &io = ImGui::GetIO();
+        auto &platform = ImGui::GetPlatformIO();
+        platform.Renderer_CreateWindow = [](ImGuiViewport *viewport) {
+            try { editor->attachChild(viewport); }
+            catch (const std::exception &error)
+            {
+                std::cerr << "WebGPU window creation failed: " << error.what() << std::endl;
+                viewport->PlatformRequestClose = true;
+            }
+        };
+        platform.Renderer_DestroyWindow = [](ImGuiViewport *viewport) {
+            delete static_cast<DetachedWindow *>(viewport->RendererUserData);
+            viewport->RendererUserData = nullptr;
+        };
+        platform.Renderer_RenderWindow = [](ImGuiViewport *viewport, void *) {
+            auto *child = static_cast<DetachedWindow *>(viewport->RendererUserData);
+            if (!child) return;
+            try
+            {
+                if (editor->present(viewport->DrawData, child->window, child->surface, child->config))
+                    ++editor->detachedFrames;
+            }
+            catch (const std::exception &error)
+            {
+                std::cerr << "WebGPU window presentation failed: " << error.what() << std::endl;
+                viewport->PlatformRequestClose = true;
+            }
+        };
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasViewports;
+        const char *windows = std::getenv("CANIS_WEBGPU_WINDOWS");
+        if (windows && std::strcmp(windows, "1") == 0)
+        {
+            if (io.BackendFlags & ImGuiBackendFlags_PlatformHasViewports)
+                io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+            else
+                std::cerr << "SDL driver lacks detached window support, keeping panels docked" << std::endl;
+        }
         return true;
     }
     catch (const std::exception &e)
@@ -290,6 +382,10 @@ std::shared_ptr<MaterialImage> &cachedSky(const std::string &path)
 WGPUDevice editorDevice()
 {
     return editor ? editor->device() : nullptr;
+}
+const char *editorAdapterName()
+{
+    return editor ? editor->gpu.adapterName().c_str() : "Unknown";
 }
 bool editorActive()
 {
@@ -343,7 +439,7 @@ void releaseEditorImage(uint64_t view)
     editor->retired.push_back(std::move(entry->second));
     editor->persistent.erase(entry);
 }
-bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, unsigned char *pixels)
+bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, unsigned char *pixels, float cropAspect)
 {
     if (!editor || !pixels || !w || !h || w > 8192 || h > 8192 || uint64_t(w) * h > 16777216)
         return false;
@@ -357,6 +453,8 @@ bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, uns
         draw->FramebufferScale = scale;
         return ok;
     }
+    // RPC and studio captures can precede the first interactive frame.
+    ImGui_ImplWGPU_NewFrame();
     ImDrawList quad(ImGui::GetDrawListSharedData());
     quad._ResetForNewFrame();
     ImDrawData single;
@@ -364,20 +462,32 @@ bool captureEditor(ImDrawData *draw, uint64_t image, unsigned w, unsigned h, uns
     single.DisplaySize = {float(w), float(h)};
     single.FramebufferScale = {1, 1};
     quad.PushClipRect({0, 0}, single.DisplaySize);
-    quad.AddImage(ImTextureRef(image), {0, 0}, single.DisplaySize);
+    const float u = cropAspect > 1.f ? .5f * (1.f - 1.f / cropAspect) : 0.f;
+    const float v = cropAspect > 0.f && cropAspect < 1.f ? .5f * (1.f - cropAspect) : 0.f;
+    quad.AddImage(ImTextureRef(image), {0, 0}, single.DisplaySize, {u, v}, {1.f-u, 1.f-v});
     quad.PopClipRect();
     single.AddDrawList(&quad);
-    return editor->capture(&single, w, h, pixels);
+    return editor->capture(&single, w, h, pixels, true);
 }
 bool presentEditor(ImDrawData *draw)
 {
-    return editor->present(draw);
+    return editor->presentMain(draw);
+}
+unsigned detachedEditorFrames()
+{
+    return editor ? editor->detachedFrames : 0;
 }
 void stopEditor()
 {
     if (!editor)
         return;
     clearBindings();
+    ImGui::DestroyPlatformWindows();
+    auto &platform = ImGui::GetPlatformIO();
+    platform.Renderer_CreateWindow = nullptr;
+    platform.Renderer_DestroyWindow = nullptr;
+    platform.Renderer_RenderWindow = nullptr;
+    ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_RendererHasViewports;
     ImGui_ImplWGPU_Shutdown();
     editor.reset();
 }

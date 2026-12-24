@@ -1,4 +1,8 @@
 #include <Canis/IOManager.hpp>
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "GraphicsBackend.hpp"
+#include "EditorViewport.hpp"
+#endif
 #include <string>
 #include <cstring>
 #include <fstream>
@@ -123,12 +127,31 @@ namespace Canis
         return image;
     }
 
+    void ReleaseUploadedImage(GLTexture &texture)
+    {
+        if (!texture.id) return;
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly)
+            WebGPU::releaseSpriteImage(texture.id);
+        else
+#endif
+            glDeleteTextures(1,&texture.id);
+        texture = {};
+    }
+
     GLTexture UploadDecodedImage(const DecodedImage &image)
     {
         GLTexture texture{};
         if (image.width<=0 || image.height<=0 || image.pixels.size()!=static_cast<size_t>(image.width)*image.height*4)
             return texture;
         texture.width=image.width;texture.height=image.height;
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly)
+        {
+            texture.id = WebGPU::uploadSpriteImage(image.width,image.height,image.pixels.data());
+            return texture.id ? texture : GLTexture{};
+        }
+#endif
         glGenTextures(1,&texture.id);
         glBindTexture(GL_TEXTURE_2D,texture.id);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.pixels.data());
@@ -143,6 +166,10 @@ namespace Canis
 
 	GLTexture LoadImageToGLTexture(std::string filePath, int sourceFormat, int format)
 	{
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly)
+            return UploadDecodedImage(DecodeImageRGBA(filePath));
+#endif
 		GLTexture texture = {};
 		int nrChannels = 0;
 		bool textureLoaded = false;

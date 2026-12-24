@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #include <Canis/Asset.hpp>
 #if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
 #include "EditorGPU.hpp"
@@ -841,6 +842,14 @@ namespace Canis
             }
         }
 
+        // Sprite and font components store a stable 32-bit asset handle.
+        // In a native session it indexes the WebGPU image registry only.
+        unsigned NextImageHandle()
+        {
+            static unsigned next = 1;
+            return next++;
+        }
+
         bool UploadImportedTexture(GLTexture &texture, const DecodedImage &source,
                                    const TextureImportSettings &settings)
         {
@@ -849,6 +858,13 @@ namespace Canis
                 source.pixels.size() != static_cast<size_t>(source.width) * source.height * 4)
                 return false;
 
+            if (GraphicsBackend::webGPUOnly)
+            {
+                if (!texture.id) texture.id = NextImageHandle();
+                texture.width = source.width;
+                texture.height = source.height;
+                return true;
+            }
             DecodedImage padded;
             const DecodedImage *image = &source;
             if (settings.alphaBleed)
@@ -922,6 +938,60 @@ namespace Canis
         }
     }
 
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+    static std::shared_ptr<WebGPU::MaterialImage> UploadNativeTexture(
+        WGPUDevice device, const DecodedImage &source, const TextureImportSettings &options)
+    {
+        DecodedImage padded;
+        const auto *image = &source;
+        if (options.alphaBleed)
+        {
+            padded = source;
+            ApplyTextureAlphaBleed(padded);
+            image = &padded;
+        }
+        auto wrap = [](TextureWrap value) {
+            if (value == TextureWrap::Clamp) return WebGPU::Address::Clamp;
+            if (value == TextureWrap::Mirror) return WebGPU::Address::Mirror;
+            return WebGPU::Address::Repeat;
+        };
+        WebGPU::ImageSettings settings;
+        settings.u = wrap(options.wrapU);
+        settings.v = wrap(options.wrapV);
+        settings.mips = options.mipmaps;
+        switch (options.filter)
+        {
+        case TextureFilter::Point: settings.filter = WebGPU::Filter::Point; break;
+        case TextureFilter::Bilinear: settings.filter = WebGPU::Filter::Bilinear; break;
+        case TextureFilter::Trilinear: settings.filter = WebGPU::Filter::Trilinear; break;
+        default: break;
+        }
+        return WebGPU::uploadMaterialImage(device, image->width, image->height, image->pixels.data(), settings);
+    }
+
+    static std::unordered_map<unsigned,TextureAsset *> spriteTextures;
+    static std::unordered_map<unsigned,std::weak_ptr<WebGPU::MaterialImage>> spriteFonts;
+
+    static std::unordered_map<unsigned,std::shared_ptr<WebGPU::MaterialImage>> uploads;
+    unsigned WebGPU::uploadSpriteImage(unsigned w, unsigned h, const uint8_t *pixels)
+    {
+        auto image = uploadMaterialImage(editorDevice(),w,h,pixels);
+        if (!image) return 0;
+        const auto id = NextImageHandle();
+        uploads.emplace(id,std::move(image));
+        return id;
+    }
+    void WebGPU::releaseSpriteImage(unsigned id) { uploads.erase(id); }
+    void WebGPU::clearSpriteImages() { uploads.clear(); }
+
+    std::shared_ptr<WebGPU::MaterialImage> WebGPU::spriteImage(unsigned id)
+    {
+        if (auto it=uploads.find(id); it!=uploads.end()) return it->second;
+        if (auto it=spriteTextures.find(id); it!=spriteTextures.end()) return it->second->GetInspectionImage();
+        if (auto it=spriteFonts.find(id); it!=spriteFonts.end()) return it->second.lock();
+        return {};
+    }
+#endif
     bool TextureAsset::Load(std::string _path)
     {
         AssetLoadTimer timing{"texture", _path};
@@ -932,16 +1002,29 @@ namespace Canis
     {
         AssetLoadTimer timing{"texture-upload", path};
         const TextureImportSettings settings = LoadTextureImportSettings(path);
-        if (!UploadImportedTexture(m_texture, image, settings))
+        auto nextTexture = m_texture;
+        if (!UploadImportedTexture(nextTexture, image, settings))
         {
             Debug::Warning("Failed to load texture '%s'%s%s", path.c_str(),
                            image.error.empty() ? "" : ": ", image.error.c_str());
             return false;
         }
-        // Keep the GL name: sprite handles and material slots cache that name.
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        // Worker-decoded pixels can come from memory alone. Upload while
+        // they are available and preserve the previous image if that fails.
+        std::shared_ptr<WebGPU::MaterialImage> native;
+        if (GraphicsBackend::webGPUOnly && WebGPU::editorDevice())
+        {
+            native = UploadNativeTexture(WebGPU::editorDevice(), image, settings);
+            if (!native) return false;
+        }
+        m_inspectionImage = std::move(native);
+        spriteTextures[nextTexture.id] = this;
+#endif
+        // Existing sprites and material slots retain the same handle on reload.
+        m_texture = nextTexture;
         m_path = path;
         m_importSettings = settings;
-        m_inspectionImage.reset();
         return true;
     }
 
@@ -962,32 +1045,18 @@ namespace Canis
         // or duplicate the project's texture library on the GPU.
         auto image = DecodeTextureOnRenderThread(m_path);
         if (image.pixels.empty()) return {};
-        if (m_importSettings.alphaBleed) ApplyTextureAlphaBleed(image);
-        auto wrap = [](TextureWrap value) {
-            if (value == TextureWrap::Clamp) return WebGPU::Address::Clamp;
-            if (value == TextureWrap::Mirror) return WebGPU::Address::Mirror;
-            return WebGPU::Address::Repeat;
-        };
-        WebGPU::ImageSettings settings;
-        settings.u = wrap(m_importSettings.wrapU);
-        settings.v = wrap(m_importSettings.wrapV);
-        settings.mips = m_importSettings.mipmaps;
-        switch (m_importSettings.filter)
-        {
-        case TextureFilter::Point: settings.filter = WebGPU::Filter::Point; break;
-        case TextureFilter::Bilinear: settings.filter = WebGPU::Filter::Bilinear; break;
-        case TextureFilter::Trilinear: settings.filter = WebGPU::Filter::Trilinear; break;
-        default: break;
-        }
-        m_inspectionImage = WebGPU::uploadMaterialImage(device, image.width, image.height, image.pixels.data(), settings);
+        m_inspectionImage = UploadNativeTexture(device, image, m_importSettings);
         return m_inspectionImage;
     }
 #endif
 
     bool TextureAsset::Free()
     {
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        spriteTextures.erase(m_texture.id);
+#endif
         m_inspectionImage.reset();
-        if (m_texture.id != 0)
+        if (!GraphicsBackend::webGPUOnly && m_texture.id != 0)
             glDeleteTextures(1, &m_texture.id);
         m_texture = {};
         m_importSettings = {};
@@ -1096,6 +1165,9 @@ namespace Canis
     bool SkyboxAsset::Load(std::string _path)
     {
         Free();
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        if (GraphicsBackend::webGPUOnly) return bool(WebGPU::inspectionSky(_path));
+#endif
         glGenTextures(1, &m_cubemapTexture);
         glBindTexture(GL_TEXTURE_CUBE_MAP, m_cubemapTexture);
 
@@ -1288,7 +1360,13 @@ namespace Canis
         bool sdf = true;
         bool fixedStrike = false;
         Character characters[127] = {};
-        ~FontAtlas() { if (texture != 0) glDeleteTextures(1, &texture); }
+        std::shared_ptr<WebGPU::MaterialImage> image;
+        ~FontAtlas() {
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+            spriteFonts.erase(texture);
+#endif
+            if (!GraphicsBackend::webGPUOnly && texture != 0) glDeleteTextures(1, &texture);
+        }
     };
 
     bool TextAsset::UsesFixedStrike() const
@@ -1387,6 +1465,9 @@ namespace Canis
                 character.atlasSize = Vector2(float(width) / atlasWidth, float(height) / atlasHeight);
                 currentX += packedWidth; maxHeightInRow = std::max(maxHeightInRow, packedHeight);
             }
+            if (GraphicsBackend::webGPUOnly) atlas->texture = NextImageHandle();
+            else
+            {
             glGenTextures(1, &atlas->texture); glBindTexture(GL_TEXTURE_2D, atlas->texture);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlasWidth, atlasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1394,6 +1475,18 @@ namespace Canis
             const GLint filter = fixedStrike ? GL_NEAREST : GL_LINEAR;
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter); glBindTexture(GL_TEXTURE_2D, 0);
+            }
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+            if (auto device = WebGPU::editorDevice())
+            {
+                WebGPU::ImageSettings settings;
+                settings.u=settings.v=WebGPU::Address::Clamp;
+                settings.filter=fixedStrike ? WebGPU::Filter::Point : WebGPU::Filter::Bilinear;
+                settings.mips=false;
+                atlas->image=WebGPU::uploadMaterialImage(device,atlasWidth,atlasHeight,pixels.data(),settings);
+                spriteFonts[atlas->texture]=atlas->image;
+            }
+#endif
             Debug::Log("FONT_ATLAS mode=%s base=%u font=%s", sdf ? "sdf" : "bitmap", pixelSize, _path.c_str());
             return atlas;
         };
@@ -1439,6 +1532,7 @@ namespace Canis
         FT_Done_Face(fontFace);
         FT_Done_FreeType(fontLibrary);
 
+        if (GraphicsBackend::webGPUOnly) return true;
         glGenVertexArrays(1, &m_vao);
         glGenBuffers(1, &m_vbo);
         glBindVertexArray(m_vao);
@@ -2996,6 +3090,7 @@ namespace Canis
         if (_primitive.skinnedVertices.size() != _primitive.bindVertices.size())
             _primitive.skinnedVertices = _primitive.bindVertices;
 
+        if (GraphicsBackend::webGPUOnly) return true;
         if (_primitive.vao == 0)
             glGenVertexArrays(1, &_primitive.vao);
         if (_primitive.vbo == 0)
@@ -5307,12 +5402,33 @@ namespace Canis
         if (m_splatmapTexture.id != 0)
             glDeleteTextures(1, &m_splatmapTexture.id);
         m_splatmapTexture = {};
-        m_splatmapTextureDirty = true;
+        MarkSplatmapDirty();
         return true;
     }
 
+    #if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+    std::shared_ptr<WebGPU::MaterialImage> TerrainAsset::GetInspectionSplatmap() const
+    {
+        auto device = WebGPU::editorDevice();
+        if (!device || m_splatmapWidth <= 0 || m_splatmapHeight <= 0 ||
+            splatmap.size() != size_t(m_splatmapWidth) * m_splatmapHeight * 4) return {};
+        if (m_inspectionSplatmap && m_inspectionSplatmap->device == device)
+            return m_inspectionSplatmap;
+
+        // All resident tiles share one weight map, including both editor cameras.
+        WebGPU::ImageSettings settings;
+        settings.u = settings.v = WebGPU::Address::Clamp;
+        settings.filter = WebGPU::Filter::Bilinear;
+        settings.mips = false;
+        m_inspectionSplatmap = WebGPU::uploadMaterialImage(device, m_splatmapWidth,
+                                                          m_splatmapHeight, splatmap.data(), settings);
+        return m_inspectionSplatmap;
+    }
+#endif
+
     void TerrainAsset::MarkSplatmapDirty() const
     {
+        m_inspectionSplatmap.reset();
         m_splatmapTextureDirty = true;
     }
 
