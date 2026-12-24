@@ -126,7 +126,14 @@ pub unsafe extern "C" fn canis_vrs_supported(device: native::WGPUDevice) -> bool
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn canis_vrs_regions(regions: *const [[u32;6];8]) -> u32 {
-    hal::vulkan::CANIS_RATES.set(regions.as_ref().copied().unwrap_or_default());
-    hal::vulkan::CANIS_RATE_DRAWS.replace(0)
+pub unsafe extern "C" fn canis_multiview_supported(device: native::WGPUDevice) -> bool {
+    let Some(d) = device.as_ref() else {return false};
+    d.context.device_features(d.id).contains(wgt::Features::MULTIVIEW)
+        && d.context.device_limits(d.id).max_multiview_view_count >= 2
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canis_xr_pass(stereo:bool, rates:bool, centers:*const [f32;4]) -> u32 {
+    hal::vulkan::CANIS_XR.set((stereo,rates,centers.as_ref().copied().unwrap_or([-1.;4])));
+    hal::vulkan::CANIS_MAPS.replace(0)
 }

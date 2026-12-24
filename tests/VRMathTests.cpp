@@ -1,7 +1,6 @@
 #include <Canis/VR/VRMath.hpp>
 #include <Canis/VR/Interaction.hpp>
 #include <Canis/VR/Foveation.hpp>
-#include "../tools/webgpu/FoveatedRegions.hpp"
 #include <Canis/DirectionalShadowFit.hpp>
 #include <cstdlib>
 #include <iostream>
@@ -48,21 +47,6 @@ int main()
     Require(!FloorTeleport(aim, {0,1.65f,0}, {-0.2f,-0.2f}, {0.2f,0.2f}), "Teleport rejects outside standing area");
     aim.orientation = Quaternion(1,0,0,0);
     Require(!FloorTeleport(aim, {0,1.65f,0}, {-2,-2}, {2,2}), "Horizontal aim cannot teleport");
-    for (float x : {0.f, .05f, .5f, .9f, 1.f})
-    {
-        const auto regions = WebGPU::EyeRegions(71, 53, x, 1.f-x);
-        int coverage[53][71]{};
-        for (auto [left, top, w, h, sx, sy] : regions)
-        {
-            Require(left+w <= 71 && top+h <= 53 && sx >= 1 && sx <= 2 && sy >= 1 && sy <= 2,
-                    "Valid Vulkan scissors and rates");
-            for (unsigned y = top; y < top+h; ++y)
-                for (unsigned u = left; u < left+w; ++u) ++coverage[y][u];
-        }
-        for (auto &row : coverage)
-            for (int n : row) Require(n == 1, "Each pixel shaded exactly once");
-        Require(regions[8][4] == 1 && regions[8][5] == 1, "Full rate center");
-    }
     Matrix4 views[] = {glm::translate(Matrix4(1), Vector3(.032f,0,0)),
                        glm::translate(Matrix4(1), Vector3(-.032f,0,0))};
     Matrix4 projections[] = {Projection(-1,.7f,-.7f,.7f,.1f,100), Projection(-.7f,1,-.7f,.7f,.1f,100)};

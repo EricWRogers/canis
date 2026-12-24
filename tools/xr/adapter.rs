@@ -32,7 +32,16 @@
             let ext = ash::khr::fragment_shading_rate::Instance::new(&self.instance.entry, &self.instance.raw);
             let result = unsafe { (ext.fp().get_physical_device_fragment_shading_rates_khr)(
                 self.raw, &mut count, rates.as_mut_ptr()) };
-            if vrs.pipeline_fragment_shading_rate == vk::TRUE && result == vk::Result::SUCCESS
+            let mut properties = vk::PhysicalDeviceFragmentShadingRatePropertiesKHR::default();
+            unsafe { self.instance.raw.get_physical_device_properties2(self.raw,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut properties)) };
+            let min = properties.min_fragment_shading_rate_attachment_texel_size;
+            let max = properties.max_fragment_shading_rate_attachment_texel_size;
+            let formats = unsafe { self.instance.raw.get_physical_device_format_properties(self.raw, vk::Format::R8_UINT) };
+            if min.width <= 8 && min.height <= 8 && max.width >= 8 && max.height >= 8
+                && formats.optimal_tiling_features.contains(vk::FormatFeatureFlags::FRAGMENT_SHADING_RATE_ATTACHMENT_KHR)
+                && vrs.attachment_fragment_shading_rate == vk::TRUE
+                && vrs.pipeline_fragment_shading_rate == vk::TRUE && result == vk::Result::SUCCESS
                 && [(1,2), (2,1), (2,2)].iter().all(|&(w,h)| rates[..count as usize].iter().any(|r|
                     r.fragment_size.width == w && r.fragment_size.height == h &&
                     r.sample_counts.contains(vk::SampleCountFlags::TYPE_1)))
@@ -41,4 +50,4 @@
             }
         }
         let mut vrs_request = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
-            .pipeline_fragment_shading_rate(true);
+            .pipeline_fragment_shading_rate(true).attachment_fragment_shading_rate(true);

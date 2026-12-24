@@ -23,7 +23,11 @@ struct EditorVertexLayout : WGPUVertexBufferLayout
     }
 };
 #define WGPUVertexBufferLayout EditorVertexLayout
+#ifdef CANIS_XR_VULKAN
+#include "CanisImGuiXR.inl"
+#else
 #include "imgui_impl_wgpu.cpp"
+#endif
 #undef WGPUVertexBufferLayout
 
 namespace Canis::WebGPU
@@ -132,6 +136,7 @@ struct EditorSurface : WindowTarget
     void open(SDL_Window *win)
     {
         int w = 0, h = 0;
+        SDL_SyncWindow(win); // Wait for pending fullscreen and size changes before creating the swapchain.
         SDL_GetWindowSizeInPixels(win, &w, &h);
         if (w < 1 || h < 1)
             throw std::runtime_error("Empty editor window");

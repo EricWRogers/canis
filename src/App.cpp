@@ -19,6 +19,7 @@
 #endif
 #include "yaml-cpp/emittermanip.h"
 #include <Canis/App.hpp>
+#include <Canis/GraphicsSettings.hpp>
 #include <Canis/LightingBake.hpp>
 #include <Canis/ECS/Systems/Physics2DSystem.hpp>
 #include <Canis/WeatherTransition.hpp>
@@ -2819,6 +2820,13 @@ namespace Canis
 #endif
             bool opaqueReady = false;
             int renderedEye = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+            // Freeze the render policy for both eyes. The runtime still owns
+            // the output extent and asymmetric projection of each swapchain.
+            auto eyeSettings = GetGraphicsSettings();
+            static const int xrPercent = EnvironmentDimension("CANIS_VR_RENDER_PERCENT", 0, 50, 100);
+            if (xrPercent) eyeSettings.renderScale = xrPercent / 100.f;
+#endif
             const bool rendered = runtime.vr->RenderAndEndFrame(
                 [&](const VR::Eye& eye, const Matrix4& view, unsigned int framebuffer)
                 {
@@ -2835,7 +2843,10 @@ namespace Canis
                                 glm::inverse(VR::PoseMatrix(right)), eyes[0].projection, eyes[1].projection,
                                 left.position, right.position);
                         }
-                        window.SetRenderSize(eye.width,eye.height);
+                        const auto [internalWidth, internalHeight] = VR::GPU::mirror
+                            ? GraphicsRenderSize(eye.width, eye.height, eyeSettings)
+                            : std::make_pair(int(eye.width), int(eye.height));
+                        window.SetRenderSize(internalWidth, internalHeight);
                         scene.SetVRCamera(view,eye.projection,clipPlanes.x,clipPlanes.y);
                         const auto image = DrawPlayerCamera(scene,window,deltaTime,true);
                         if (VR::GPU::mirror)
@@ -2843,7 +2854,8 @@ namespace Canis
                         else
                             SubmitWebGPUEye(image,eye,framebuffer,runtime.runtimeRenderTarget,runtime.eyePixels);
                         if (runtime.vr->GetDiagnostics().frames == 0)
-                            Debug::Log("WebGPU XR eye %d submitted %dx%d",renderedEye,eye.width,eye.height);
+                            Debug::Log("WebGPU XR eye %d submitted %dx%d internal=%dx%d",
+                                       renderedEye, eye.width, eye.height, internalWidth, internalHeight);
                         ++renderedEye;
                         return;
                     }

@@ -10,7 +10,8 @@ namespace Canis::VR::GPU
     inline uint64_t mirror = 0;
     inline void *attachment = nullptr;
     bool SupportsRates();
-    inline thread_local bool useRates = false;
+    inline thread_local bool useRates = false, allowStereo = false, rateCapable = false;
+    inline thread_local float otherX = .5f, otherY = .5f;
     inline thread_local float centerX = .5f, centerY = .5f;
     inline float fade = 0;
     inline bool bgra = false;

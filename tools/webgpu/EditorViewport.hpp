@@ -73,7 +73,9 @@ struct ViewportCamera
 struct ViewportFrame
 {
     bool useRates = false, reuseStereoShadows = false, reuseGeometry = false;
-    float rateX = .5f, rateY = .5f;
+    bool paired = false, rateCapable = false;
+    float rateX = .5f, rateY = .5f, otherX = .5f, otherY = .5f;
+    ViewportCamera rightCamera{};
     ViewportCamera camera{};
     WGPUColor clear{};
     std::shared_ptr<MaterialImage> sky, targetSky;
@@ -98,6 +100,14 @@ struct ViewportFrame
 class EditorViewport
 {
     std::unique_ptr<Renderer> post, overlay;
+    // Use a separate viewport for XR so desktop pipelines never inherit a
+    // multiview mask or shading-rate attachment. Slice views feed per-eye UI.
+    std::unique_ptr<EditorViewport> xr;
+    bool xrActive = false, xrChild = false, multiview = false, ratePass = false;
+    std::unique_ptr<Renderer> rightPost;
+    WGPUTextureView eyeColors[2]{}, eyeDepths[2]{}, activeColor{}, activeDepth{};
+    WGPUTexture resolved{};
+    WGPUTextureView resolvedView{};
     std::string postFunctions;
     bool postValid = true;
     WGPUBuffer spriteData{}, quadIndices{};

@@ -55,8 +55,11 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
     {
         if (!postModule) postModule = loadShader(shader);
         const auto usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-        postSource = texture(postWidth, postHeight, colorFormat, usage | WGPUTextureUsage_CopySrc);
-        postColors[0] = view(postSource);
+        if (!postColors[0])
+        {
+            postSource = texture(postWidth, postHeight, colorFormat, usage | WGPUTextureUsage_CopySrc);
+            postColors[0] = view(postSource);
+        }
         postColors[1] = view(texture(postWidth, postHeight, colorFormat, usage));
         if (!postDepth) postDepth = view(texture(postWidth, postHeight, WGPUTextureFormat_Depth32Float, usage));
         WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;

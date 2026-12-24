@@ -35,6 +35,8 @@ def main():
         if args.vulkan:
             modes["openxr-bgra"] = ["--vr", "--vr-foveation", "fixed"]
             modes["openxr-off"] = ["--vr", "--vr-foveation", "off"]
+            modes["openxr-dual"] = modes["openxr-off"]
+            modes["openxr-scaled"] = modes["openxr-off"]
             modes["openxr-rejected"] = ["--vr"]
 
     for name, flags in modes.items():
@@ -42,6 +44,12 @@ def main():
                    CANIS_VR_SIM_EYE_WIDTH="448", CANIS_VR_SIM_EYE_HEIGHT="360")
         for key in ("CANIS_RENDERER", "CANIS_EDITOR_RENDERER", "CANIS_TEST_XR_BGRA", "CANIS_TEST_XR_MISSING_EXTENSION"):
             env.pop(key, None)
+        env.pop("CANIS_XR_TWO_PASS", None)
+        env.pop("CANIS_VR_RENDER_PERCENT", None)
+        if name == "openxr-scaled":
+            env["CANIS_VR_RENDER_PERCENT"] = "75"
+        if name == "openxr-dual":
+            env["CANIS_XR_TWO_PASS"] = "1"
         if name.startswith("openxr"):
             env["LD_PRELOAD"] = str(args.xr_fixture.resolve(strict=True))
         if name == "openxr":
@@ -85,16 +93,24 @@ def main():
                 if args.vulkan:
                     assert "OpenXR direct WebGPU Vulkan session" in text, log
                     assert "WebGPU XR eye 1 submitted 1440x1600" in text, log
+                    size = "1080x1200" if name == "openxr-scaled" else "1440x1600"
+                    assert text.count("submitted 1440x1600 internal=" + size) == 2, log
                     assert not re.search(r"imported textures=[1-9]", text), log
-                    if name == "openxr-off":
-                        assert "foveation: off" in text and "peripheral rate commands" not in text, log
+                    if name in ("openxr-off", "openxr-dual"):
+                        assert "foveation: off" in text and "shading-rate attachments" not in text, log
                     elif "foveation: Vulkan" in text:
-                        assert re.search(r"peripheral rate commands=[1-8]", text), log
+                        assert "shading-rate attachments=1" in text, log
                         assert ("OpenXR gaze foveation active" in text) == (name == "openxr"), log
                         assert ("restoring full rate" in text) == (name == "openxr"), log
                 assert f"XR fixture projections={frames} releases={eyes} violations=0" in text, log
                 if "OpenXR direct WebGPU Vulkan session" in text:
                     assert text.count("XR fixture verified Vulkan eye pixels") == 2, log
+        if name == "openxr-off":
+            reference = image
+        if name == "openxr-dual":
+            assert "multiview right layer reused" not in text, log
+            assert image.size == reference.size
+            assert max(ImageStat.Stat(ImageChops.difference(reference, image)).mean) < 1, log
         print(name, image.size, "passed")
 
 

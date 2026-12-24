@@ -14,6 +14,9 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             WebGPU::ViewportFrame frame;
             frame.reuseStereoShadows = m_stereoFrame && m_stereoShadowReady;
             frame.useRates = m_stereoFrame && VR::GPU::useRates;
+            frame.rateCapable = m_stereoFrame && VR::GPU::rateCapable;
+            frame.otherX = VR::GPU::otherX;
+            frame.otherY = VR::GPU::otherY;
             frame.rateX = VR::GPU::centerX;
             frame.rateY = VR::GPU::centerY;
             frame.camera.viewport[0] = float(window->GetScreenWidth());
@@ -278,6 +281,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 to.shadowIndices = std::move(from.shadowIndices);
                 to.shadowParts = std::move(from.shadowParts);
                 to.opaqueParts = std::move(from.opaqueParts);
+                to.alpha = std::move(from.alpha);
                 to.materials = std::move(from.materials);
                 to.surfaces = std::move(from.surfaces);
             };
@@ -621,12 +625,33 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             programCount = unsigned(frame.surfaces.size());
             probeCount = unsigned(frame.camera.probeInfo[0]);
             effectCount = frame.effects.size();
+            // The right camera is known before the first draw. Only batches with
+            // camera-independent ordering can share one layered render pass.
+            const bool compatible = share && frame.alpha.size() <= 1 && !frame.trailVertices &&
+                !frame.depthLineVertices && !frame.overlayVertices && _registry.view<TerrainStream>().empty();
+            frame.paired = compatible && VR::GPU::allowStereo && materials && !frame.indices.empty();
+            if (frame.paired && !frame.reuseGeometry)
+            {
+                auto &right = frame.rightCamera;
+                right = frame.camera;
+                const auto &v = m_stereoViews[1];
+                const auto &p = m_stereoProjections[1];
+                const auto rightVP = p * v;
+                const auto inv = glm::inverse(p);
+                const auto sky = glm::inverse(p * Matrix4(glm::mat3(v)));
+                for (int i = 0; i < 16; ++i)
+                {
+                    right.vp[i] = rightVP[i/4][i%4];
+                    right.inverseProjection[i] = inv[i/4][i%4];
+                    right.skyRay[i] = sky[i/4][i%4];
+                }
+                for (int i = 0; i < 4; ++i) right.viewDepth[i] = -v[i][2];
+                for (int i = 0; i < 3; ++i) right.eyeSpacing[i] = m_stereoEyes[1][i];
+            }
             const auto image = WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
             // Alpha order and streamed terrain can differ by eye. Keep the
             // independent path for those cases and for camera-facing ribbons.
-            if (image && share && !m_stereoShadowReady && frame.alpha.empty() &&
-                !frame.trailVertices && !frame.depthLineVertices && !frame.overlayVertices &&
-                _registry.view<TerrainStream>().empty())
+            if (image && compatible && !m_stereoShadowReady)
             {
                 moveGeometry(shared, frame);
                 m_batchCache->stereoGeometryReady = true;
