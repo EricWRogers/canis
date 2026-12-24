@@ -120,6 +120,8 @@ void InputActionSystem::TrackController(uint64_t source, const std::string& fami
         }
         controller.thresholds.clear();
     }
+    if (controller.family != family || controller.native != native)
+        InvalidatePrompts();
     controller.family = family; controller.native = native;
 }
 void InputActionSystem::ForgetController(uint64_t source)
@@ -152,7 +154,8 @@ std::string InputActionSystem::ControlLabel(const std::string& path) const
     auto label = m_glyphLabels.find(family + ":" + path);
     if (label != m_glyphLabels.end()) return label->second;
     const auto name = path.substr(path.find('/') + 1);
-    return std::regex_replace(name, std::regex("([a-z])([A-Z])"), "$1 $2");
+    static const std::regex wordBoundary("([a-z])([A-Z])");
+    return std::regex_replace(name, wordBoundary, "$1 $2");
 }
 InputPrompt InputActionSystem::Prompt(ActionId action, InputScheme scheme) const
 {
@@ -224,6 +227,26 @@ void InputActionSystem::OverrideAction(ActionId action, std::optional<Vector2> v
     if (changed)
         Cancel(action, InputCancellation::BackendChanged);
     Record("Override/" + std::to_string(action.value), value.value_or(Vector2(0)), UINT64_MAX - 1);
+}
+void InputActionSystem::ReconcileKeyboard(const bool* keys, int count)
+{
+    // SDL events have already recorded ordered transitions. Polling repairs
+    // missed presses/releases on focus changes. Never let a synthetic sample
+    // release a physical key or allocate a string for every idle scancode.
+    if (!keys || count <= 0) return;
+    bool held[SDL_SCANCODE_COUNT]{};
+    if (auto physical = m_recorded.find(0); physical != m_recorded.end()) {
+        for (const auto& [path, value] : physical->second.controls) {
+            if (value.x == 0 || !path.starts_with("Keyboard/")) continue;
+            if (auto* control = FindInputControl(path); control && control->key < SDL_SCANCODE_COUNT)
+                held[control->key] = true;
+        }
+    }
+    for (const auto& control : InputControls()) {
+        const auto key = control.key;
+        if (key && key < unsigned(count) && key < SDL_SCANCODE_COUNT && keys[key] != held[key])
+            Record(control.path, Vector2(keys[key] ? 1.0f : 0.0f, 0));
+    }
 }
 void InputActionSystem::Record(const std::string& path, Vector2 value, uint64_t source)
 {
@@ -447,13 +470,25 @@ void InputActionSystem::EvaluateCurrent(bool active)
     }
     // SDL can report held controls again on focus gain. A reactivated action
     // inspects the final collected sample before opening its neutral gate.
-    for (auto& state : m_states) state.reactivating = false;
-    Step(active);
+    bool reactivated = false;
+    for (auto& state : m_states) {
+        reactivated |= state.reactivating;
+        state.reactivating = false;
+    }
+    if (reactivated) Step(active);
     for (size_t i=0; i<m_states.size(); ++i) {
-        auto& s = m_states[i].snapshot;
+        // Action values and edges above are live every frame. The localized
+        // presentation changes only with bindings, keymap, glyphs or device.
+        auto& state = m_states[i];
+        if (state.promptRevision == m_promptRevision && state.promptScheme == m_promptScheme)
+            continue;
+        state.promptRevision = m_promptRevision;
+        state.promptScheme = m_promptScheme;
+        auto& s = state.snapshot;
         s.key.reset(); s.button.reset();
         bool keyboardSeen=false, gamepadSeen=false;
-        for (const auto& b : Bindings({m_document.actions[i].id})) {
+        const auto bindings = Bindings({m_document.actions[i].id});
+        for (const auto& b : bindings) {
             const auto* control = FindInputControl(b.path);
             if (b.scheme == InputScheme::KeyboardMouse && !b.path.starts_with("Mouse/") && !keyboardSeen) {
                 keyboardSeen=true;
@@ -471,7 +506,7 @@ void InputActionSystem::EvaluateCurrent(bool active)
         if (!s.prompt || s.prompt->text != prompt.text || s.prompt->glyphs != prompt.glyphs) s.prompt = std::make_shared<const InputPrompt>(std::move(prompt));
         bool composite = false;
         if (!(m_nativeInput && m_promptScheme == InputScheme::Gamepad))
-            for (const auto& b : Bindings({m_document.actions[i].id})) if (b.scheme == m_promptScheme) { composite = !b.parts.empty(); break; }
+            for (const auto& b : bindings) if (b.scheme == m_promptScheme) { composite = !b.parts.empty(); break; }
         s.icon = !composite && s.prompt->glyphs.size() == 1 ? s.prompt->glyphs.front() : InputGlyph{};
     }
 }

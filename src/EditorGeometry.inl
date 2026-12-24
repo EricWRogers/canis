@@ -11,7 +11,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
         size_t effectCount = 0;
         unsigned localLights = 0, cascades = 0;
         std::uint32_t effectLights = 0; // which of the lights come from effects, one bit each
-        auto renderGeometry = [&]() -> uint64_t {
+        auto renderGeometry = [&](bool resident = false) -> uint64_t {
             WebGPU::ViewportFrame frame;
             frame.reuseStereoShadows = m_stereoFrame && m_stereoShadowReady;
             frame.useRates = m_stereoFrame && VR::GPU::useRates;
@@ -302,11 +302,27 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     bool writeDepth;
                     uint32_t material;
                     std::vector<uint32_t> indices;
+                    uint32_t instance = 0;
                 };
                 std::vector<TranslucentPart> translucent;
+                if (resident)
+                {
+                    // Start with one part per candidate. Limit the initial
+                    // allocation when most of a large level may be culled.
+                    const size_t n = std::min<size_t>(m_batchCache->candidates.size(), 512);
+                    frame.instances.reserve(n);
+                    frame.meshes.reserve(n);
+                    frame.materials.reserve(n);
+                    frame.opaqueParts.reserve(n);
+                    if (cascades) frame.shadowParts.reserve(n);
+                }
                 size_t indexCount = 0;
                 std::vector<ModelAsset::PrimitiveBuild3D> primitives;
                 const auto otherVP = share ? m_stereoProjections[1] * m_stereoViews[1] : vp;
+                // Several primitives on one rig usually share a bone palette.
+                // Skinning matrices stay immutable while we collect this frame.
+                const Matrix4* lastPalette = nullptr;
+                uint32_t lastOffset = 0;
                 for (const auto &candidate : m_batchCache->candidates)
                 {
                     const auto handle = candidate.handle;
@@ -327,12 +343,13 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     };
                     if (candidate.cullable && outside(candidate.minimum, candidate.maximum))
                         continue;
-                    auto *asset = AssetManager::GetModel(id);
+                    auto *asset = id == model.modelId ? candidate.asset : AssetManager::GetModel(id);
                     if (!entity || !asset) return 0;
                     const auto index = scene->GetEntityIndex(*entity);
                     if (index < 0) return 0;
                     const auto *pose = RenderPose(_registry.try_get<ModelAnimation>(handle), model, *asset);
-                    if (!asset->ExportInspectionPrimitives(primitives, pose, model.nodeIndex, model.applyNodeTransform))
+                    if (resident && !pose && asset->HasDeformingGeometry()) pose = &asset->SharedPose();
+                    if (!resident && !asset->ExportInspectionPrimitives(primitives, pose, model.nodeIndex, model.applyNodeTransform))
                         return 0;
 
                     // Replace resident overview ranges with their high-detail tiles.
@@ -376,17 +393,29 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             if (data && std::any_of(std::begin(data->layers),std::end(data->layers),
                                 [](const auto &layer){return !layer.texturePath.empty();})) paint = data;
                         }
+                    const Color lodColor = LODColor(handle, model.color);
                     auto appendParts = [&](const auto &parts, const Matrix4 &matrix, bool plant) -> bool {
                         const auto basis = glm::mat3(matrix);
                         const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
                             ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
                         for (const auto &part : parts)
                         {
+                            constexpr bool cached = std::is_same_v<std::decay_t<decltype(part)>, ModelAsset::Primitive3D>;
+                            if constexpr (cached)
+                            {
+                                if (model.nodeIndex >= 0 && model.nodeIndex != part.nodeIndex) continue;
+                                if (part.bakedLighting) return false;
+                            }
                             if (part.indices.empty()) continue;
-                            if (frame.vertices.size() + part.vertices.size() > 4000000 ||
+                            const auto &sourceVertices = [&]() -> const auto & {
+                                if constexpr (std::is_same_v<std::decay_t<decltype(part)>, ModelAsset::Primitive3D>)
+                                    return part.bindVertices;
+                                else return part.vertices;
+                            }();
+                            if (frame.vertices.size() + sourceVertices.size() > 4000000 ||
                                 indexCount + part.indices.size() > 16000000)
                                 return false;
-                            auto tint = LODColor(handle, model.color) * part.baseColor;
+                            auto tint = lodColor * part.baseColor;
                             if (bareTerrain && !paint && !plant)
                                 tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
                             const MaterialAsset *surface = nullptr;
@@ -465,22 +494,44 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                     emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
                                                * surface->emissionIntensity;
                             }
+                            if constexpr (cached)
+                            {
+                                const uint32_t instance = uint32_t(frame.instances.size());
+                                const uint32_t count = uint32_t(part.indices.size());
+                                if (!AppendInstance(frame, *asset, part, pose, model.nodeIndex < 0 || model.applyNodeTransform,
+                                                    matrix, normals, tint, surface, uint32_t(index+1), program, normalScale,
+                                                    emission, model.weatherSurface, blend, lastPalette, lastOffset)) return false;
+                                if (blend)
+                                {
+                                    const auto delta = Vector3(matrix[3]) - cameraPosition;
+                                    translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
+                                                           surface && surface->transparentDepthWrite, mapIndex, {}, instance});
+                                }
+                                else
+                                {
+                                    frame.opaqueParts.push_back({instance, count, true, mapIndex});
+                                    if (cascades && model.castShadow)
+                                        frame.shadowParts.push_back({instance, count, true, mapIndex});
+                                }
+                                indexCount += count;
+                                continue;
+                            }
                             // Baked meshes store linear light in COLOR_0 instead of pigment.
                             // Match the authored renderer's fallback when a channel is missing.
                             const bool baked = useBakes && part.bakedLighting;
                             auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
                                 if (!baked || !scenario) return nullptr;
                                 const auto it = part.lightingScenarios.find(scenario->id);
-                                if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
+                                if (it == part.lightingScenarios.end() || it->second.size() != sourceVertices.size())
                                     return nullptr;
                                 return it->second.data();
                             };
                             const auto *from = channel(lighting.from);
                             const auto *to = channel(lighting.to);
                             const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
-                            for (size_t i = 0; i < part.vertices.size(); ++i)
+                            for (size_t i = 0; i < sourceVertices.size(); ++i)
                             {
-                                const auto &v = part.vertices[i];
+                                const auto &v = sourceVertices[i];
                                 const auto world = matrix * Vector4(v.position, 1);
                                 const auto color = materials && part.bakedLighting ? tint : tint * v.color;
                                 const float alpha = std::clamp(color.a, 0.f, 1.f);
@@ -540,7 +591,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             indexCount += part.indices.size();
                             for (auto i : part.indices)
                             {
-                                if (i >= part.vertices.size()) return false;
+                                if (i >= sourceVertices.size()) return false;
                                 destination->push_back(first + i);
                                 if (cascades && model.castShadow && !blend)
                                     frame.shadowIndices.push_back(first + i);
@@ -548,7 +599,11 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                         }
                         return true;
                     };
-                    if (!appendParts(primitives, matrix, false)) return 0;
+                    if (resident)
+                    {
+                        if (!appendParts(asset->BindPrimitives(), matrix, false)) return 0;
+                    }
+                    else if (!appendParts(primitives, matrix, false)) return 0;
                     if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !m_capturingProbe)
                     {
                         VisibilityView visibility{};
@@ -575,9 +630,14 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     if (a.priority != b.priority) return a.priority < b.priority;
                     return a.distanceSquared > b.distanceSquared;
                 });
-                frame.indices.reserve(indexCount);
+                if (!resident) frame.indices.reserve(indexCount);
                 for (const auto &part : translucent)
                 {
+                    if (resident)
+                    {
+                        frame.alpha.push_back({part.instance, frame.meshes[part.instance]->count, part.writeDepth, part.material});
+                        continue;
+                    }
                     frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material});
                     frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
                 }
@@ -677,6 +737,10 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 for (int i = 0; i < 4; ++i) right.viewDepth[i] = -v[i][2];
                 for (int i = 0; i < 3; ++i) right.eyeSpacing[i] = m_stereoEyes[1][i];
             }
+            // Effects read this view's own data while they draw, so their frames are never delayed.
+            if (!request->scenePass && !m_stereoFrame && !frame.meshes.empty() && !frame.renderParticles &&
+                WebGPU::queuePlayerGeometry(window->GetScreenWidth(), window->GetScreenHeight(), std::move(frame)))
+                return WebGPU::deferredPlayerImage;
             const auto image = WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
             // Alpha order and streamed terrain can differ by eye. Keep the
             // independent path for those cases and for camera-facing ribbons.
@@ -695,7 +759,12 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             renderGeometry();
             return;
         }
-        image = renderGeometry();
+        // Streamed terrain and baked scenarios still use the expanded path.
+        // Retry the entire view if an unsupported primitive is encountered.
+        const bool useResident = !m_stereoFrame && !request->scenePass && materials &&
+            _registry.view<TerrainStream>().empty() && !std::getenv("CANIS_WEBGPU_EXPANDED");
+        image = useResident ? renderGeometry(true) : 0;
+        if (!image) image = renderGeometry();
         if (m_stereoFrame && image) m_stereoShadowReady = true;
         if (!image && GraphicsBackend::webGPUOnly)
         {

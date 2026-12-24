@@ -196,6 +196,8 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance,XrSy
     // Exercise headset-sized rendering independently of the smaller desktop mirror.
     v.recommendedImageRectWidth = v.maxImageRectWidth = 1440;
     v.recommendedImageRectHeight = v.maxImageRectHeight = 1600;
+#endif
+#ifdef CANIS_XR_PLAYER_FIXTURE
     if (std::getenv("CANIS_TEST_XR_3036"))
     {
         v.recommendedImageRectWidth = v.maxImageRectWidth = 3036;
@@ -217,6 +219,9 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSwapchain(XrSession,const XrSwapchainCrea
 {
     if(Fake::failSecondChain&&Fake::chains.size()==1)return XR_ERROR_RUNTIME_FAILURE;
     *p=Fake::Handle<XrSwapchain>();auto& c=Fake::chains[*p];c.width=info->width;c.height=info->height;
+#ifdef CANIS_XR_PLAYER_FIXTURE
+    std::clog << "XR fixture swapchain " << c.width << "x" << c.height << std::endl;
+#endif
 #ifdef CANIS_XR_VULKAN
     Fake::Allocate(*p,*info);
     return XR_SUCCESS;
@@ -232,6 +237,26 @@ XRAPI_ATTR XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain p)
 #ifdef CANIS_XR_VULKAN
     Fake::Verify(p);
 #else
+#ifdef CANIS_XR_PLAYER_FIXTURE
+    // Read the last submitted eye after timing, independently of the mirror.
+    if (Fake::projections && std::getenv("CANIS_TEST_XR_3036"))
+    {
+        GLint previous = 0, width = 0, height = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+        glBindTexture(GL_TEXTURE_2D, c.texture);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+        Fake::Require(width == 3036 && height == 3036, "Unexpected OpenGL eye dimensions");
+        std::vector<unsigned char> pixels(size_t(width) * height * 4);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glBindTexture(GL_TEXTURE_2D, previous);
+        size_t changed = 0;
+        for (size_t i = 4; i < pixels.size(); i += 4)
+            changed += std::memcmp(pixels.data(), pixels.data() + i, 3) != 0;
+        Fake::Require(changed > size_t(width) * height / 100, "Blank OpenGL eye");
+        std::clog << "XR fixture verified OpenGL eye pixels" << std::endl;
+    }
+#endif
     glDeleteTextures(1,&c.texture);
 #endif
     Fake::chains.erase(p);return r; }
@@ -256,7 +281,7 @@ XRAPI_ATTR XrResult XRAPI_CALL xrBeginSession(XrSession,const XrSessionBeginInfo
 XRAPI_ATTR XrResult XRAPI_CALL xrEndSession(XrSession)
 { auto r=Fake::Guard(Fake::running&&!Fake::begun);Fake::running=false;return r; }
 XRAPI_ATTR XrResult XRAPI_CALL xrWaitFrame(XrSession,const XrFrameWaitInfo*,XrFrameState* p)
-{ auto r=Fake::Guard(Fake::running&&!Fake::begun&&!Fake::waited);Fake::waited=true;p->predictedDisplayTime=(++Fake::frames)*11111111;p->predictedDisplayPeriod=11111111;p->shouldRender=Fake::shouldRender;return r; }
+{ auto r=Fake::Guard(Fake::running&&!Fake::begun&&!Fake::waited);Fake::waited=true;p->predictedDisplayTime=(++Fake::frames)*11111111LL;p->predictedDisplayPeriod=11111111;p->shouldRender=Fake::shouldRender;return r; }
 XRAPI_ATTR XrResult XRAPI_CALL xrBeginFrame(XrSession,const XrFrameBeginInfo*)
 { auto r=Fake::Guard(Fake::waited&&!Fake::begun);Fake::begun=true;Fake::waited=false;return r; }
 XRAPI_ATTR XrResult XRAPI_CALL xrLocateViews(XrSession,const XrViewLocateInfo*,XrViewState* state,uint32_t n,uint32_t* count,XrView* p)

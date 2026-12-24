@@ -1,5 +1,7 @@
+#include <unordered_map>
 #include "EditorViewport.hpp"
 #include <cstdlib>
+#include <cstring>
 #ifdef CANIS_XR_VULKAN
 extern "C" uint32_t canis_xr_pass(bool, bool, const float *);
 extern "C" bool canis_multiview_supported(WGPUDevice);
@@ -9,6 +11,7 @@ extern "C" bool canis_multiview_supported(WGPUDevice);
 #include <atomic>
 #include <map>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 namespace Canis::WebGPU
 {
@@ -26,7 +29,7 @@ struct Camera {
     viewDepth:vec4f, ranges:vec4f, scale:vec4f,
     lights:array<LocalLight,32>,
     viewport:vec4f, probeInfo:vec4f, probes:array<Probe,6>,
-    weather:vec4f, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
+    weather:vec4f, shadowChanges:array<vec4f,8>, history:vec4u, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
@@ -69,9 +72,12 @@ fn shadowUV(world:vec3f, layer:u32)->vec3f {
     let p = camera.shadowVP[layer] * vec4f(world,1);
     return p.xyz / p.w * vec3f(.5,-.5,.5) + .5;
 }
-fn slopeAt(p:vec3f)->vec2f {
-    let dx = dpdx(p);
-    let dy = dpdy(p);
+// Derivatives must be uniform. Fit the receiver plane only for active cascades.
+struct ShadowGradient { dx:vec3f, dy:vec3f }
+fn gradientAt(p:vec3f)->ShadowGradient {
+    return ShadowGradient(dpdx(p), dpdy(p));
+}
+fn planeSlope(dx:vec3f, dy:vec3f)->vec2f {
     let det = dx.x*dy.y - dx.y*dy.x;
     if (abs(det) <= .0001*length(dx.xy)*length(dy.xy)) { return vec2f(0); }
     return clamp(vec2f(dx.z*dy.y-dy.z*dx.y, dx.x*dy.z-dy.x*dx.z)/det,vec2f(-4),vec2f(4));
@@ -79,65 +85,90 @@ fn slopeAt(p:vec3f)->vec2f {
 fn weights(t:f32)->vec3f {
     return vec3f(.5*(.5-t)*(.5-t),.75-t*t,.5*(.5+t)*(.5+t));
 }
-fn gap(p:vec3f, slope:vec2f, layer:i32, tap:vec2f)->f32 {
-    let size = f32(camera.shadowSize);
-    let xy = floor(p.xy*size + tap);
-    if (any(xy < vec2f(0)) || any(xy >= vec2f(size))) { return -1.; }
-    let receiver = p.z + dot(slope,(xy+.5)/size-p.xy);
-    return receiver - textureLoad(shadows,vec2i(xy),layer,0);
+// Group taps by row. The receiver-plane correction and the nine comparisons
+// match the scalar filter, with the center reused from the blocker search.
+fn depthsAt(x:vec3i, y:i32, layer:i32)->vec3f {
+    return vec3f(textureLoad(shadows,vec2i(x.x,y),layer,0),
+                 textureLoad(shadows,vec2i(x.y,y),layer,0),
+                 textureLoad(shadows,vec2i(x.z,y),layer,0));
 }
 fn filterMap(p:vec3f, slope:vec2f, layer:i32, scale:vec2f, biasTexels:f32)->f32 {
     if (any(p < vec3f(0)) || any(p >= vec3f(1))) { return 0.; }
+    let size = f32(camera.shadowSize);
+    let uv = p.xy*size;
+    let center = floor(uv);
     let bias = biasTexels * scale.x / max(scale.y,.0001);
+    let middle = p.z + dot(slope,(center+.5)/size-p.xy)
+                 - textureLoad(shadows,vec2i(center),layer,0);
     var radius = 1.;
     if (camera.softness > 0. && scale.x > 0.) {
         let ratio = scale.y * camera.softness / scale.x;
         let search = .7071 * clamp(p.z * ratio,1.,4.);
-        var total = 0.;
-        var hits = 0.;
-        for (var i=0; i<5; i++) {
-            let corner = vec2f(f32(i%2), f32(i/2))*2.-1.;
-            let depth = gap(p,slope,layer,select(corner*search,vec2f(0),i==4));
-            if (depth > bias) { total += depth; hits += 1.; }
-        }
+        let lo = floor(uv-search);
+        let hi = floor(uv+search);
+        let x = vec4f(lo.x,hi.x,lo.x,hi.x);
+        let y = vec4f(lo.yy,hi.yy);
+        let d = vec4f(textureLoad(shadows,vec2i(lo),layer,0),
+                      textureLoad(shadows,vec2i(vec2f(hi.x,lo.y)),layer,0),
+                      textureLoad(shadows,vec2i(vec2f(lo.x,hi.y)),layer,0),
+                      textureLoad(shadows,vec2i(hi),layer,0));
+        let delta = p.z + (slope.x*((x+.5)/size-p.x)+slope.y*((y+.5)/size-p.y)) - d;
+        let hit = (delta>vec4f(bias)) & (min(x,y)>=vec4f(0)) & (max(x,y)<vec4f(size));
+        let t = select(vec4f(0),delta,hit);
+        let total = t.x+t.y+t.z+t.w+select(0.,middle,middle>bias);
+        let hits = dot(vec4f(1),select(vec4f(0),vec4f(1),hit))+select(0.,1.,middle>bias);
         radius = clamp(total * ratio / max(hits,1.),1.,4.);
     }
-    let phase = fract(p.xy*f32(camera.shadowSize))-.5;
+    let phase = fract(uv)-.5;
     let wx = weights(phase.x);
     let wy = weights(phase.y);
-    var blocked = 0.;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let depth = gap(p,slope,layer,vec2f(f32(x),f32(y))*radius);
-            if (depth > bias) { blocked += select(wx[x+1]*wy[y+1],1./9.,radius>1.); }
-        }
-    }
-    return blocked;
+    let offsets = vec3f(-radius,0.,radius);
+    let x = floor(uv.x+offsets);
+    let y = floor(uv.y+offsets);
+    let dx = slope.x*((x+.5)/size-p.x);
+    let dy = slope.y*((y+.5)/size-p.y);
+    let columns = vec3i(x);
+    let top = p.z+(dx+dy.x)-depthsAt(columns,i32(y.x),layer);
+    let bottom = p.z+(dx+dy.z)-depthsAt(columns,i32(y.z),layer);
+    let left = p.z+(dx.x+dy.y)-textureLoad(shadows,vec2i(columns.x,i32(y.y)),layer,0);
+    let right = p.z+(dx.z+dy.y)-textureLoad(shadows,vec2i(columns.z,i32(y.y)),layer,0);
+    let valid = (x>=vec3f(0)) & (x<vec3f(size));
+    let threshold = vec3f(bias);
+    let wide = radius>1.;
+    let a = select(vec3f(0),select(wx*wy.x,vec3f(1./9.),wide),valid & (top>threshold) & vec3<bool>(y.x>=0.));
+    let b = select(vec3f(0),select(wx*wy.y,vec3f(1./9.),wide),valid & (vec3f(left,middle,right)>threshold));
+    let c = select(vec3f(0),select(wx*wy.z,vec3f(1./9.),wide),valid & (bottom>threshold) & vec3<bool>(y.z<size));
+    return a.x+a.y+a.z+b.x+b.y+b.z+c.x+c.y+c.z;
 }
 fn sunlight(world:vec3f, cosine:f32)->f32 {
     if (camera.cascades == 0u) { return 1.; }
     let farUV = shadowUV(world,0u);
     let nearUV = shadowUV(world,1u);
-    let farSlope = slopeAt(farUV);
-    let nearSlope = slopeAt(nearUV);
+    let farSlope = gradientAt(farUV);
+    let nearSlope = gradientAt(nearUV);
+    return filteredSun(world,cosine,farUV,nearUV,farSlope,nearSlope);
+}
+fn filteredSun(world:vec3f,cosine:f32,farUV:vec3f,nearUV:vec3f,farSlope:ShadowGradient,nearSlope:ShadowGradient)->f32 {
+    if (camera.cascades==0u) { return 1.; }
     let depth = dot(camera.viewDepth,vec4f(world,1));
     let range = camera.ranges;
     let bias = .55 * clamp(.0008*(1.-cosine)/.0006,1.,3.);
     var fade = 1.;
     if (range.w > 0.) { fade -= smoothstep(range.z,range.w,depth); }
+    if (fade == 0.) { return 1.; }
     var nearWeight = 0.;
     var blocked = 0.;
     if (camera.cascades == 2u && depth < range.y && all(nearUV >= vec3f(0)) && all(nearUV < vec3f(1))) {
         nearWeight = 1.-smoothstep(range.x,range.y,depth);
-        blocked = nearWeight * filterMap(nearUV,nearSlope,1,camera.scale.zw,bias);
+        blocked = nearWeight * filterMap(nearUV,planeSlope(nearSlope.dx,nearSlope.dy),1,camera.scale.zw,bias);
     }
     if (nearWeight < 1.) {
-        blocked += (1.-nearWeight)*filterMap(farUV,farSlope,0,camera.scale.xy,bias);
+        blocked += (1.-nearWeight)*filterMap(farUV,planeSlope(farSlope.dx,farSlope.dy),0,camera.scale.xy,bias);
     }
     return 1.-blocked*fade;
 }
 struct Vertex {
-    @builtin(position) clip:vec4f,
+    @builtin(position) @invariant clip:vec4f,
     @location(0) world:vec3f,
     @location(1) color:vec3f,
     @location(2) @interpolate(flat) id:u32,
@@ -303,18 +334,17 @@ fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f
     return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
 }
 fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
-    let v = input;
+    let v=input;
     let texel = textureSample(baseMap,baseSampler,uvOverride);
     var base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
-    var n = mappedNormal(v,uvOverride);
-    let view = normalize(camera.eyeSpacing.xyz-v.world);
-    let sun = -camera.light.xyz;
+    let n = mappedNormal(v,uvOverride);
     let packed = textureSample(roughnessMap,roughnessSampler,uvOverride);
     let roughness = packed[u32(round(v.surface.w))];
     let ao = select(1.,packed.a,packedAO);
     let spec = textureSample(specularMap,specularSampler,uvOverride).r;
     let metal = textureSample(metalMap,metalSampler,uvOverride).r;
     var params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
+    let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,uvOverride).rgb,vec3f(2.2));
     // Painted terrain uses the six material slots for weights and four
     // independently filtered layer textures. The fourth weight is not opacity.
     if (v.object.w < -.5) {
@@ -328,7 +358,30 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
         base = pow(max((a*weights.x+b*weights.y+c*weights.z+d*weights.w)*v.color,vec3f(0)),vec3f(2.2));
         params = saturate(v.surface.xyz);
     }
-    let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,uvOverride).rgb,vec3f(2.2));
+
+    let farUV=shadowUV(v.world,0u);
+    let nearUV=shadowUV(v.world,1u);
+    return lightSurface(v,texel,base,n,params,emission,ao,farUV,nearUV,gradientAt(farUV),gradientAt(nearUV));
+}
+// Only the standalone albedo pipeline needs these optional snapshots.
+@group(0) @binding(6) var oldLight:texture_2d<f32>;
+
+fn outsideChange(uv:vec2f, rect:vec4f)->bool {
+    return any(uv<rect.xy) || any(uv>rect.zw);
+}
+fn finishLit(v:Vertex,texel:vec4f,face:vec3f,farUV:vec3f,nearUV:vec3f,farSlope:ShadowGradient,nearSlope:ShadowGradient)->vec4f {
+    let base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
+    let n = select(face,normalize(v.normal),dot(v.normal,v.normal)>.000001);
+    return lightSurface(v,texel,base,n,saturate(v.surface.xyz),v.glow.xyz,1.,farUV,nearUV,farSlope,nearSlope);
+}
+override canisSunOnly:bool = false;
+fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initialParams:vec3f,emission:vec3f,ao:f32,
+                farUV:vec3f,nearUV:vec3f,farSlope:ShadowGradient,nearSlope:ShadowGradient)->vec4f {
+    var base=initialBase;
+    var n=initialNormal;
+    var params=initialParams;
+    let view=normalize(camera.eyeSpacing.xyz-v.world);
+    let sun= -camera.light.xyz;
     let baked = v.baked.w > .5;
     let indirect = select(camera.ambient.xyz, max(v.baked.rgb,vec3f(0)), baked);
     if (v.weatherSurface>.5 && camera.weather.x>=0.) {
@@ -343,15 +396,73 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     }
     var lit = base*indirect*ao + emission;
     if (directVisible(camera.sun.w, baked)) {
-        lit += contribution(n,view,sun,params,base)*camera.sun.xyz*sunlight(v.world,dot(n,sun));
+        // Test both lobes. A surface facing away from the sun can still have a highlight.
+        let direct = contribution(n,view,sun,params,base)*camera.sun.xyz;
+        if (any(direct != vec3f(0))) {
+            lit += direct*filteredSun(v.world,dot(n,sun),farUV,nearUV,farSlope,nearSlope);
+        }
     }
-    lit += localLighting(v,n,view,base,params,true);
-    lit += CanisProbeLighting(v.world,n,view,base,params.x,mix(vec3f(.04*params.y),base,params.z),1.-params.z)*ao;
+    if (!canisSunOnly) {
+        lit += localLighting(v,n,view,base,params,true);
+        lit += CanisProbeLighting(v.world,n,view,base,params.x,mix(vec3f(.04*params.y),base,params.z),1.-params.z)*ao;
+    }
     let alpha = v.alpha*select(texel.a,1.,v.object.w < -.5);
-    if (alpha <= 0.) { discard; }
+
     if (camera.viewport.w > 0.) { return vec4f(lit,alpha); }
     let mapped = saturate((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14));
     return vec4f(pow(mapped,vec3f(1./2.2)),alpha);
+}
+@fragment fn depthOnly()->Result { return Result(vec4f(0),0u); }
+@fragment fn freshShade(v:Vertex)->Result {
+    let farUV=shadowUV(v.world,0u);
+    let nearUV=shadowUV(v.world,1u);
+    let face=normalize(cross(dpdy(v.world),dpdx(v.world)));
+    let texel=textureSample(baseMap,baseSampler,v.uv);
+    let color=finishLit(v,texel,face,farUV,nearUV,gradientAt(farUV),gradientAt(nearUV));
+    return Result(vec4f(color.rgb,saturate(color.a)),v.id);
+}
+@fragment fn solidShade(v:Vertex)->Result {
+    let farUV=shadowUV(v.world,0u);
+    let nearUV=shadowUV(v.world,1u);
+    // Derivatives must be uniform. Defer plane fitting and normalization
+    // until we know the fragment actually needs fresh lighting.
+    let farSlope=gradientAt(farUV);
+    let nearSlope=gradientAt(nearUV);
+    let u=dpdx(v.uv);
+    let t=dpdy(v.uv);
+    let worldDx=dpdx(v.world);
+    let worldDy=dpdy(v.world);
+    if (v.id!=0u && camera.history.x>0u) {
+        let pixel=vec2i(v.clip.xy);
+        let cached=textureLoad(oldLight,pixel,0);
+        let winner=u32(cached.a);
+        if (winner==v.id) {
+            // Match filteredSun's cascade selection. Keep old and new
+            // caster footprints separate so movement leaves no stale shadow.
+            let depth=dot(camera.viewDepth,vec4f(v.world,1));
+            let near=camera.cascades==2u && depth<camera.ranges.y &&
+                     all(nearUV>=vec3f(0)) && all(nearUV<vec3f(1));
+            let far=camera.cascades!=0u && (!near || depth>camera.ranges.x);
+            if ((!far || (outsideChange(farUV.xy,camera.shadowChanges[0]) &&
+                          outsideChange(farUV.xy,camera.shadowChanges[2]) &&
+                          outsideChange(farUV.xy,camera.shadowChanges[4]) &&
+                          outsideChange(farUV.xy,camera.shadowChanges[6]))) &&
+                (!near || (outsideChange(nearUV.xy,camera.shadowChanges[1]) &&
+                           outsideChange(nearUV.xy,camera.shadowChanges[3]) &&
+                          outsideChange(nearUV.xy,camera.shadowChanges[5]) &&
+                          outsideChange(nearUV.xy,camera.shadowChanges[7])))) {
+                return Result(vec4f(cached.rgb,1.),v.id);
+            }
+        } else if (winner>0u && winner<=96u &&
+                   (camera.history.yzw[(winner-1u)>>5u] & (1u<<((winner-1u)&31u)))!=0u) {
+            // The unchanged nearer surface will win the depth test again.
+            return Result(vec4f(0),v.id);
+        }
+    }
+    let face=normalize(cross(worldDy,worldDx));
+    let texel=textureSampleGrad(baseMap,baseSampler,v.uv,u,t);
+    let color = finishLit(v,texel,face,farUV,nearUV,farSlope,nearSlope);
+    return Result(vec4f(color.rgb,saturate(color.a)),v.id);
 }
 @fragment fn materialShade(v:Vertex)->Result {
     let color = surface(v);
@@ -607,6 +718,9 @@ static bool finishShaderValidation(WGPUDevice device)
     return status.load() == 1;
 }
 
+#include "ResidentMesh.inl"
+#include "LightingHistory.inl"
+
 bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
 {
     std::string code = shader, cases;
@@ -628,6 +742,7 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
     constexpr std::string_view call = "deform(p,normal,uv,object,x,y,z)";
     plain.replace(plain.find(call),call.size(),"Pose(p,normal)");
     code.insert(start,plain);
+    if (resident) useResidentShaders(code);
     code.insert(code.find("// CANIS_VERTEX_CASES"), deformations);
     needsColor = cases.find("sgSceneColor(") != std::string::npos;
     needsDepth = cases.find("sgSceneDepthDifference(") != std::string::npos;
@@ -641,7 +756,7 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
                      "var<uniform> cameras:array<Camera,2>; var<private> eyeIndex:u32;");
         for (size_t i = 0; (i = code.find("camera.", i)) != std::string::npos; )
             code.replace(i, 7, "cameras[eyeIndex].");
-        for (auto name : {"model", "plain", "skyVertex", "skyColor", "materialShade", "shade", "lineColor", "plane", "ground"})
+        for (auto name : {"model", "plain", "skyVertex", "skyColor", "freshShade", "solidShade", "materialShade", "shade", "lineColor", "plane", "ground"})
         {
             const std::string entry = std::string("fn ") + name + "(";
             const auto start = code.find(entry);
@@ -681,6 +796,20 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
     layout.arrayStride = sizeof(ViewportVertex);
     layout.attributeCount = std::size(attrs);
     layout.attributes = attrs;
+    WGPUVertexAttribute meshAttrs[6]{};
+    const size_t meshOffsets[] = {offsetof(MeshVertex, position), offsetof(MeshVertex, normal),
+        offsetof(MeshVertex, uv), offsetof(MeshVertex, color), offsetof(MeshVertex, joints), offsetof(MeshVertex, weights)};
+    for (unsigned i = 0; i < std::size(meshAttrs); ++i)
+    {
+        meshAttrs[i].shaderLocation = i;
+        meshAttrs[i].offset = meshOffsets[i];
+        meshAttrs[i].format = i < 2 ? WGPUVertexFormat_Float32x3 :
+            i == 2 ? WGPUVertexFormat_Float32x2 : WGPUVertexFormat_Float32x4;
+    }
+    WGPUVertexBufferLayout meshLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    meshLayout.arrayStride = sizeof(MeshVertex);
+    meshLayout.attributeCount = std::size(meshAttrs);
+    meshLayout.attributes = meshAttrs;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
     // Source over keeps opaque views opaque and accumulates coverage on transparent preview tiles.
     blend.alpha.srcFactor = WGPUBlendFactor_One;
@@ -690,23 +819,42 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
     for (int pass = pipelines[Opaque] ? Shadow : Opaque; pass < PassCount; ++pass)
     {
         if (pipelines[pass]) wgpuRenderPipelineRelease(pipelines[pass]);
+        if (pass >= SunOnly && (!resident || !sources.empty()))
+        {
+            pipelines[pass] = nullptr;
+            continue;
+        }
         const bool plane = pass == Grid;
         const bool lines = pass == DepthLines || pass == Overlay;
         WGPUColorTargetState targets[2] = {WGPU_COLOR_TARGET_STATE_INIT, WGPU_COLOR_TARGET_STATE_INIT};
         targets[0].format = WGPUTextureFormat_RGBA16Float;
         targets[1].format = WGPUTextureFormat_R32Uint;
-        if (pass != Opaque && pass != Material)
+        if (pass != Opaque && pass != Material && pass < Albedo)
             targets[0].blend = &blend;
-        if (plane || lines || pass == Trails || pass == Sky)
+        if (plane || lines || pass == Trails || pass == Sky || pass == Albedo || pass == SunHistory)
             targets[1].writeMask = WGPUColorWriteMask_None;
         WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
         frag.module = module;
         frag.entryPoint = {plane ? "ground" : (lines || pass == Trails) ? "lineColor" : pass >= Material ? "materialShade" : "shade", WGPU_STRLEN};
+        // The player already sends translucent maps and vertex tints to
+        // MaterialAlpha. Only custom programs can still discard opaque pixels.
+        const bool useHistory = pass == Albedo || pass == SunHistory;
+        if (pass >= Albedo && resident) frag.entryPoint = {useHistory ? "solidShade" : "freshShade", WGPU_STRLEN};
+        // Specialize the two common sunlight-only passes without rebuilding
+        // any pipeline when the first local light or probe appears.
+        WGPUConstantEntry sun = WGPU_CONSTANT_ENTRY_INIT;
+        if (pass == SunOnly || pass == SunHistory)
+        {
+            sun.key = {"canisSunOnly", WGPU_STRLEN};
+            sun.value = 1;
+            frag.constantCount = 1;
+            frag.constants = &sun;
+        }
         frag.targetCount = 2;
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float;
-        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth || pass == Material || pass == MaterialDepth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth || pass == Material || pass == MaterialDepth || pass >= Albedo ? WGPUOptionalBool_True : WGPUOptionalBool_False;
         z.depthCompare = pass == Overlay ? WGPUCompareFunction_Always :
                          lines ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Less;
         WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -714,11 +862,19 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
         desc.vertex.entryPoint = {plane ? "plane" : pass >= Material ? "model" : "plain", WGPU_STRLEN};
         desc.vertex.bufferCount = plane ? 0 : 1;
         desc.vertex.buffers = plane ? nullptr : &layout;
+        if (resident && (pass == Shadow || pass >= Material)) desc.vertex.buffers = &meshLayout;
         desc.primitive.topology =
             plane ? WGPUPrimitiveTopology_TriangleStrip :
             lines ? WGPUPrimitiveTopology_LineList : WGPUPrimitiveTopology_TriangleList;
         desc.depthStencil = &z;
         desc.fragment = &frag;
+        if (pass == PrimeDepth)
+        {
+            targets[0].writeMask = targets[1].writeMask = WGPUColorWriteMask_None;
+            desc.vertex.entryPoint = {"prime", WGPU_STRLEN};
+            frag.entryPoint = {"depthOnly", WGPU_STRLEN};
+            z.depthBias = 8;
+        }
         if (pass == Sky)
         {
             desc.vertex.entryPoint = {"skyVertex", WGPU_STRLEN};
@@ -749,6 +905,8 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
 
 void EditorViewport::releaseShadows()
 {
+    opaqueList.reset();
+    for (auto &list : shadowLists) list.reset();
     for (auto &group : groups)
     {
         if (group) wgpuBindGroupRelease(group);
@@ -792,8 +950,9 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
     }
     for (int pass = 0; pass < PassCount; ++pass)
     {
-        WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
-                                        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        if (!pipelines[pass]) continue;
+        WGPUBindGroupEntry entries[8] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+            WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
         entries[2].binding = 2;
         entries[2].textureView = probes->view;
         entries[3].binding = 3;
@@ -804,7 +963,27 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
         entries[1].textureView = shadowArray;
         WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         group.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 0);
-        group.entryCount = pass >= Material ? 4 : pass <= AlphaDepth ? 2 : 1;
+        group.entryCount = pass == PrimeDepth ? 1 : pass >= Material ? 4 : pass <= AlphaDepth ? 2 : 1;
+        if (resident && (pass == Shadow || pass >= Material))
+        {
+            auto &objects = entries[group.entryCount++];
+            objects = WGPU_BIND_GROUP_ENTRY_INIT;
+            objects.binding = 4;
+            objects.buffer = instanceData;
+            objects.size = wgpuBufferGetSize(instanceData);
+            auto &joints = entries[group.entryCount++];
+            joints = WGPU_BIND_GROUP_ENTRY_INIT;
+            joints.binding = 5;
+            joints.buffer = jointData;
+            joints.size = wgpuBufferGetSize(jointData);
+        }
+        if ((pass == Albedo || pass == SunHistory) && resident)
+        {
+            auto &image=entries[group.entryCount++];
+            image=WGPU_BIND_GROUP_ENTRY_INIT;
+            image.binding=6;
+            image.textureView=sceneColorView;
+        }
         group.entries = entries;
         groups[pass] = wgpuDeviceCreateBindGroup(device, &group);
         wgpuBindGroupLayoutRelease(group.layout);
@@ -813,6 +992,8 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
 void EditorViewport::releaseTargets()
 {
     particles.reset();
+    history.reset();
+    mapSize=0;
     rightPost.reset();
     for (auto views : {eyeColors, eyeDepths})
         for (int i = 0; i < 2; ++i)
@@ -840,12 +1021,18 @@ void EditorViewport::releaseTargets()
 }
 EditorViewport::~EditorViewport()
 {
+    endPlayerPass();
+    if (pending) wgpuCommandEncoderRelease(pending);
+    if (packLighting) wgpuRenderPipelineRelease(packLighting);
+    for (auto &bindings : spriteBindings)
+        for (auto &entry : bindings) wgpuBindGroupRelease(entry.second.group);
+    for (auto buffer : spriteBuffers) if (buffer) wgpuBufferRelease(buffer);
     releaseTargets();
     releaseShadows();
     for (auto p : pipelines)
         if (p)
             wgpuRenderPipelineRelease(p);
-    for (auto b : {uniform, vertices, indices, casters, spriteData, quadIndices})
+    for (auto b : {uniform, vertices, indices, casters, instanceData, jointData, quadIndices})
         if (b)
             wgpuBufferRelease(b);
     if (queue)
@@ -868,7 +1055,7 @@ void EditorViewport::resize(uint32_t w, uint32_t h)
     };
     make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, color, colorView);
     make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, depth, depthView);
-    make(WGPUTextureFormat_R32Uint, WGPUTextureUsage_CopySrc, ids, idView);
+    make(WGPUTextureFormat_R32Uint, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, ids, idView);
     if (multiview)
     {
         WGPUTextureViewDescriptor layer = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
@@ -902,8 +1089,39 @@ void EditorViewport::submit(WGPUCommandEncoder encoder)
     wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
 }
+void EditorViewport::beginPlayerFrame()
+{
+    // A minimized or out-of-date surface can skip presentation.
+    endPlayerPass();
+    if (pending) wgpuCommandEncoderRelease(pending);
+    pending = nullptr;
+    playerFrame = true;
+    spritePass = 0;
+}
+void EditorViewport::endPlayerPass()
+{
+    if (!playerPass) return;
+    wgpuRenderPassEncoderEnd(playerPass);
+    wgpuRenderPassEncoderRelease(playerPass);
+    playerPass = nullptr;
+}
+WGPUCommandEncoder EditorViewport::takePlayerFrame()
+{
+    endPlayerPass();
+    playerFrame = false;
+    const auto result = pending;
+    pending = nullptr;
+    return result;
+}
 uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const ViewportFrame &frame)
 {
+    if (pending)
+    {
+        // A second camera draw may reuse the same uniform buffer.
+        endPlayerPass();
+        submit(pending);
+        pending = nullptr;
+    }
     if (!w || !h || w > 8192 || h > 8192 ||
         frame.depthLineVertices + uint64_t(frame.overlayVertices) > frame.vertices.size())
         return 0;
@@ -943,13 +1161,14 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         if (wgpuDeviceGetLimits(d, &limits) != WGPUStatus_Success ||
             frame.vertices.size() > limits.maxBufferSize / sizeof(ViewportVertex)) return 0;
     }
-    const auto &camera = frame.camera;
+    auto camera = frame.camera;
     if (camera.lightCount > 32 || camera.cascades > 2 ||
         (camera.cascades && (!camera.shadowSize || camera.shadowSize > 2048))) return 0;
     if (!device)
         init(d);
-    if (!pipelines[Opaque] || programs != frame.surfaces)
+    if (!pipelines[Opaque] || programs != frame.surfaces || resident != !frame.meshes.empty())
     {
+        resident = !frame.meshes.empty();
         programs = frame.surfaces;
         releaseShadows();
         mapSize = 0;
@@ -971,7 +1190,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         loggedGeometry |= frame.reuseGeometry;
         loggedShadows |= reuseShadows;
     }
-    prepareShadows(camera.shadowSize, camera.cascades);
+
     if (!reuseShadows && camera.cascades && !frame.shadowIndices.empty())
         upload(casters, WGPUBufferUsage_Index, frame.shadowIndices.data(), frame.shadowIndices.size() * sizeof(uint32_t));
     if (width != w || height != h)
@@ -981,12 +1200,23 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
         desc.size = {w, h, 1};
         desc.format = format;
-        desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+        desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment;
         texture = wgpuDeviceCreateTexture(device, &desc);
         view = wgpuTextureCreateView(texture, nullptr);
     };
-    if (needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
+
+    if (resident || needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
     if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
+    bool recordLight=false;
+    if (allowLightingHistory && resident && playerFrame && frame.surfaces.empty() && !frame.probes &&
+        !frame.opaqueParts.empty() && frame.effects.empty() && !std::getenv("CANIS_NO_HISTORY"))
+    {
+        if (!history) history=std::make_shared<LightingHistory>();
+        recordLight=history->prepare(frame,camera);
+    }
+    else history.reset();
+    if (resident) updateInstances(frame,history && history->ready ? history->draws : frame.instances);
+    prepareShadows(camera.shadowSize, camera.cascades);
     const bool second = multiview && frame.reuseGeometry;
     const unsigned eye = second ? 1 : 0;
     if (!frame.reuseGeometry && !frame.vertices.empty())
@@ -996,7 +1226,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
     if (!second)
     {
-        wgpuQueueWriteBuffer(queue, uniform, 0, &frame.camera, sizeof(frame.camera));
+        wgpuQueueWriteBuffer(queue, uniform, 0, &camera, sizeof(camera));
         if (multiview) wgpuQueueWriteBuffer(queue, uniform, sizeof(frame.camera), &frame.rightCamera, sizeof(frame.camera));
     }
     WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
@@ -1088,11 +1318,19 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         out.loadOp = WGPULoadOp_Clear;
         out.storeOp = WGPUStoreOp_Store;
     }
+    // Picking is exclusive to the editor. Player views never read the ID target.
+    if (resident && !recordLight) outputs[1].storeOp = WGPUStoreOp_Discard;
     WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view = depthView;
     z.depthClearValue = 1;
     z.depthLoadOp = WGPULoadOp_Clear;
-    z.depthStoreOp = WGPUStoreOp_Store;
+    // Effects draw after the world in their own passes, so the pass must end first.
+    const bool inlineHUD = playerFrame && resident && !process && !xrChild && !frame.renderParticles &&
+                           !std::getenv("CANIS_SEPARATE_HUD");
+    // After the final in-pass world label no player draw reads camera depth.
+    // Preserve it across a pass break for a lighting snapshot or refraction.
+    const bool splitPass = recordLight || ((needsColor || needsDepth) && !frame.alpha.empty());
+    z.depthStoreOp = inlineHUD && !splitPass ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     WGPURenderPassDescriptor pass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     pass.colorAttachmentCount = 2;
     pass.colorAttachments = outputs;
@@ -1108,12 +1346,27 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         WGPURenderPassDescriptor depthPass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         depthPass.depthStencilAttachment = &target;
         auto shadow = wgpuCommandEncoderBeginRenderPass(encoder, &depthPass);
-        if (!frame.shadowIndices.empty())
+        if (resident && !vertexTextures && !frame.shadowParts.empty())
+            drawList(shadow, shadowLists[layer], frame, int(layer));
+        else if (!frame.shadowIndices.empty() || !frame.shadowParts.empty())
         {
             wgpuRenderPassEncoderSetPipeline(shadow, pipelines[Shadow]);
             wgpuRenderPassEncoderSetBindGroup(shadow, 0, groups[Shadow], 0, nullptr);
-            wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, vertices, 0, WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderSetIndexBuffer(shadow, casters, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+            if (!resident)
+            {
+                wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, vertices, 0, WGPU_WHOLE_SIZE);
+                wgpuRenderPassEncoderSetIndexBuffer(shadow, casters, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+            }
+            auto drawCaster = [&](const ViewportFrame::AlphaBatch &part) {
+                if (resident)
+                {
+                    const auto &mesh = frame.meshes[part.first];
+                    wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, mesh->vertices, 0, WGPU_WHOLE_SIZE);
+                    wgpuRenderPassEncoderSetIndexBuffer(shadow, mesh->indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                    wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, 0, 0, 2*part.first+layer);
+                }
+                else wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.first, 0, layer);
+            };
             if (!vertexTextures)
                 wgpuRenderPassEncoderDrawIndexed(shadow, uint32_t(frame.shadowIndices.size()), 1, 0, 0, layer);
             else
@@ -1142,7 +1395,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                         group=wgpuDeviceCreateBindGroup(device,&desc);
                     }
                     wgpuRenderPassEncoderSetBindGroup(shadow,1,group,0,nullptr);
-                    wgpuRenderPassEncoderDrawIndexed(shadow,part.count,1,part.first,0,layer);
+                    drawCaster(part);
                 }
                 for (auto &entry : shadowGroups) wgpuBindGroupRelease(entry.second);
                 wgpuBindGroupLayoutRelease(layout);
@@ -1167,9 +1420,9 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         drawSky(p, frame);
     if (!frame.vertices.empty())
         wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
-    if (!frame.indices.empty())
+    if (resident || !frame.indices.empty())
     {
-        wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+        if (!resident) wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
         const uint32_t opaque = frame.alpha.empty() ? uint32_t(frame.indices.size()) : frame.alpha.front().first;
         if (frame.materials.empty())
         {
@@ -1196,6 +1449,9 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             std::map<std::pair<Pass, Maps>, WGPUBindGroup> bindings;
             auto drawPart = [&](Pass pass, const ViewportFrame::AlphaBatch &batch) {
                 const auto &maps = frame.materials.at(batch.material);
+                if (pass == Material && resident && frame.instances[batch.first].program == 0 &&
+                    std::none_of(maps.begin()+1, maps.end(), [](const auto &map) { return bool(map); }))
+                    pass = Albedo;
                 auto &textures = bindings[{pass, maps}];
                 if (!textures)
                 {
@@ -1210,13 +1466,13 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     }
                     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
                     desc.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 1);
-                    desc.entryCount = 12;
-                    if (needsColor) {
+                    desc.entryCount = pass == Albedo && !vertexTextures ? 2 : 12;
+                    if (pass != Albedo && needsColor) {
                         auto &entry = entries[desc.entryCount++];
                         entry.binding = 12;
                         entry.textureView = sceneColorView;
                     }
-                    if (needsDepth) {
+                    if (pass != Albedo && needsDepth) {
                         auto &entry = entries[desc.entryCount++];
                         entry.binding = 13;
                         entry.textureView = sceneDepthView;
@@ -1227,13 +1483,23 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 }
                 bind(pass);
                 wgpuRenderPassEncoderSetBindGroup(p, 1, textures, 0, nullptr);
-                wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
+                if (resident)
+                {
+                    const auto &mesh = frame.meshes[batch.first];
+                    wgpuRenderPassEncoderSetVertexBuffer(p, 0, mesh->vertices, 0, WGPU_WHOLE_SIZE);
+                    wgpuRenderPassEncoderSetIndexBuffer(p, mesh->indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                    wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, 0, 0, batch.first);
+                }
+                else wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
             };
-            for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
+            if (resident && !needsColor && !needsDepth && !frame.opaqueParts.empty())
+                drawList(p, opaqueList, frame, -1, !camera.history[0]);
+            else
+                for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
             if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
             // A material must never sample the attachment it writes. Freeze
             // the opaque scene once and resume with color, IDs and depth intact.
-            if ((needsColor || needsDepth) && !frame.alpha.empty())
+            if (splitPass)
             {
                 wgpuRenderPassEncoderEnd(p);
                 wgpuRenderPassEncoderRelease(p);
@@ -1245,19 +1511,25 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     WGPUExtent3D extent{w,h,1};
                     wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
                 };
+                if (recordLight) recordLighting(encoder);
                 if (needsColor) copy(process ? post->postSource : color, sceneColor);
                 if (needsDepth) copy(depth, sceneDepth);
                 for (auto &output : outputs) output.loadOp = WGPULoadOp_Load;
                 z.depthLoadOp = WGPULoadOp_Load;
                 p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
-                wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
-                wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                if (!resident)
+                {
+                    wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
+                    wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+                }
             }
             for (const auto &batch : frame.alpha)
                 drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
             for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);
         }
     }
+    if (resident && !frame.vertices.empty())
+        wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
     if (frame.trailVertices)
     {
         // Camera-facing ribbons use unlit vertex color. Leave depth and the
@@ -1282,6 +1554,14 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     {
         bind(Overlay);
         wgpuRenderPassEncoderDraw(p, frame.overlayVertices, 1, overlayStart, 0);
+    }
+    // With no intermediate post pass, player sprites can draw into the
+    // existing camera attachments. Keep both color and depth on the GPU.
+    if (inlineHUD)
+    {
+        playerPass = p;
+        pending = encoder;
+        return reinterpret_cast<uintptr_t>(activeColor);
     }
     wgpuRenderPassEncoderEnd(p);
     wgpuRenderPassEncoderRelease(p);
@@ -1328,6 +1608,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (process)
         post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
     if (frame.renderParticles) submit(encoder);
+    else if (playerFrame && !xrChild) pending = encoder;
     else submitWorld();
     return reinterpret_cast<uintptr_t>(activeColor);
 }
@@ -1369,9 +1650,16 @@ struct Glyph {
     return color;
 }
 )WGSL");
-        for (int i=0; i<2; ++i) overlay->spritePipelines[i] = overlay->spritePipeline(module,i!=0);
+        for (int i = 0; i < 2; ++i)
+        {
+            overlay->spritePipelines[i] = overlay->spritePipeline(module, i != 0);
+            inlineSprites[i] = overlay->spritePipeline(module, i != 0, false, false, true);
+        }
     }
-    auto pipeline = overlay->spritePipelines[testDepth];
+    auto pipeline = playerPass ? inlineSprites[testDepth] : overlay->spritePipelines[testDepth];
+    const size_t slot = pending ? spritePass++ : 0;
+    if (spriteBuffers.size() <= slot) spriteBuffers.resize(slot+1);
+    auto &spriteData = spriteBuffers[slot];
     upload(spriteData,WGPUBufferUsage_Vertex,data.data(),data.size()*sizeof(Sprite));
     if (!quadIndices || wgpuBufferGetSize(quadIndices)<data.size()/4*6*sizeof(uint32_t))
     {
@@ -1380,7 +1668,7 @@ struct Glyph {
             quads.insert(quads.end(),{i,i+1,i+3,i+1,i+2,i+3});
         upload(quadIndices,WGPUBufferUsage_Index,quads.data(),quads.size()*sizeof(uint32_t));
     }
-    auto encoder = wgpuDeviceCreateCommandEncoder(device,nullptr);
+    auto encoder = pending ? pending : wgpuDeviceCreateCommandEncoder(device,nullptr);
     WGPURenderPassColorAttachment target = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     target.view=activeColor;
     target.loadOp=WGPULoadOp_Load;
@@ -1393,32 +1681,53 @@ struct Glyph {
     desc.colorAttachments=&target;
     desc.colorAttachmentCount=1;
     desc.depthStencilAttachment=&z;
-    auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
+    auto pass = playerPass ? playerPass : wgpuCommandEncoderBeginRenderPass(encoder,&desc);
     wgpuRenderPassEncoderSetPipeline(pass,pipeline);
     wgpuRenderPassEncoderSetVertexBuffer(pass,0,spriteData,0,WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderSetIndexBuffer(pass,quadIndices,WGPUIndexFormat_Uint32,0,WGPU_WHOLE_SIZE);
-    auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
-    uint32_t first=0;
-    for (size_t i=0; i<counts.size(); ++i)
+    auto &bindings = spriteBindings[(playerPass ? 2 : 0) + testDepth];
+    // Expire old identities before lookup, including textures replaced by a reload.
+    std::erase_if(bindings, [](const auto &entry) {
+        const auto &binding = entry.second;
+        if (!binding.image.expired()) return false;
+        wgpuBindGroupRelease(binding.group);
+        return true;
+    });
+    uint32_t first = 0;
+    WGPUBindGroup previous = nullptr;
+    for (size_t i = 0; i < counts.size(); ++i)
     {
-        if (images[i])
+        const auto &image = images[i];
+        if (image)
         {
-            WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-            entries[0].binding=1; entries[0].textureView=images[i]->view;
-            entries[1].binding=2; entries[1].sampler=images[i]->sampler;
-            WGPUBindGroupDescriptor group=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-            group.layout=layout; group.entries=entries; group.entryCount=2;
-            auto binding=wgpuDeviceCreateBindGroup(device,&group);
-            wgpuRenderPassEncoderSetBindGroup(pass,0,binding,0,nullptr);
-            wgpuRenderPassEncoderDrawIndexed(pass,counts[i],1,first,0,0);
-            wgpuBindGroupRelease(binding);
+            auto &binding = bindings[image.get()];
+            if (!binding.group)
+            {
+                WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+                entries[0].binding = 1;
+                entries[0].textureView = image->view;
+                entries[1].binding = 2;
+                entries[1].sampler = image->sampler;
+                WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+                group.layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
+                group.entries = entries;
+                group.entryCount = 2;
+                binding = {image, wgpuDeviceCreateBindGroup(device, &group)};
+                wgpuBindGroupLayoutRelease(group.layout);
+            }
+            if (binding.group != previous)
+                wgpuRenderPassEncoderSetBindGroup(pass, 0, binding.group, 0, nullptr);
+            previous = binding.group;
+            wgpuRenderPassEncoderDrawIndexed(pass, counts[i], 1, first, 0, 0);
         }
-        first+=counts[i];
+        first += counts[i];
     }
-    wgpuBindGroupLayoutRelease(layout);
-    wgpuRenderPassEncoderEnd(pass);
-    wgpuRenderPassEncoderRelease(pass);
-    submit(encoder);
+    if (!playerPass)
+    {
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
+    if (!pending) submit(encoder);
 }
 
 std::vector<uint16_t> EditorViewport::readRadiance()

@@ -12,6 +12,7 @@
 
 #include <cfloat>
 #include <cmath>
+#include <vector>
 
 namespace Canis
 {
@@ -142,9 +143,8 @@ namespace Canis
             return true;
         }
 
-        bool HitRect(RectLayout& rect, Scene& scene, bool requireEvents)
+        bool HitVisibleRect(RectLayout& rect, Scene& scene, bool requireEvents)
         {
-            if(!rect.IsActiveInHierarchy())return false;
             const auto mode=rect.GetCanvasRenderMode();
             if(scene.GetWindow().IsMouseLocked() && mode!=CanvasRenderMode::WORLD_SPACE)return false;
             Vector2 point;
@@ -169,8 +169,9 @@ namespace Canis
 
         void SetRectUniformScale(RectLayout& _rect, float _scale)
         {
-            _rect.Spatial().scale.x = (_rect.Spatial().scale.x < 0.0f) ? -_scale : _scale;
-            _rect.Spatial().scale.y = (_rect.Spatial().scale.y < 0.0f) ? -_scale : _scale;
+            auto& scale = _rect.Spatial().scale;
+            scale.x = scale.x < 0.0f ? -_scale : _scale;
+            scale.y = scale.y < 0.0f ? -_scale : _scale;
         }
 
         void SaveButtonBase(Entity& entity, UIButton& button, RectLayout& rect)
@@ -189,16 +190,10 @@ namespace Canis
             const Color color = !_button.active ? _button.disabledColor :
                 pressed ? _button.pressedColor : hovered ? _button.hoverColor : _button.baseColor;
 
-            if (_entity.HasComponent<Sprite2D>())
-            {
-                Sprite2D& sprite = _entity.GetComponent<Sprite2D>();
-                sprite.color = color;
-            }
-            else if (_entity.HasComponent<Text>())
-            {
-                Text& text = _entity.GetComponent<Text>();
-                text.color = color;
-            }
+            if (auto* sprite = _entity.TryGetComponent<Sprite2D>())
+                sprite->color = color;
+            else if (auto* text = _entity.TryGetComponent<Text>())
+                text->color = color;
 
             SetRectUniformScale(_rect, pressed ? _button.pressedScale : (hovered ? _button.hoverScale : _button.baseScale));
         }
@@ -309,8 +304,7 @@ namespace Canis
     {
         if(!widget || !widget.HasComponent<RectLayout>())return false;
         auto* rect=&widget.GetComponent<RectLayout>();
-        if(!rect->IsActiveInHierarchy())return false;
-        return HitRect(*rect,widget.scene,false);
+        return rect->IsActiveInHierarchy() && HitVisibleRect(*rect,widget.scene,false);
     }
 
     Entity UIInteractionSystem::Pick(std::span<const Entity> widgets)
@@ -484,45 +478,8 @@ namespace Canis
 
         if (window->IsMouseLocked())
         {
-            auto buttonView = _registry.view<RectLayout, UIButton>();
-            for (auto [entityHandle, rect, button] : buttonView.each())
-            {
-                (void)entityHandle;
-                Entity* entity = button.entity;
-                if (entity == nullptr || !button.active)
-                    continue;
-
-                button.hovered = false;
-                button.pressed = false;
-                ApplyButtonVisual(*entity, button, rect);
-            }
-
-            auto inputFieldView = _registry.view<RectLayout, UIInputField>();
-            for (auto [entityHandle, rect, inputField] : inputFieldView.each())
-            {
-                (void)entityHandle;
-                (void)rect;
-                Entity* entity = inputField.entity;
-                if (entity == nullptr || !inputField.active)
-                    continue;
-
-                inputField.hovered = false;
-                ApplyInputFieldVisual(*entity, inputField);
-            }
-
-            auto dropView = _registry.view<RectLayout, UIDropTarget>();
-            for (auto [entityHandle, rect, dropTarget] : dropView.each())
-            {
-                (void)entityHandle;
-                (void)rect;
-                Entity* entity = dropTarget.entity;
-                if (entity == nullptr || !dropTarget.active)
-                    continue;
-
-                dropTarget.hovered = false;
-                ApplyDropTargetVisual(*entity, dropTarget);
-            }
-
+            // The loops below reset every visual before the world-space
+            // hit test. Applying them twice also overwrote unsaved base colors.
             FocusInputField(nullptr);
             m_hoveredDropTarget = nullptr;
         }
@@ -588,8 +545,37 @@ namespace Canis
         Entity* hoveredInputField = nullptr;
         Entity* hoveredDragSource = nullptr;
         Entity* hoveredDropTarget = nullptr;
+        // Hit tests are read-only. Resolve shared menu ancestors once during
+        // this sweep and discard the cache before any event callbacks run.
+        const auto& entities = _registry.storage<entt::entity>();
+        const auto transforms = _registry.view<Transform>();
+        const auto layouts = _registry.view<RectLayout>();
+        const auto canvases = _registry.view<Canvas>();
+        const auto metadata = _registry.view<EntityMetadata>();
+        enum Visibility : uint8_t { Unknown, Hidden, Visible };
+        std::vector<Visibility> visibility(entities.size(), Unknown);
+        auto isVisible = [&](auto&& self, entt::entity handle) -> bool {
+            auto& result = visibility[entities.index(handle)];
+            if (result != Unknown) return result == Visible;
+            result = Hidden;
+            if (!metadata.contains(handle) || !metadata.get<EntityMetadata>(handle).active ||
+                (canvases.contains(handle) && !canvases.get<Canvas>(handle).active) ||
+                (layouts.contains(handle) && !layouts.get<RectLayout>(handle).active))
+                return false;
+            if (transforms.contains(handle))
+            {
+                const auto& transform = transforms.get<Transform>(handle);
+                if (!transform.active || !transform.qualityActive ||
+                    (transform.parent && !self(self, transform.parent.GetHandle())))
+                    return false;
+            }
+            result = Visible;
+            return true;
+        };
         auto evaluateRectEntity = [&](Entity* candidate, RectLayout& rect, Entity*& best) {
-            if(candidate && HitRect(rect,*scene,true) && (!best || InFront(*candidate,*best)))best=candidate;
+            if (candidate && rect.entity && isVisible(isVisible, rect.entity->GetHandle()) &&
+                HitVisibleRect(rect, *scene, true) && (!best || InFront(*candidate, *best)))
+                best = candidate;
         };
 
         if (m_dragSource == nullptr)
@@ -598,7 +584,6 @@ namespace Canis
             for (auto [entityHandle, rect, button] : buttonView.each())
             {
                 (void)entityHandle;
-                // HitRect checks the entire hierarchy for all control types.
                 if (!button.active) continue;
                 evaluateRectEntity(button.entity, rect, hoveredButton);
             }

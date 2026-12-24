@@ -964,9 +964,9 @@ namespace Canis
             m_actions.TrackController(source, pad.originalSteamController ? "steam_controller" :
                 type == XBOX ? "xbox" : type == PLAYSTATION ? "playstation" : type == NINTENDO ? "switch" : "unknown", owned);
         }
-        const bool* keys = SDL_GetKeyboardState(nullptr);
-        for (const auto& c : InputControls()) if (c.key)
-            m_actions.Record(c.path, Vector2(keys[c.key] ? 1.0f : 0.0f, 0));
+        int keyCount = 0;
+        const bool* keys = SDL_GetKeyboardState(&keyCount);
+        m_actions.ReconcileKeyboard(keys, keyCount);
         // Reconcile releases outside the game viewport without accepting new
         // button presses outside its existing routing rules.
         const SDL_MouseButtonFlags mouseButtons = SDL_GetMouseState(nullptr, nullptr);

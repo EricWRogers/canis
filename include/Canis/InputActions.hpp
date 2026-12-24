@@ -117,6 +117,7 @@ public:
     InputPrompt Prompt(ActionId action, InputScheme scheme) const;
     std::string ControlLabel(const std::string& path) const;
     // Source 0 is local keyboard/mouse, 1 is the synthetic timeline; pads use their SDL instance ID + 2.
+    void ReconcileKeyboard(const bool* keys, int count);
     void Record(const std::string& path, Vector2 value, uint64_t source = 0);
     void RecordComponent(const std::string& path, float value, unsigned int component, uint64_t source);
     void RemoveSource(uint64_t source, InputCancellation reason);
@@ -149,7 +150,13 @@ public:
     void SetNativePrompt(ActionId action, InputPrompt prompt);
 private:
     struct Event { std::string path; Vector2 value; uint64_t source; };
-    struct State { ActionSnapshot snapshot; bool blocked = false, reactivating = false; InputCancellation pending = InputCancellation::None; };
+    struct State {
+        ActionSnapshot snapshot;
+        bool blocked = false, reactivating = false;
+        InputCancellation pending = InputCancellation::None;
+        uint64_t promptRevision = 0;
+        InputScheme promptScheme = InputScheme::KeyboardMouse;
+    };
     struct ControllerState {
         std::vector<State> states;
         std::unordered_map<uint32_t, bool> thresholds;

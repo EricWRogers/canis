@@ -1,3 +1,4 @@
+#include "../../PlayerUILayers.hpp"
 #include "../../GraphicsBackend.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
@@ -699,6 +700,9 @@ namespace Canis
             camPos = Vector2(0.0f);
 
         auto renderView = _registry.view<RectLayout>();
+        auto transforms = _registry.view<Transform>();
+        auto canvases = _registry.view<Canvas>();
+        auto metadata = _registry.view<EntityMetadata>();
         // The entity storage index is dense and stable while drawing. Avoid
         // repeated scene lookups for each child and for the fallback passes.
         const auto &entities = _registry.storage<entt::entity>();
@@ -709,7 +713,9 @@ namespace Canis
 
         // Collect once in hierarchy order. Each pass filters the same list so
         // nested canvases can change modes without re-walking hidden menus.
-        struct Item { Entity* entity; RectLayout* layout; unsigned int mode; bool depthTest; };
+        auto *player = _registry.ctx().find<PlayerUILayers>();
+        const bool combined = player && player->combined;
+        struct Item { Entity* entity; RectLayout* layout; unsigned int mode; bool depthTest; bool screen; };
         std::vector<Item> items;
         auto collectTree = [&](auto&& self, Entity* entity, const Canvas* inherited, bool ancestorsActive,
                                bool root) -> void
@@ -718,22 +724,18 @@ namespace Canis
                 return;
             visited[entities.index(entity->GetHandle())] = 1;
 
-            auto* spatial = entity->TryGetComponent<Transform>();
-            if (!spatial)
-                return;
-            // Hidden menus can contain hundreds of children. Mark them so
-            // the standalone pass cannot rediscover them, skipping component work.
+            const auto handle = entity->GetHandle();
+            if (!transforms.contains(handle)) return;
+            auto* spatial = &transforms.get<Transform>(handle);
             if (!ancestorsActive)
             {
                 for (auto child : spatial->children)
                     self(self, child.TryGet(), nullptr, false, false);
                 return;
             }
-            auto* layout = entity->TryGetComponent<RectLayout>();
-            // A nested canvas may be a traversal root. Resolve its ancestors
-            // once and then carry visibility and canvas down the hierarchy.
-            const auto* canvas = entity->TryGetComponent<Canvas>();
-            bool active = ancestorsActive && spatial->active && spatial->qualityActive && entity->Active() &&
+            auto* layout = renderView.contains(handle) ? &renderView.get<RectLayout>(handle) : nullptr;
+            const auto* canvas = canvases.contains(handle) ? &canvases.get<Canvas>(handle) : nullptr;
+            bool active = spatial->active && spatial->qualityActive && metadata.get<EntityMetadata>(handle).active &&
                           (!layout || layout->active) && (!canvas || canvas->active);
             if (root && layout)
             {
@@ -747,7 +749,7 @@ namespace Canis
                 const auto mode = canvas ? canvas->renderMode : CanvasRenderMode::SCREEN_SPACE_CAMERA;
                 const bool screen = canvas && mode != CanvasRenderMode::WORLD_SPACE;
                 if ((!_worldOnly || !screen) && (!_screenOnly || screen))
-                    items.push_back({entity, layout, mode, !canvas || canvas->depthTest});
+                    items.push_back({entity, layout, mode, !canvas || canvas->depthTest, screen});
             }
             for (auto child : spatial->children)
                 self(self, child.TryGet(), canvas, active, false);
@@ -803,10 +805,10 @@ namespace Canis
         }
 
         auto renderPass = [&](unsigned int _renderMode, const Matrix4* _projectionOverride,
-                              bool _useCameraProjection, bool _depthTest = true) -> void
+                              bool _useCameraProjection, bool _depthTest = true, bool screenCamera = false) -> void
         {
             const bool overlay = _renderMode == CanvasRenderMode::SCREEN_SPACE_OVERLAY ||
-                                 (_screenOnly && _renderMode == CanvasRenderMode::SCREEN_SPACE_CAMERA);
+                                 ((_screenOnly || screenCamera) && _renderMode == CanvasRenderMode::SCREEN_SPACE_CAMERA);
             const bool ignoreDepth = overlay || !_depthTest;
             // Positive UI depth is closer to the viewer. Paint distant layers
             // first, then foregrounds, independently of the scene depth buffer.
@@ -816,6 +818,8 @@ namespace Canis
             for (std::size_t i = 0; i < count; ++i)
             {
                 const auto& item = items[i];
+                if (combined && _renderMode == CanvasRenderMode::SCREEN_SPACE_CAMERA && item.screen != screenCamera)
+                    continue;
                 if (item.mode != _renderMode ||
                     (_renderMode == CanvasRenderMode::WORLD_SPACE && item.depthTest != _depthTest))
                     continue;
@@ -886,6 +890,9 @@ namespace Canis
                 std::vector<WebGPU::Sprite> data;
                 std::vector<uint32_t> counts;
                 std::vector<std::shared_ptr<WebGPU::MaterialImage>> images;
+                data.reserve(glyphsCurrentIndex*4);
+                counts.reserve(spriteRenderBatch.size());
+                images.reserve(spriteRenderBatch.size());
                 for (const auto &batch : spriteRenderBatch)
                 {
                     auto image=WebGPU::spriteImage(batch.texture);
@@ -932,7 +939,8 @@ namespace Canis
                             {v.color.r,v.color.g,v.color.b,v.color.a},{v.uv.x,1.f-v.uv.y},float(batch.sdfText)});
                     }
                 }
-                WebGPU::drawEditorSprites(scenePass,data,counts,images,!ignoreDepth && !_screenOnly);
+                WebGPU::drawEditorSprites(scenePass, std::move(data), std::move(counts), std::move(images),
+                                          !ignoreDepth && !_screenOnly);
                 return;
             }
 #endif
@@ -1017,6 +1025,8 @@ namespace Canis
                 glViewport(previousViewport[0] + box.x, previousViewport[1] + box.y, box.z, box.w);
             }
             renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_CAMERA, cameraProjectionOverride, useCameraProjection);
+            if (combined)
+                renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_CAMERA, cameraProjectionOverride, useCameraProjection, false, true);
             if (fittedCamera && !native)
                 glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
             if (!_worldOnly)

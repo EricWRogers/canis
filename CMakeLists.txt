@@ -484,17 +484,19 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB AND (CANIS_XVFB_RUN OR CANIS_ENABLE_
     add_executable(CanisAssetBrowserTests tests/AssetBrowserTests.cpp)
     target_compile_features(CanisAssetBrowserTests PRIVATE cxx_std_20)
     add_test(NAME CanisAssetBrowserTests COMMAND CanisAssetBrowserTests)
-    add_executable(CanisSceneTabsTests tests/SceneTabsTests.cpp)
-    if(CANIS_ENABLE_MCP)
-        target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)
+    if(CANIS_ENABLE_EDITOR)
+        add_executable(CanisSceneTabsTests tests/SceneTabsTests.cpp)
+        if(CANIS_ENABLE_MCP)
+            target_compile_definitions(CanisSceneTabsTests PRIVATE CANIS_MCP_TESTING=1)
+        endif()
+        target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static stb)
+        add_test(NAME CanisBatchHistoryTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
+            "${PROJECT_SOURCE_DIR}/project/assets/shaders" --batch-only)
+        add_test(NAME CanisPrefabFramingTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
+            "${PROJECT_SOURCE_DIR}/project/assets/shaders" --framing-only)
+        add_test(NAME CanisSceneTabsTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
+            "${PROJECT_SOURCE_DIR}/project/assets/shaders")
     endif()
-    target_link_libraries(CanisSceneTabsTests PRIVATE CanisEngine imgui imguizmo libglew_static stb)
-    add_test(NAME CanisBatchHistoryTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
-        "${PROJECT_SOURCE_DIR}/project/assets/shaders" --batch-only)
-    add_test(NAME CanisPrefabFramingTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
-        "${PROJECT_SOURCE_DIR}/project/assets/shaders" --framing-only)
-    add_test(NAME CanisSceneTabsTests COMMAND ${_canis_editor_test_runner} $<TARGET_FILE:CanisSceneTabsTests>
-        "${PROJECT_SOURCE_DIR}/project/assets/shaders")
 endif()
 
 target_compile_definitions(${CANIS_ENGINE_LIB} PUBLIC CANIS_CSHARP=$<BOOL:${CANIS_ENABLE_CSHARP}>)
