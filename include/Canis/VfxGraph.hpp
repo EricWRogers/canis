@@ -12,6 +12,13 @@ struct VfxVertex {
     Color tint;
     float softness;
 };
+struct VfxSpatialParticle {
+    Color centerRadius, tint, shape, optical;
+    Color effects{0};
+};
+struct VfxSpatialBatch {
+    const std::vector<VfxSpatialParticle> &projectors, &rocks, &gels, &drops;
+};
 struct VfxLighting {
     unsigned int depth = 0; // Copy of opaque depth for the current viewport.
     Vector3 sunDirection{-.4f, -1, -.25f}, sunColor{1, 1, 1};
@@ -25,14 +32,17 @@ class VfxSystem {
     std::unique_ptr<State> data;
 
   public:
-    // Camera-space vertices are valid only during the callback. Depth-dependent
-    // scenes return false so callers can render the complete effect in GL.
+    // Batch storage is borrowed until the visitor returns. Projectors and
+    // surfaces stay in effect space, billboards are already in camera space.
+    using SpatialVisitor = std::function<void(const VfxSpatialBatch &)>;
     using ParticleVisitor = std::function<void(const std::vector<VfxVertex> &, unsigned,
                                               const std::vector<unsigned char> &)>;
+    bool VisitPreview(const Matrix4 &, const SpatialVisitor &, const ParticleVisitor &,
+                      const Matrix4 &model = Matrix4(1)) const;
     bool VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const;
   private:
     bool DrawInternal(const Matrix4 &, const Matrix4 &, const Matrix4 &, const VfxLighting &,
-                      const ParticleVisitor *) const;
+                      const ParticleVisitor *, const SpatialVisitor * = nullptr) const;
   public:
     VfxSystem();
     ~VfxSystem();
@@ -43,6 +53,7 @@ class VfxSystem {
     void Trigger(const std::string &emitter, Vector3 at = {});
     std::string Stats() const;
     bool NeedsDepth() const;
+    float ElapsedSeconds() const;
     float PreviewScale() const;
     Vector3 PreviewRoom() const;
     void Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model = Matrix4(1),
@@ -50,6 +61,8 @@ class VfxSystem {
 };
 // Owned offscreen target shared by editor, catalog inspector and preview RPC.
 class VfxPreview {
+    struct Native;
+    std::shared_ptr<Native> native;
     unsigned int fbo = 0, color = 0, depth = 0, copy = 0;
     int width = 0, height = 0;
   public:
@@ -59,6 +72,8 @@ class VfxPreview {
     ~VfxPreview();
     unsigned int Render(const VfxSystem &system, int w, int h, const Matrix4 &projection,
                         const Matrix4 &view, float lightAngle = -.8f, float intensity = 1.f);
+    uintptr_t RenderNative(const VfxSystem &, int width, int height, const Matrix4 &projection,
+                           const Matrix4 &view, float lightAngle = -.8f, float intensity = 1.f);
     unsigned int Framebuffer() const { return fbo; }
 };
 std::string VfxPreset(const std::string &name);

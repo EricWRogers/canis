@@ -1,3 +1,4 @@
+#include "../../GraphicsBackend.hpp"
 #include <Canis/VfxPlayer.hpp>
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
@@ -27,6 +28,8 @@
 #if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
 #include "EditorGPU.hpp"
 #include "EditorViewport.hpp"
+#include "ParticlePreview.hpp"
+#include "../../EditorSurfaces.hpp"
 #endif
 #include <Canis/Scene.hpp>
 #include <Canis/Shader.hpp>
@@ -47,6 +50,31 @@
 
 namespace Canis
 {
+    static std::vector<TrailVertex> GatherTrails(entt::registry &registry, const Matrix4 &view,
+                                                 Vector3 cameraPosition)
+    {
+        std::vector<TrailVertex> vertices;
+        for (auto [handle, trail, transform] : registry.view<TrailRenderer, Transform>().each())
+        {
+            if (!transform.IsActiveInHierarchy()) continue;
+            auto mesh = BuildTrailMesh(trail, cameraPosition);
+            vertices.insert(vertices.end(), mesh.begin(), mesh.end());
+        }
+        if (vertices.empty()) return {};
+        // Sort transparent triangles for this eye without writing to scene depth.
+        std::vector<size_t> order(vertices.size()/3);
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        auto depth = [&](size_t i) {
+            auto center = (vertices[i*3].position + vertices[i*3+1].position + vertices[i*3+2].position)/3.f;
+            return (view * Vector4(center,1)).z;
+        };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth(a) < depth(b); });
+        std::vector<TrailVertex> sorted;
+        sorted.reserve(vertices.size());
+        for (size_t i : order) sorted.insert(sorted.end(), vertices.begin()+i*3, vertices.begin()+i*3+3);
+        return sorted;
+    }
+
     namespace
     {
         static const float kSkyboxVertices[] = {
@@ -806,6 +834,7 @@ namespace Canis
 
         m_shader = shader;
 
+        if (GraphicsBackend::webGPUOnly) return;
         int skyboxShaderId = AssetManager::LoadShader("assets/shaders/skybox");
         Shader *skyboxShader = AssetManager::Get<ShaderAsset>(skyboxShaderId)->GetShader();
         if (!skyboxShader->IsLinked())
@@ -1767,6 +1796,7 @@ void main()
             GLint active=0, textures[6]{}, samplers[6]{}, arrays[6]{}, lightingBuffer=0, lightingSampler=0;
             int slots=6;
             ProbeBindingScope() {
+                if (GraphicsBackend::webGPUOnly) return;
 #if !defined(__EMSCRIPTEN__)
                 if(GLEW_VERSION_4_0 || GLEW_ARB_texture_cube_map_array)slots=1;
 #endif
@@ -1785,6 +1815,7 @@ void main()
                 glActiveTexture(active);
             }
             ~ProbeBindingScope() {
+                if (GraphicsBackend::webGPUOnly) return;
                 for(int i=0;i<slots;++i) {
                     glActiveTexture(GL_TEXTURE8+i);glBindTexture(GL_TEXTURE_CUBE_MAP,textures[i]);
 #if !defined(__EMSCRIPTEN__)
@@ -1801,7 +1832,7 @@ void main()
         if(!m_capturingProbe)UpdateLightingProbes(_registry);
         // Smooth magnification and trilinear minification for 3D materials.
         // Samplers leave shared texture objects (including pixel-art UI) unchanged.
-        if (!m_materialSampler)
+        if (!GraphicsBackend::webGPUOnly && !m_materialSampler)
         {
             glGenSamplers(1, &m_materialSampler);
             glSamplerParameteri(m_materialSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -2022,6 +2053,7 @@ void main()
 #if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
 #include "../../EditorGeometry.inl"
 #endif
+        if (GraphicsBackend::webGPUOnly) return;
         const auto lighting=RenderLightingScenario();
         DirectionalLightState directionalLight = GatherDirectionalLight(_registry);
         if (lighting.from && lighting.to) {
@@ -3247,25 +3279,8 @@ void main()
                                         const Matrix4& view, Vector3 cameraPosition)
     {
         RenderMetrics::Scope timing("Trails");
-        std::vector<TrailVertex> vertices;
-        for (auto [handle, trail, transform] : registry.view<TrailRenderer, Transform>().each())
-        {
-            if (!transform.IsActiveInHierarchy()) continue;
-            auto mesh = BuildTrailMesh(trail, cameraPosition);
-            vertices.insert(vertices.end(), mesh.begin(), mesh.end());
-        }
-        if (vertices.empty()) return;
-        // Sort transparent triangles for this eye without writing to scene depth.
-        std::vector<size_t> order(vertices.size()/3);
-        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-        auto depth = [&](size_t i) {
-            auto center = (vertices[i*3].position + vertices[i*3+1].position + vertices[i*3+2].position)/3.f;
-            return (view * Vector4(center,1)).z;
-        };
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth(a) < depth(b); });
-        std::vector<TrailVertex> sorted;
-        sorted.reserve(vertices.size());
-        for (size_t i : order) sorted.insert(sorted.end(), vertices.begin()+i*3, vertices.begin()+i*3+3);
+        auto sorted = GatherTrails(registry, view, cameraPosition);
+        if (sorted.empty()) return;
         if (!m_trailShader)
         {
             auto id = AssetManager::LoadShader("assets/shaders/trail");

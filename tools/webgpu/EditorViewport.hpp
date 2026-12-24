@@ -43,12 +43,20 @@ struct ViewportVertex
     float alpha = 1;
     float uv[2]{}, normal[3]{}, surface[4]{.5f, .5f, 0, 0};
     float emission[3]{}, normalScale = 0;
+    float object[4]{}; // Local position and one-based surface program index.
+    float weatherSurface = 0;
+    float basis[3][3]{}; // Model axes for local-to-world graph nodes.
     float baked[4]{}; // Linear irradiance. Alpha marks an active bake, including black.
 };
 struct ViewportLight
 {
     float positionRange[4], colorIntensity[4], directionOuter[4], cone[4];
 };
+struct ViewportProbe
+{
+    float position[4], extent[4], params[4], sh[9][4];
+};
+std::shared_ptr<MaterialImage> uploadProbes(WGPUDevice, unsigned count, const uint16_t *mips);
 struct ViewportCamera
 {
     float vp[16], eyeSpacing[4], light[4], sun[4], ambient[4];
@@ -56,6 +64,10 @@ struct ViewportCamera
     uint32_t lightCount, cascades, shadowSize;
     float softness, viewDepth[4], ranges[4], scale[4];
     ViewportLight lights[32];
+    float viewport[4], probeInfo[4];
+    ViewportProbe probes[6];
+    float weather[4];
+    float inverseProjection[16];
     float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
 };
 struct ViewportFrame
@@ -66,25 +78,32 @@ struct ViewportFrame
     const uint8_t *cloudNoise = nullptr; // Shared 64³ RG8 volume.
     float inverseProjection[16]{}, inverseView[16]{};
     std::vector<Renderer::PostPass> effects;
+    const char *particleShader = nullptr;
+    std::function<void(Renderer &)> renderParticles;
     std::vector<ViewportVertex> vertices;
     // Opaque indices first, followed by sorted alpha batches. Debug lines
     // occupy the tail of the vertex buffer and never write selection IDs.
     std::vector<uint32_t> indices;
     std::vector<uint32_t> shadowIndices;
     std::vector<Maps> materials;
+    std::vector<std::string> surfaces;
+    std::shared_ptr<MaterialImage> probes;
     struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; };
-    std::vector<AlphaBatch> opaqueParts;
+    std::vector<AlphaBatch> opaqueParts, shadowParts;
     std::vector<AlphaBatch> alpha;
-    uint32_t depthLineVertices = 0, overlayVertices = 0;
+    uint32_t trailVertices = 0, depthLineVertices = 0, overlayVertices = 0;
 };
 // The two cameras can be visible simultaneously. Their images and ID buffers
 // must stay independent until ImGui submits all panels.
 class EditorViewport
 {
-    std::unique_ptr<Renderer> post;
+    std::unique_ptr<Renderer> post, overlay, particles;
+    std::string postFunctions;
+    bool postValid = true;
+    WGPUBuffer spriteData{}, quadIndices{};
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Trails, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, PassCount };
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
@@ -95,10 +114,17 @@ class EditorViewport
     uint32_t mapSize{}, layers{};
     void prepareShadows(uint32_t size, uint32_t count);
     void releaseShadows();
+    bool needsColor = false, needsDepth = false, vertexTextures = false;
+    WGPUTexture sceneColor{}, sceneDepth{};
+    WGPUTextureView sceneColorView{}, sceneDepthView{};
     WGPUTexture color{}, depth{}, ids{};
     WGPUTextureView colorView{}, depthView{}, idView{};
     uint32_t width{}, height{};
     void init(WGPUDevice);
+    std::shared_ptr<MaterialImage> probes, emptyProbes;
+    std::vector<std::string> programs;
+    bool valid = false;
+    bool buildPipelines(const std::vector<std::string> &sources);
     void resize(uint32_t, uint32_t);
     void releaseTargets();
     void submit(WGPUCommandEncoder);
@@ -110,8 +136,18 @@ class EditorViewport
     EditorViewport &operator=(const EditorViewport &) = delete;
     ~EditorViewport();
     uint64_t draw(WGPUDevice, uint32_t, uint32_t, const ViewportFrame &);
+    void sprites(const std::vector<Sprite> &, const std::vector<uint32_t> &,
+                 const std::vector<std::shared_ptr<MaterialImage>> &, bool);
+    std::vector<uint16_t> readRadiance();
     uint32_t pick(uint32_t x, uint32_t y);
 };
 uint64_t drawViewport(bool scene, uint32_t width, uint32_t height, const ViewportFrame &frame);
+void drawEditorSprites(bool scene, const std::vector<Sprite> &, const std::vector<uint32_t> &,
+                       const std::vector<std::shared_ptr<MaterialImage>> &, bool depth);
+// Engine-owned images are resolved without a framebuffer readback.
+std::shared_ptr<MaterialImage> spriteImage(unsigned id);
+unsigned uploadSpriteImage(unsigned w, unsigned h, const uint8_t *pixels);
+void releaseSpriteImage(unsigned id);
+void clearSpriteImages();
 uint32_t pickViewport(uint32_t x, uint32_t y);
 } // namespace Canis::WebGPU

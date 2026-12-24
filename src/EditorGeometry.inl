@@ -1,16 +1,26 @@
 // Geometry inspection uses the renderer's live camera, LOD selection and
 // hierarchical transforms. Decline the whole view if a pose would be lost.
-if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
+if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && !m_stereoFrame && WebGPU::editorActive())
 {
     auto *request = _registry.ctx().find<SceneGrid>();
     if (request && request->requested)
     {
         const bool materials = request->mode == SceneGrid::Mode::Materials;
+        unsigned programCount = 0, probeCount = 0, painted = 0, plants = 0;
         bool hasSky = false, hasClouds = false;
         size_t effectCount = 0;
         unsigned localLights = 0, cascades = 0;
         auto renderGeometry = [&]() -> uint64_t {
             WebGPU::ViewportFrame frame;
+            frame.camera.viewport[0] = float(window->GetScreenWidth());
+            frame.camera.viewport[1] = float(window->GetScreenHeight());
+            frame.camera.viewport[2] = float(Time::TimeSinceLaunch()) / 1000.f;
+            auto wetness = scene->GetSurfaceWetnessSettings();
+            wetness.Sanitize();
+            frame.camera.weather[0] = wetness.enabled ? wetness.amount : -1.f;
+            frame.camera.weather[1] = wetness.dryRoughness;
+            frame.camera.weather[2] = wetness.wetRoughness;
+            frame.camera.weather[3] = wetness.darkening;
             const auto vp = projection * view;
             auto ambient = scene->GetEnvironmentAmbientLight() * scene->GetEnvironmentAmbientLightIntensity();
             const auto background = window->GetClearColor();
@@ -48,6 +58,44 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     sun.color = glm::mix(Vector3(a.sunColor), Vector3(b.sunColor), blend);
                     sun.intensity = glm::mix(a.sunEnabled ? a.sunIntensity : 0.f, b.sunEnabled ? b.sunIntensity : 0.f, blend);
                     sun.enabled = sun.intensity > 0;
+                }
+                if (!m_capturingProbe && !m_inspectionProbePixels.empty() && !m_inspectionProbes)
+                {
+                    m_inspectionProbes = WebGPU::makeProbes(m_inspectionProbePixels);
+                    if (!m_inspectionProbes) return 0;
+                    std::vector<float>().swap(m_inspectionProbePixels);
+                }
+                if (!m_capturingProbe && m_inspectionProbes)
+                {
+                    const auto count = m_probeSettings.size();
+                    const auto &sh = lighting.from ? m_scenarioProbeIrradiance : m_probeIrradiance;
+                    auto offset = [&](const LightingScenario *s) -> size_t {
+                        if (!s) return 0;
+                        auto it = std::find(m_scenarioProbeIds.begin(),m_scenarioProbeIds.end(),s->id);
+                        return size_t(it-m_scenarioProbeIds.begin())*count;
+                    };
+                    const auto a = offset(lighting.from), b = offset(lighting.to);
+                    if (count > 6 || std::max(a,b)+count > sh.size()) return 0;
+                    frame.probes = m_inspectionProbes;
+                    camera.probeInfo[0] = float(count);
+                    camera.probeInfo[1] = float(a);
+                    camera.probeInfo[2] = float(b);
+                    camera.probeInfo[3] = blend;
+                    for (size_t i=0; i<count; ++i)
+                    {
+                        auto &out = camera.probes[i];
+                        const auto &p = m_probeSettings[i];
+                        out.params[0] = p.blendDistance;
+                        out.params[1] = p.diffuseIntensity;
+                        out.params[2] = scene->GetEnvironmentReflectionsEnabled() ? p.specularIntensity : 0;
+                        for (int c=0; c<3; ++c)
+                        {
+                            out.position[c] = p.position[c];
+                            out.extent[c] = p.halfExtents[c];
+                            for (int j=0; j<9; ++j)
+                                out.sh[j][c] = glm::mix(sh[a+i][j][c],sh[b+i][j][c],blend);
+                        }
+                    }
                 }
                 auto clouds = scene->GetCloudVolumeSettings();
                 clouds.Sanitize();
@@ -161,7 +209,10 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             }
             frame.camera.eyeSpacing[3] = request->scenePass ? request->spacing : 0.0f;
             frame.camera.light[3] = request->normals ? 1.f : 0.f;
-            if (!request->normals && GetGraphicsSettings().postEffects && uint64_t(scene->GetEnvironmentPostProcessUUID()))
+            const auto inverseProjection = glm::inverse(projection);
+            for (int i=0; i<16; ++i)
+                frame.camera.inverseProjection[i] = inverseProjection[i/4][i%4];
+            if (!m_capturingProbe && !request->normals && GetGraphicsSettings().postEffects && uint64_t(scene->GetEnvironmentPostProcessUUID()))
             {
                 const auto path = AssetManager::GetPath(scene->GetEnvironmentPostProcessUUID());
                 if (path == "Path was not found in AssetLibrary") return 0;
@@ -184,7 +235,16 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     else if (pass.shaderPath == "assets/shaders/postprocess_bloom") stage.effect = Effect::Bloom;
                     else if (pass.shaderPath == "assets/shaders/postprocess_color_correction") stage.effect = Effect::Correction;
                     else if (pass.shaderPath == "assets/shaders/postprocess_distance_fog") stage.effect = Effect::Fog;
-                    else return 0;
+                    else
+                    {
+                        stage.effect = Effect::Custom;
+                        stage.body = WebGPU::postBody(pass.shaderPath);
+                        if (stage.body.empty())
+                        {
+                            if (GraphicsBackend::webGPUOnly) continue;
+                            return 0;
+                        }
+                    }
                     stage.settings = {{pass.exposure, pass.contrast, pass.saturation},
                                       {pass.bloomThreshold, pass.bloomIntensity},
                                       {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength},
@@ -265,131 +325,206 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                 // Bare terrain has white vertices and no albedo. Mid-gray keeps
                 // slopes legible under the scene's sun and bloom in Solid.
                 const bool bareTerrain = _registry.try_get<Terrain>(handle) && !material;
-                const auto basis = glm::mat3(matrix);
-                const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
-                    ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
-                for (const auto &part : primitives)
-                {
-                    if (part.indices.empty()) continue;
-                    if (frame.vertices.size() + part.vertices.size() > 4000000 ||
-                        indexCount + part.indices.size() > 16000000)
-                        return 0;
-                    auto tint = LODColor(handle, model.color) * part.baseColor;
-                    if (bareTerrain)
-                        tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
-                    const MaterialAsset *surface = nullptr;
-                    if (material)
+                TerrainAsset *paint = nullptr;
+                if (materials)
+                    if (const auto *terrain = _registry.try_get<Terrain>(handle))
                     {
-                        tint *= material->color;
-                        auto id = material->materialId;
-                        const auto slot = part.materialSlot;
-                        if (slot >= 0 && size_t(slot) < material->materialIds.size() && material->materialIds[slot] >= 0)
-                            id = material->materialIds[slot];
-                        if (id >= 0)
-                            surface = AssetManager::GetMaterial(id);
-                        if (surface)
-                            tint *= surface->color;
+                        auto *data = AssetManager::GetTerrain(AssetManager::ResolvePath(terrain->terrain));
+                        if (data && std::any_of(std::begin(data->layers),std::end(data->layers),
+                            [](const auto &layer){return !layer.texturePath.empty();})) paint = data;
                     }
-                    const auto first = static_cast<uint32_t>(frame.vertices.size());
-                    bool blend = false;
-                    uint32_t mapIndex = 0;
-                    float normalScale = 0;
-                    Vector3 emission(0);
-                    if (materials)
+                auto appendParts = [&](const auto &parts, const Matrix4 &matrix, bool plant) -> bool {
+                    const auto basis = glm::mat3(matrix);
+                    const auto normals = materials && std::abs(glm::determinant(basis)) > 1e-8f
+                        ? glm::transpose(glm::inverse(basis)) : glm::mat3(1.f);
+                    for (const auto &part : parts)
                     {
-                        const int maps[] = {
-                            surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
-                            surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
-                            surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
-                            surface ? surface->metallicId : -1,
-                            surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
-                        };
-                        mapIndex = uint32_t(frame.materials.size());
-                        auto &images = frame.materials.emplace_back();
-                        for (size_t m = 0; m < images.size(); ++m)
+                        if (part.indices.empty()) continue;
+                        if (frame.vertices.size() + part.vertices.size() > 4000000 ||
+                            indexCount + part.indices.size() > 16000000)
+                            return false;
+                        auto tint = LODColor(handle, model.color) * part.baseColor;
+                        if (bareTerrain && !paint && !plant)
+                            tint *= Color(0.42f, 0.42f, 0.42f, 1.0f);
+                        const MaterialAsset *surface = nullptr;
+                        if (material)
                         {
-                            if (maps[m] < 0) continue;
-                            auto *asset = AssetManager::GetTexture(maps[m]);
-                            if (!asset || !(images[m] = asset->GetInspectionImage())) return 0;
+                            tint *= material->color;
+                            auto id = material->materialId;
+                            const auto slot = part.materialSlot;
+                            if (slot >= 0 && size_t(slot) < material->materialIds.size() && material->materialIds[slot] >= 0)
+                                id = material->materialIds[slot];
+                            if (id >= 0)
+                                surface = AssetManager::GetMaterial(id);
+                            if (surface)
+                                tint *= surface->color;
                         }
-                        blend = images[0] && images[0]->translucent;
-                        if (images[1]) normalScale = surface ? surface->normalScale : 1.f;
-                        emission = part.emissionFactor;
-                        if (surface && surface->emissionIntensity > 0)
-                            emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
-                                       * surface->emissionIntensity;
-                    }
-                    // Baked meshes store linear light in COLOR_0 instead of pigment.
-                    // Match the authored renderer's fallback when a channel is missing.
-                    const bool baked = useBakes && part.bakedLighting;
-                    auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
-                        if (!baked || !scenario) return nullptr;
-                        const auto it = part.lightingScenarios.find(scenario->id);
-                        if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
-                            return nullptr;
-                        return it->second.data();
-                    };
-                    const auto *from = channel(lighting.from);
-                    const auto *to = channel(lighting.to);
-                    const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
-                    for (size_t i = 0; i < part.vertices.size(); ++i)
-                    {
-                        const auto &v = part.vertices[i];
-                        const auto world = matrix * Vector4(v.position, 1);
-                        const auto color = materials && part.bakedLighting ? tint : tint * v.color;
-                        const float alpha = std::clamp(color.a, 0.f, 1.f);
-                        blend |= alpha < .999f;
-                        frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
-                                                  uint32_t(index + 1), alpha});
+                        const auto first = static_cast<uint32_t>(frame.vertices.size());
+                        bool blend = false;
+                        uint32_t mapIndex = 0;
+                        float program = 0;
+                        float normalScale = 0;
+                        Vector3 emission(0);
                         if (materials)
                         {
-                            auto &vertex = frame.vertices.back();
-                            const auto n = normals * v.normal;
-                            vertex.uv[0] = v.uv.x;
-                            vertex.uv[1] = v.uv.y;
-                            for (int c = 0; c < 3; ++c)
+                            int maps[] = {
+                                surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
+                                surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
+                                surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
+                                surface ? surface->metallicId : -1,
+                                surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
+                            };
+                            if (surface && surface->shaderId >= 0)
                             {
-                                vertex.normal[c] = n[c];
-                                vertex.emission[c] = emission[c];
+                                const auto &code = WebGPU::surfaceCode(*surface);
+                                if (!code.supported) return false;
+                                if (!code.body.empty())
+                                {
+                                    program = WebGPU::registerSurface(frame,code.body);
+                                    blend = code.body.find("sgSceneColor(") != std::string::npos ||
+                                            code.body.find("sgSceneDepthDifference(") != std::string::npos;
+                                    const auto *shader = AssetManager::Get<ShaderAsset>(surface->shaderId);
+                                    if (shader && shader->IsShaderGraph())
+                                    {
+                                        // The graph loader marks an unconnected alpha output as instancing-safe.
+                                        blend |= !shader->SupportsGraphInstancing();
+                                        std::copy(code.textures.begin(),code.textures.end(),maps);
+                                    }
+                                }
                             }
-                            if (baked)
+                            mapIndex = uint32_t(frame.materials.size());
+                            auto &images = frame.materials.emplace_back();
+                            for (size_t m = 0; m < images.size(); ++m)
                             {
-                                const auto light = from && to ? glm::mix(from[i], to[i], mix) : Vector3(v.color);
-                                for (int c = 0; c < 3; ++c) vertex.baked[c] = light[c];
-                                vertex.baked[3] = 1.f;
+                                if (maps[m] < 0) continue;
+                                auto *asset = AssetManager::GetTexture(maps[m]);
+                                if (!asset || !(images[m] = asset->GetInspectionImage())) return false;
                             }
-                            vertex.normalScale = normalScale;
-                            if (surface)
+                            if (paint && !plant && !program)
                             {
-                                vertex.surface[0] = surface->roughnessValue;
-                                vertex.surface[1] = surface->specularValue;
-                                vertex.surface[2] = surface->metallicValue;
-                                vertex.surface[3] = float(std::clamp(surface->roughnessChannel, 0, 3));
+                                images = {};
+                                images[0] = paint->GetInspectionSplatmap();
+                                if (!images[0]) return false;
+                                for (int l=0; l<4; ++l)
+                                {
+                                    const auto &path = paint->layers[l].texturePath;
+                                    if (path.empty()) continue;
+                                    auto *texture = AssetManager::GetTexture(path);
+                                    if (!texture || !(images[l+1]=texture->GetInspectionImage())) return false;
+                                }
+                                program = -1;
+                                ++painted;
+                            }
+                            blend |= !program && images[0] && images[0]->translucent;
+                            if (!program && images[1]) normalScale = surface ? surface->normalScale : 1.f;
+                            emission = part.emissionFactor;
+                            if (surface && surface->emissionIntensity > 0)
+                                emission = glm::pow(glm::max(Vector3(surface->emissionColor), Vector3(0)), Vector3(2.2f))
+                                           * surface->emissionIntensity;
+                        }
+                        // Baked meshes store linear light in COLOR_0 instead of pigment.
+                        // Match the authored renderer's fallback when a channel is missing.
+                        const bool baked = useBakes && part.bakedLighting;
+                        auto channel = [&](const LightingScenario *scenario) -> const Vector3 * {
+                            if (!baked || !scenario) return nullptr;
+                            const auto it = part.lightingScenarios.find(scenario->id);
+                            if (it == part.lightingScenarios.end() || it->second.size() != part.vertices.size())
+                                return nullptr;
+                            return it->second.data();
+                        };
+                        const auto *from = channel(lighting.from);
+                        const auto *to = channel(lighting.to);
+                        const float mix = glm::clamp(lighting.blend, 0.f, 1.f);
+                        for (size_t i = 0; i < part.vertices.size(); ++i)
+                        {
+                            const auto &v = part.vertices[i];
+                            const auto world = matrix * Vector4(v.position, 1);
+                            const auto color = materials && part.bakedLighting ? tint : tint * v.color;
+                            const float alpha = std::clamp(color.a, 0.f, 1.f);
+                            blend |= alpha < .999f;
+                            frame.vertices.push_back({{world.x, world.y, world.z}, {color.r, color.g, color.b},
+                                                      uint32_t(index + 1), alpha});
+                            if (materials)
+                            {
+                                auto &vertex = frame.vertices.back();
+                                const auto n = normals * v.normal;
+                                vertex.weatherSurface = model.weatherSurface ? 1.f : 0.f;
+                                vertex.object[3] = program;
+                                if (program > 0)
+                                    for (int axis=0; axis<3; ++axis)
+                                        for (int c=0; c<3; ++c) vertex.basis[axis][c] = matrix[axis][c];
+                                for (int c=0; c<3; ++c) vertex.object[c] = v.position[c];
+                                vertex.uv[0] = v.uv.x;
+                                vertex.uv[1] = v.uv.y;
+                                for (int c = 0; c < 3; ++c)
+                                {
+                                    vertex.normal[c] = n[c];
+                                    vertex.emission[c] = emission[c];
+                                }
+                                if (baked)
+                                {
+                                    const auto light = from && to ? glm::mix(from[i], to[i], mix) : Vector3(v.color);
+                                    for (int c = 0; c < 3; ++c) vertex.baked[c] = light[c];
+                                    vertex.baked[3] = 1.f;
+                                }
+                                vertex.normalScale = normalScale;
+                                if (surface)
+                                {
+                                    vertex.surface[0] = surface->roughnessValue;
+                                    vertex.surface[1] = surface->specularValue;
+                                    vertex.surface[2] = surface->metallicValue;
+                                    vertex.surface[3] = float(std::clamp(surface->roughnessChannel, 0, 3));
+                                }
                             }
                         }
+                        auto *destination = &frame.indices;
+                        if (blend)
+                        {
+                            const auto delta = Vector3(matrix[3]) - cameraPosition;
+                            translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
+                                                   surface && surface->transparentDepthWrite, mapIndex, {}});
+                            destination = &translucent.back().indices;
+                            destination->reserve(part.indices.size());
+                        }
+                        else if (materials)
+                        {
+                            frame.opaqueParts.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()),
+                                                         true, mapIndex});
+                        }
+                        if (cascades && model.castShadow && !blend && materials)
+                            frame.shadowParts.push_back({uint32_t(frame.shadowIndices.size()),
+                                                         uint32_t(part.indices.size()), true, mapIndex});
+                        indexCount += part.indices.size();
+                        for (auto i : part.indices)
+                        {
+                            if (i >= part.vertices.size()) return false;
+                            destination->push_back(first + i);
+                            if (cascades && model.castShadow && !blend)
+                                frame.shadowIndices.push_back(first + i);
+                        }
                     }
-                    auto *destination = &frame.indices;
-                    if (blend)
-                    {
-                        const auto delta = Vector3(matrix[3]) - cameraPosition;
-                        translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                               surface && surface->transparentDepthWrite, mapIndex, {}});
-                        destination = &translucent.back().indices;
-                        destination->reserve(part.indices.size());
-                    }
-                    else if (materials)
-                    {
-                        frame.opaqueParts.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()),
-                                                     true, mapIndex});
-                    }
-                    indexCount += part.indices.size();
-                    for (auto i : part.indices)
-                    {
-                        if (i >= part.vertices.size()) return 0;
-                        destination->push_back(first + i);
-                        if (cascades && model.castShadow && !blend)
-                            frame.shadowIndices.push_back(first + i);
-                    }
+                    return true;
+                };
+                if (!appendParts(primitives, matrix, false)) return 0;
+                if (auto *stream = _registry.try_get<TerrainStream>(handle); stream && !m_capturingProbe)
+                {
+                    VisibilityView visibility{};
+                    visibility.count = 1;
+                    visibility.eye[0] = cameraPosition;
+                    visibility.clip[0] = vp;
+                    std::vector<ModelAsset::PrimitiveBuild3D> foliage;
+                    auto appendPatch = [&](ModelAsset &mesh, const std::vector<Matrix4> &instances, Vector2 range) {
+                        if (!mesh.ExportInspectionPrimitives(foliage, nullptr, -1, true)) return false;
+                        for (const auto &root : instances)
+                        {
+                            const float distance = glm::distance(cameraPosition, Vector3(root[3]));
+                            if (distance < range.x || distance >= range.y) continue;
+                            if (!appendParts(foliage, root, true)) return false;
+                            ++plants;
+                        }
+                        return true;
+                    };
+                    if (!stream->VisitVisibleFoliage(visibility, appendPatch)) return 0;
                 }
             }
             // Match the authored camera's priority and far-to-near ordering.
@@ -407,7 +542,14 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
             auto lineVertex = [&](const Vector3 &v, const Color &color) {
                 frame.vertices.push_back({{v.x, v.y, v.z}, {color.r, color.g, color.b}, 0, color.a});
             };
-            if (scene->GetShowColliders())
+            if (!m_capturingProbe && !request->normals)
+            {
+                const auto trails = GatherTrails(_registry, view, cameraPosition);
+                if (frame.vertices.size() + trails.size() > 4000000) return 0;
+                frame.trailVertices = uint32_t(trails.size());
+                for (const auto &v : trails) lineVertex(v.position, v.color);
+            }
+            if (!m_capturingProbe && scene->GetShowColliders())
             {
                 const auto lines = CollectColliderLines(_registry);
                 if (frame.vertices.size() + lines.size() > 4000000) return 0;
@@ -429,20 +571,73 @@ if (!m_capturingProbe && !m_stereoFrame && WebGPU::editorActive())
                     frame.overlayVertices += 2;
                 }
             }
+            if (request->probeFrame)
+            {
+                frame.camera.viewport[0] = frame.camera.viewport[1] = frame.camera.cloudSun[3] = 64;
+                frame.camera.viewport[3] = 1; // Linear HDR, before display mapping.
+                frame.camera.weather[0] = 0;
+                frame.clear = {0,0,0,1};
+                *request->probeFrame = std::move(frame);
+                return 0;
+            }
+            if (materials && !_registry.view<VfxPlayer>().empty())
+            {
+                frame.particleShader = CANIS_PARTICLE_SHADER;
+                frame.renderParticles = [&](WebGPU::Renderer &gpu) {
+                    VfxLighting light;
+                    light.sunDirection = sun.direction;
+                    light.sunColor = sun.enabled ? sun.color * sun.intensity : Vector3(0);
+                    light.ambient = Vector3(ambient);
+                    for (unsigned i = 0; i < frame.camera.lightCount && light.count < 4; ++i)
+                    {
+                        const auto &point = frame.camera.lights[i];
+                        if (point.cone[0] > -1.f || point.positionRange[3] <= 0) continue;
+                        auto &out = light.points[light.count++];
+                        out.range = point.positionRange[3];
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            out.position[k] = point.positionRange[k];
+                            out.color[k] = point.colorIntensity[k] * point.colorIntensity[3];
+                        }
+                    }
+                    for (auto [handle,player,transform] : _registry.view<VfxPlayer,Transform>().each())
+                        if (player.playing && player.simulation && transform.IsActiveInHierarchy())
+                            WebGPU::ParticlePreview::draw(gpu, *player.simulation, projection, view,
+                                                          transform.GetModelMatrix(), light, true);
+                };
+            }
+            programCount = unsigned(frame.surfaces.size());
+            probeCount = unsigned(frame.camera.probeInfo[0]);
             effectCount = frame.effects.size();
             return WebGPU::drawViewport(request->scenePass, window->GetScreenWidth(), window->GetScreenHeight(), frame);
         };
         auto &image = request->scenePass ? request->sceneImage : request->gameImage;
+        // Probe capture fills a private frame. Its caller validates the face
+        // and submits it separately, without replacing a panel image.
+        if (request->probeFrame)
+        {
+            renderGeometry();
+            return;
+        }
         image = renderGeometry();
+        if (!image && GraphicsBackend::webGPUOnly)
+        {
+            static bool warned[2]{};
+            if (!warned[request->scenePass])
+                Debug::Warning("WebGPU could not draw the %s viewport. Check shader and asset diagnostics.",
+                               request->scenePass ? "Scene" : "Game");
+            warned[request->scenePass] = true;
+        }
         if (image)
         {
             static bool reported[2]{};
             if (!reported[request->scenePass])
             {
-                Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u sky=%d clouds=%d", request->scenePass ? "Scene" : "Game",
-                           request->normals ? "normals" : materials ? "materials" : "solid", unsigned(effectCount), localLights, cascades, int(hasSky), int(hasClouds));
+                Debug::Log("WebGPU native geometry: %s (%s), effects=%u lights=%u cascades=%u sky=%d clouds=%d programs=%u probes=%u painted=%u plants=%u", request->scenePass ? "Scene" : "Game",
+                           request->normals ? "normals" : materials ? "materials" : "solid", unsigned(effectCount), localLights, cascades, int(hasSky), int(hasClouds), programCount, probeCount, painted, plants);
                 reported[request->scenePass] = true;
             }
+            if (GraphicsBackend::webGPUOnly) return;
             glDisable(GL_CULL_FACE);
             glDisable(GL_BLEND);
             glDisable(GL_DEPTH_TEST);

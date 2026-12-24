@@ -55,8 +55,9 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
     {
         if (!postModule) postModule = loadShader(shader);
         const auto usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-        for (auto &image : postColors)
-            image = view(texture(postWidth, postHeight, colorFormat, usage));
+        postSource = texture(postWidth, postHeight, colorFormat, usage | WGPUTextureUsage_CopySrc);
+        postColors[0] = view(postSource);
+        postColors[1] = view(texture(postWidth, postHeight, colorFormat, usage));
         if (!postDepth) postDepth = view(texture(postWidth, postHeight, WGPUTextureFormat_Depth32Float, usage));
         WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;
         postNearest = own(wgpuDeviceCreateSampler(device, &desc), wgpuSamplerRelease);
@@ -70,7 +71,9 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
             postStages.emplace_back();
         auto &stage = postStages[i];
         auto index = static_cast<unsigned>(passes[i].effect);
-        if (index >= postPipelines.size())
+        const bool custom = passes[i].effect == Effect::Custom;
+        if (custom) index += unsigned(i);
+        if (index >= postPipelines.size() || (!custom && index >= 4))
             throw std::runtime_error("Unknown effect");
         if (!stage.groups[index])
         {
@@ -81,7 +84,8 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
             output.format = colorFormat;
             WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
             fs.module = postModule;
-            fs.entryPoint = str(names[static_cast<unsigned>(passes[i].effect)]);
+            const std::string entry = custom ? "custom" + std::to_string(i) : names[index];
+            fs.entryPoint = str(entry.c_str());
             fs.targetCount = 1;
             fs.targets = &output;
             WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -98,7 +102,7 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
             group.layout = own(wgpuRenderPipelineGetBindGroupLayout(postPipelines[index], 0),
                                wgpuBindGroupLayoutRelease);
             group.entryCount =
-                (passes[i].effect == Effect::Occlusion || passes[i].effect == Effect::Fog) ? 5 : 3;
+                (custom || passes[i].effect == Effect::Occlusion || passes[i].effect == Effect::Fog) ? 5 : 3;
             group.entries = entries;
             stage.groups[index] = own(wgpuDeviceCreateBindGroup(device, &group), wgpuBindGroupRelease);
         }

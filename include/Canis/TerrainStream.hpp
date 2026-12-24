@@ -3,6 +3,7 @@
 #include <Canis/Asset.hpp>
 #include <Canis/TerrainChunks.hpp>
 #include <memory>
+#include <functional>
 
 namespace Canis
 {
@@ -20,6 +21,8 @@ namespace Canis
         };
 
         std::shared_ptr<TerrainFoliage> foliage;
+        using VisitPatch = std::function<bool(ModelAsset&, const std::vector<Matrix4>&, Vector2)>;
+        bool VisitVisibleFoliage(const VisibilityView& view, const VisitPatch& visit);
         void DrawFoliage(Shader& _shader, const VisibilityView& _view, const MaterialAsset* _material);
         TerrainResidency residency;
         std::vector<Tile> tiles;

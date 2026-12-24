@@ -1072,6 +1072,7 @@ result=vec4(c.rgb,c.a*a);})");
 } // namespace
 float VfxSystem::PreviewScale() const { return data->previewScale; }
 Vector3 VfxSystem::PreviewRoom() const { return data->room; }
+float VfxSystem::ElapsedSeconds() const { return float(data->ticks / 60.); }
 bool VfxSystem::NeedsDepth() const { return data->spatial; }
 void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
                      const VfxLighting &lighting) const {
@@ -1080,8 +1081,12 @@ void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matri
 bool VfxSystem::VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const {
     return visitor && !NeedsDepth() && DrawInternal(Matrix4(1), view, Matrix4(1), {}, &visitor);
 }
+bool VfxSystem::VisitPreview(const Matrix4 &view, const SpatialVisitor &stage,
+                             const ParticleVisitor &particles, const Matrix4 &model) const {
+    return stage && particles && DrawInternal(Matrix4(1), view, model, {}, &particles, &stage);
+}
 bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
-                             const VfxLighting &lighting, const ParticleVisitor *visitor) const {
+                             const VfxLighting &lighting, const ParticleVisitor *visitor, const SpatialVisitor *stage) const {
     if (!visitor && data->particles.empty())
         return true;
     static thread_local std::vector<VfxVertex> batch;
@@ -1126,14 +1131,14 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
                 C motion = ice ? C(e.rotation + p.angle, 0, 0, 0) : C(p.v, e.spill);
                 (rock ? rocks : (localRadius < .22f && !ice && !wave ? drops : gels))
                     .push_back({C(p.p, localRadius), c, shape, motion, e.effects});
-                if (rock && e.spill > 0 && lighting.depth) {
+                if (rock && e.spill > 0 && (lighting.depth || stage)) {
                     // Ground spill uses the same depth reconstruction as projected decals.
                     C light = C(V(c) * e.heat * e.spill, c.a);
                     spatial.push_back({C(p.p, localRadius * 4.f), light,
                         C(localRadius * 1.6f, 1, 0, -2), C(.1f, 0, 0, 0)});
                 }
             } else if (e.renderer == "decal") {
-                if (lighting.depth)
+                if (lighting.depth || stage)
                     spatial.push_back({C(p.p, localRadius), c,
                         C(e.projectionDepth, e.aspect, e.rotation + p.age * e.spin + p.angle, float(e.sprite)),
                         C(e.normalCutoff, float(p.wall), std::min(e.dripLength, p.age * e.dripSpeed), 0)});
@@ -1274,7 +1279,9 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
         if (!data->emitters[p.emitter].alpha)
             emit(p);
     if (visitor) {
-        if (!rocks.empty() || !gels.empty() || !drops.empty() || !spatial.empty())
+        if (stage)
+            (*stage)({spatial, rocks, gels, drops});
+        else if (!rocks.empty() || !gels.empty() || !drops.empty() || !spatial.empty())
             return false;
         (*visitor)(batch, translucent, data->atlas);
         return true;

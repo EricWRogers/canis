@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <iostream>
 #include <stdexcept>
 namespace Canis::WebGPU
 {
@@ -12,18 +13,49 @@ constexpr char shader[] = R"WGSL(
 struct LocalLight {
     positionRange:vec4f, colorIntensity:vec4f, directionOuter:vec4f, cone:vec4f,
 }
+struct Probe { position:vec4f, extent:vec4f, params:vec4f, sh:array<vec4f,9> }
 struct Camera {
     vp:mat4x4f, eyeSpacing:vec4f, light:vec4f, sun:vec4f, ambient:vec4f,
     shadowVP:array<mat4x4f,2>,
     lightCount:u32, cascades:u32, shadowSize:u32, softness:f32,
     viewDepth:vec4f, ranges:vec4f, scale:vec4f,
     lights:array<LocalLight,32>,
-    skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
+    viewport:vec4f, probeInfo:vec4f, probes:array<Probe,6>,
+    weather:vec4f, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
-@vertex fn shadow(@location(0) position:vec3f, @builtin(instance_index) layer:u32)->@builtin(position) vec4f {
-    let p = camera.shadowVP[layer] * vec4f(position,1);
+@group(0) @binding(2) var probeMaps:texture_cube_array<f32>;
+@group(0) @binding(3) var probeSampler:sampler;
+// One layout across all graphs in a frame, including the shadow pass.
+fn sgVertexSample(slot:u32, uv:vec2f)->vec4f {
+    switch slot {
+        case 0u: { return textureSampleLevel(baseMap,baseSampler,uv,0.); }
+        case 1u: { return textureSampleLevel(normalMap,normalSampler,uv,0.); }
+        case 2u: { return textureSampleLevel(specularMap,specularSampler,uv,0.); }
+        case 3u: { return textureSampleLevel(roughnessMap,roughnessSampler,uv,0.); }
+        case 4u: { return textureSampleLevel(metalMap,metalSampler,uv,0.); }
+        default: { return textureSampleLevel(glowMap,glowSampler,uv,0.); }
+    }
+}
+struct Pose { position:vec3f, normal:vec3f }
+fn deform(p:vec3f,normal:vec3f,vertexUV:vec2f,object:vec4f,x:vec3f,y:vec3f,z:vec3f)->Pose {
+    let sgPosition=object.xyz;
+    let sgWorldPos=vec4f(p,1);
+    let sgWorldNormal=normalize(normal);
+    let origin=p-mat3x3f(x,y,z)*sgPosition;
+    let sgModel=mat4x4f(vec4f(x,0),vec4f(y,0),vec4f(z,0),vec4f(origin,1));
+    let TIME=camera.viewport.z;
+    let cameraPosition=camera.eyeSpacing.xyz;
+    let ambientLightLinear=camera.ambient.xyz;
+    // CANIS_VERTEX_CASES
+    return Pose(p,normal);
+}
+@vertex fn shadow(@location(0) position:vec3f, @builtin(instance_index) layer:u32,
+                  @location(4) uv:vec2f,@location(5) normal:vec3f,@location(9) object:vec4f,
+                  @location(10) x:vec3f,@location(11) y:vec3f,@location(12) z:vec3f)->@builtin(position) vec4f {
+    let pose=deform(position,normal,uv,object,x,y,z);
+    let p = camera.shadowVP[layer] * vec4f(pose.position,1);
     return vec4f(p.xy,(p.z+p.w)*.5,p.w);
 }
 // Orthographic shadow maps use the same receiver-plane depth correction,
@@ -110,6 +142,9 @@ struct Vertex {
     @location(6) surface:vec4f,
     @location(7) glow:vec4f,
     @location(8) baked:vec4f,
+    @location(9) object:vec4f,
+    @location(10) @interpolate(flat) modelScale:vec2f,
+    @location(11) @interpolate(flat) weatherSurface:f32,
 }
 fn project(world:vec3f) -> vec4f {
     let p = camera.vp * vec4f(world,1);
@@ -117,11 +152,13 @@ fn project(world:vec3f) -> vec4f {
 }
 @vertex fn model(@location(0) p:vec3f,@location(1) color:vec3f,@location(2) id:u32,@location(3) alpha:f32,
                  @location(4) uv:vec2f,@location(5) normal:vec3f,@location(6) surface:vec4f,
-                 @location(7) glow:vec4f,@location(8) baked:vec4f)->Vertex{
-    var clip = project(p);
+                 @location(7) glow:vec4f,@location(8) baked:vec4f,@location(9) object:vec4f,
+                 @location(10) x:vec3f,@location(11) y:vec3f,@location(12) z:vec3f, @location(13) weather:f32)->Vertex{
+    let pose=deform(p,normal,uv,object,x,y,z);
+    var clip = project(pose.position);
     // Line lists have no hardware depth bias. IDs start at one for meshes.
     if (id == 0u) { clip.z -= 0.00001 * clip.w; }
-    return Vertex(clip,p,color,id,alpha,uv,normal,surface,glow,baked);
+    return Vertex(clip,pose.position,color,id,alpha,uv,pose.normal,surface,glow,baked,object,vec2f(length(x),length(y)),weather);
 }
 struct Result { @location(0) color:vec4f, @location(1) id:u32 }
 @group(1) @binding(0) var skyA:texture_cube<f32>;
@@ -190,6 +227,7 @@ fn clouds(background:vec3f,ray:vec3f,pixel:vec2f)->vec3f {
     if (camera.skyMix.w>0.) {
         radiance = clouds(radiance,ray,vec2f(v.clip.x,camera.cloudSun.w-v.clip.y));
     }
+    if (camera.viewport.w > 0.) { return Result(vec4f(radiance,1.),0u); }
     return Result(vec4f(pow(max(radiance,vec3f(0)),vec3f(1./2.2)),1.),0u);
 }
 // Same light modes as CanisDirectLightVisible in DirectLightingGLSL.hpp.
@@ -233,6 +271,9 @@ fn localLighting(v:Vertex,normal:vec3f,view:vec3f,base:vec3f,params:vec3f,materi
 @group(1) @binding(10) var glowMap:texture_2d<f32>;
 @group(1) @binding(11) var glowSampler:sampler;
 
+)WGSL"
+#include "EditorSurface.wgsl.inl"
+R"WGSL(
 fn mappedNormal(v:Vertex)->vec3f {
     let dx = dpdx(v.world);
     let dy = dpdy(v.world);
@@ -256,28 +297,62 @@ fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f
     let shine = pow(max(dot(n,normalize(view+dir)),0.),32.);
     return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
 }
-@fragment fn materialShade(v:Vertex)->Result {
+fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
+    var v = input;
+    v.uv = uvOverride;
     let texel = textureSample(baseMap,baseSampler,v.uv);
-    let base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
-    let n = mappedNormal(v);
+    var base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
+    var n = mappedNormal(v);
     let view = normalize(camera.eyeSpacing.xyz-v.world);
     let sun = -camera.light.xyz;
-    let roughness = textureSample(roughnessMap,roughnessSampler,v.uv)[u32(round(v.surface.w))];
+    let packed = textureSample(roughnessMap,roughnessSampler,v.uv);
+    let roughness = packed[u32(round(v.surface.w))];
+    let ao = select(1.,packed.a,packedAO);
     let spec = textureSample(specularMap,specularSampler,v.uv).r;
     let metal = textureSample(metalMap,metalSampler,v.uv).r;
-    let params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
+    var params = saturate(v.surface.xyz*vec3f(roughness,spec,metal));
+    // Painted terrain uses the six material slots for weights and four
+    // independently filtered layer textures. The fourth weight is not opacity.
+    if (v.object.w < -.5) {
+        let uv = v.uv;
+        let a = textureSample(normalMap,normalSampler,uv).rgb;
+        let b = textureSample(specularMap,specularSampler,uv).rgb;
+        let c = textureSample(roughnessMap,roughnessSampler,uv).rgb;
+        let d = textureSample(metalMap,metalSampler,uv).rgb;
+        let sum = dot(texel,vec4f(1));
+        let weights = select(vec4f(1,0,0,0),texel/max(sum,.0001),sum>.0001);
+        base = pow(max((a*weights.x+b*weights.y+c*weights.z+d*weights.w)*v.color,vec3f(0)),vec3f(2.2));
+        params = saturate(v.surface.xyz);
+    }
     let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,v.uv).rgb,vec3f(2.2));
     let baked = v.baked.w > .5;
     let indirect = select(camera.ambient.xyz, max(v.baked.rgb,vec3f(0)), baked);
-    var lit = base*indirect + emission;
+    if (v.weatherSurface>.5 && camera.weather.x>=0.) {
+        let up = normalize(v.normal);
+        let p = v.world.xz;
+        let patchiness = smoothstep(-.65,.75,sin(p.x*.57+sin(p.y*.39))*cos(p.y*.61));
+        let exposure = mix(.42,.78+.22*patchiness,smoothstep(.15,.85,up.y))*smoothstep(-.60,.05,up.y);
+        let wet = saturate(camera.weather.x)*exposure;
+        n = normalize(mix(n,up,wet*.65));
+        params.x = mix(max(params.x,camera.weather.y),camera.weather.z,wet);
+        base *= 1.-camera.weather.w*wet;
+    }
+    var lit = base*indirect*ao + emission;
     if (directVisible(camera.sun.w, baked)) {
         lit += contribution(n,view,sun,params,base)*camera.sun.xyz*sunlight(v.world,dot(n,sun));
     }
     lit += localLighting(v,n,view,base,params,true);
-    let alpha = v.alpha*texel.a;
+    lit += CanisProbeLighting(v.world,n,view,base,params.x,mix(vec3f(.04*params.y),base,params.z),1.-params.z)*ao;
+    let alpha = v.alpha*select(texel.a,1.,v.object.w < -.5);
     if (alpha <= 0.) { discard; }
+    if (camera.viewport.w > 0.) { return vec4f(lit,alpha); }
     let mapped = saturate((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14));
-    return Result(vec4f(pow(mapped,vec3f(1./2.2)),alpha),v.id);
+    return vec4f(pow(mapped,vec3f(1./2.2)),alpha);
+}
+@fragment fn materialShade(v:Vertex)->Result {
+    let color = surface(v);
+    if (color.a<=0.) {discard;}
+    return Result(vec4f(color.rgb,saturate(color.a)),v.id);
 }
 @fragment fn shade(v:Vertex)->Result{
     let normal = normalize(cross(dpdy(v.world),dpdx(v.world)));
@@ -298,7 +373,7 @@ fn radius()->f32 {return max(64.,abs(camera.eyeSpacing.y)*12.);}
     let corner = vec2f(f32(i & 1u),f32((i>>1u)&1u));
     let xz = camera.eyeSpacing.xz + (corner*2.-1.)*radius();
     let p=vec3f(xz.x,0,xz.y);
-    return Vertex(project(p),p,vec3f(0),0u,1.,vec2f(0),vec3f(0),vec4f(0),vec4f(0),vec4f(0));
+    return Vertex(project(p),p,vec3f(0),0u,1.,vec2f(0),vec3f(0),vec4f(0),vec4f(0),vec4f(0),vec4f(0),vec2f(1),0.);
 }
 fn lines(world:vec2f,w:vec2f,step:f32)->f32{
     let cell=abs(fract(world/step+0.5)-0.5);
@@ -433,6 +508,44 @@ std::shared_ptr<MaterialImage> uploadSky(WGPUDevice device, unsigned side, const
     return uploadEnvironment(device, side, rgba, true);
 }
 
+std::shared_ptr<MaterialImage> uploadProbes(WGPUDevice device, unsigned count, const uint16_t *mips)
+{
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = WGPUTextureFormat_RGBA16Float;
+    desc.dimension = WGPUTextureDimension_2D;
+    unsigned side = mips ? 64 : 1;
+    desc.size = {side,side,6*count};
+    desc.mipLevelCount = mips ? 7 : 1;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    auto texture = wgpuDeviceCreateTexture(device,&desc);
+    auto queue = wgpuDeviceGetQueue(device);
+    for (unsigned level=0; mips && level<7; ++level,side/=2)
+    {
+        WGPUTexelCopyTextureInfo dest = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dest.texture = texture;
+        dest.mipLevel = level;
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.bytesPerRow = side*8;
+        layout.rowsPerImage = side;
+        WGPUExtent3D size{side,side,6*count};
+        const size_t words = size_t(side)*side*6*count*4;
+        wgpuQueueWriteTexture(queue,&dest,mips,words*2,&layout,&size);
+        mips += words;
+    }
+    wgpuQueueRelease(queue);
+    auto image = std::make_shared<MaterialImage>();
+    image->device = device;
+    WGPUTextureViewDescriptor view = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    view.dimension = WGPUTextureViewDimension_CubeArray;
+    image->view = wgpuTextureCreateView(texture,&view);
+    wgpuTextureRelease(texture);
+    WGPUSamplerDescriptor sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    sampler.magFilter = sampler.minFilter = WGPUFilterMode_Linear;
+    sampler.mipmapFilter = WGPUMipmapFilterMode_Linear;
+    image->sampler = wgpuDeviceCreateSampler(device,&sampler);
+    return image;
+}
+
 void EditorViewport::drawSky(WGPURenderPassEncoder pass, const ViewportFrame &frame)
 {
     const uint8_t zero[24]{};
@@ -471,22 +584,72 @@ void EditorViewport::init(WGPUDevice d)
     b.size = sizeof(ViewportCamera);
     b.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     uniform = wgpuDeviceCreateBuffer(device, &b);
+}
+
+static bool finishShaderValidation(WGPUDevice device)
+{
+    // A bad sidecar must fail this view without triggering the fatal uncaptured-error handler.
+    std::atomic<int> status{0};
+    WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.userdata1 = &status;
+    cb.callback = [](WGPUPopErrorScopeStatus result, WGPUErrorType type, WGPUStringView msg, void *ptr, void *) {
+        const bool ok = result == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError;
+        if (!ok && msg.data) std::cerr << "WebGPU surface: " << std::string_view(msg.data,msg.length) << std::endl;
+        static_cast<std::atomic<int> *>(ptr)->store(ok ? 1 : -1);
+    };
+    wgpuDevicePopErrorScope(device,cb);
+    while (!status.load()) wgpuDevicePoll(device,true,nullptr);
+    return status.load() == 1;
+}
+
+bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
+{
+    std::string code = shader, cases;
+    std::string deformations;
+    constexpr std::string_view separator = "\n// CANIS_VERTEX_STAGE\n";
+    for (size_t i=0; i<sources.size(); ++i)
+    {
+        const auto split = sources[i].find(separator);
+        const auto test = " == " + std::to_string(i+1) + ".) {\n";
+        cases += "if (round(v.object.w)" + test + sources[i].substr(0,split) + "\n}\n";
+        if (split != std::string::npos)
+            deformations += "if (round(object.w)" + test + sources[i].substr(split+separator.size()) + "\n}\n";
+    }
+    vertexTextures = deformations.find("sgVertexSample(") != std::string::npos;
+    // Grid lines and untextured inspection passes have no material bind group.
+    const auto start = code.find("@vertex fn model(");
+    auto plain = code.substr(start, code.find("struct Result", start)-start);
+    plain.replace(plain.find("fn model("),9,"fn plain(");
+    constexpr std::string_view call = "deform(p,normal,uv,object,x,y,z)";
+    plain.replace(plain.find(call),call.size(),"Pose(p,normal)");
+    code.insert(start,plain);
+    code.insert(code.find("// CANIS_VERTEX_CASES"), deformations);
+    needsColor = cases.find("sgSceneColor(") != std::string::npos;
+    needsDepth = cases.find("sgSceneDepthDifference(") != std::string::npos;
+    code.insert(code.find("// CANIS_SURFACE_CASES"), cases);
+    wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
     WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
-    src.code = {shader, WGPU_STRLEN};
+    src.code = {code.data(), code.size()};
     WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm.nextInChain = &src.chain;
     auto module = wgpuDeviceCreateShaderModule(device, &sm);
-    WGPUVertexAttribute attrs[9]{};
+    WGPUVertexAttribute attrs[14]{};
     const size_t offsets[] = {offsetof(ViewportVertex, position), offsetof(ViewportVertex, color),
                               offsetof(ViewportVertex, id), offsetof(ViewportVertex, alpha),
                               offsetof(ViewportVertex, uv), offsetof(ViewportVertex, normal),
                               offsetof(ViewportVertex, surface), offsetof(ViewportVertex, emission),
-                              offsetof(ViewportVertex, baked)};
+                              offsetof(ViewportVertex, baked), offsetof(ViewportVertex, object),
+                              offsetof(ViewportVertex, basis), offsetof(ViewportVertex, basis)+3*sizeof(float),
+                              offsetof(ViewportVertex, basis)+6*sizeof(float), offsetof(ViewportVertex, weatherSurface)};
     const WGPUVertexFormat formats[] = {WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x3,
                                         WGPUVertexFormat_Uint32, WGPUVertexFormat_Float32,
                                         WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
                                         WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4,
-                                        WGPUVertexFormat_Float32x4};
+                                        WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x4,
+                                        WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x3,
+                                        WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32};
+    static_assert(std::size(attrs) == std::size(formats) && std::size(attrs) == std::size(offsets));
     for (unsigned i = 0; i < std::size(attrs); ++i)
     {
         attrs[i].shaderLocation = i;
@@ -498,13 +661,14 @@ void EditorViewport::init(WGPUDevice d)
     layout.attributeCount = std::size(attrs);
     layout.attributes = attrs;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
-    // Keep the framebuffer opaque when compositing antialiased grid lines.
-    blend.alpha.srcFactor = WGPUBlendFactor_Zero;
-    blend.alpha.dstFactor = WGPUBlendFactor_One;
+    // Source over keeps opaque views opaque and accumulates coverage on transparent preview tiles.
+    blend.alpha.srcFactor = WGPUBlendFactor_One;
+    blend.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
     blend.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
-    for (int pass = 0; pass < PassCount; ++pass)
+    for (int pass = pipelines[Opaque] ? Shadow : Opaque; pass < PassCount; ++pass)
     {
+        if (pipelines[pass]) wgpuRenderPipelineRelease(pipelines[pass]);
         const bool plane = pass == Grid;
         const bool lines = pass == DepthLines || pass == Overlay;
         WGPUColorTargetState targets[2] = {WGPU_COLOR_TARGET_STATE_INIT, WGPU_COLOR_TARGET_STATE_INIT};
@@ -512,11 +676,11 @@ void EditorViewport::init(WGPUDevice d)
         targets[1].format = WGPUTextureFormat_R32Uint;
         if (pass != Opaque && pass != Material)
             targets[0].blend = &blend;
-        if (plane || lines || pass == Sky)
+        if (plane || lines || pass == Trails || pass == Sky)
             targets[1].writeMask = WGPUColorWriteMask_None;
         WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
         frag.module = module;
-        frag.entryPoint = {plane ? "ground" : lines ? "lineColor" : pass >= Material ? "materialShade" : "shade", WGPU_STRLEN};
+        frag.entryPoint = {plane ? "ground" : (lines || pass == Trails) ? "lineColor" : pass >= Material ? "materialShade" : "shade", WGPU_STRLEN};
         frag.targetCount = 2;
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
@@ -526,7 +690,7 @@ void EditorViewport::init(WGPUDevice d)
                          lines ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Less;
         WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module = module;
-        desc.vertex.entryPoint = {plane ? "plane" : "model", WGPU_STRLEN};
+        desc.vertex.entryPoint = {plane ? "plane" : pass >= Material ? "model" : "plain", WGPU_STRLEN};
         desc.vertex.bufferCount = plane ? 0 : 1;
         desc.vertex.buffers = plane ? nullptr : &layout;
         desc.primitive.topology =
@@ -553,6 +717,7 @@ void EditorViewport::init(WGPUDevice d)
         pipelines[pass] = wgpuDeviceCreateRenderPipeline(device, &desc);
     }
     wgpuShaderModuleRelease(module);
+    return finishShaderValidation(device);
 }
 
 void EditorViewport::releaseShadows()
@@ -600,14 +765,19 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
     }
     for (int pass = 0; pass < PassCount; ++pass)
     {
-        WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+                                        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        entries[2].binding = 2;
+        entries[2].textureView = probes->view;
+        entries[3].binding = 3;
+        entries[3].sampler = probes->sampler;
         entries[0].buffer = uniform;
         entries[0].size = sizeof(ViewportCamera);
         entries[1].binding = 1;
         entries[1].textureView = shadowArray;
         WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         group.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 0);
-        group.entryCount = pass <= AlphaDepth || pass >= Material ? 2 : 1;
+        group.entryCount = pass >= Material ? 4 : pass <= AlphaDepth ? 2 : 1;
         group.entries = entries;
         groups[pass] = wgpuDeviceCreateBindGroup(device, &group);
         wgpuBindGroupLayoutRelease(group.layout);
@@ -615,7 +785,14 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
 }
 void EditorViewport::releaseTargets()
 {
+    particles.reset();
     post.reset();
+    if (sceneColorView) wgpuTextureViewRelease(sceneColorView);
+    if (sceneDepthView) wgpuTextureViewRelease(sceneDepthView);
+    if (sceneColor) wgpuTextureRelease(sceneColor);
+    if (sceneDepth) wgpuTextureRelease(sceneDepth);
+    sceneColor = sceneDepth = nullptr;
+    sceneColorView = sceneDepthView = nullptr;
     if (!color)
         return;
     for (auto v : {colorView, depthView, idView})
@@ -630,7 +807,7 @@ EditorViewport::~EditorViewport()
     for (auto p : pipelines)
         if (p)
             wgpuRenderPipelineRelease(p);
-    for (auto b : {uniform, vertices, indices, casters})
+    for (auto b : {uniform, vertices, indices, casters, spriteData, quadIndices})
         if (b)
             wgpuBufferRelease(b);
     if (queue)
@@ -651,8 +828,8 @@ void EditorViewport::resize(uint32_t w, uint32_t h)
         texture = wgpuDeviceCreateTexture(device, &desc);
         view = wgpuTextureCreateView(texture, nullptr);
     };
-    make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_TextureBinding, color, colorView);
-    make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding, depth, depthView);
+    make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, color, colorView);
+    make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc, depth, depthView);
     make(WGPUTextureFormat_R32Uint, WGPUTextureUsage_CopySrc, ids, idView);
 }
 void EditorViewport::upload(WGPUBuffer &buffer, WGPUBufferUsage usage, const void *data, size_t bytes)
@@ -693,11 +870,33 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         (camera.cascades && (!camera.shadowSize || camera.shadowSize > 2048))) return 0;
     if (!device)
         init(d);
+    if (!pipelines[Opaque] || programs != frame.surfaces)
+    {
+        programs = frame.surfaces;
+        releaseShadows();
+        mapSize = 0;
+        valid = buildPipelines(programs);
+    }
+    if (!valid) return 0;
+    if (!emptyProbes) emptyProbes = uploadProbes(device,1,nullptr);
+    auto current = frame.probes ? frame.probes : emptyProbes;
+    if (current != probes) { probes = current; mapSize = 0; }
     prepareShadows(camera.shadowSize, camera.cascades);
     if (camera.cascades && !frame.shadowIndices.empty())
         upload(casters, WGPUBufferUsage_Index, frame.shadowIndices.data(), frame.shadowIndices.size() * sizeof(uint32_t));
     if (width != w || height != h)
         resize(w, h);
+    auto snapshot = [&](WGPUTextureFormat format, WGPUTexture &texture, WGPUTextureView &view) {
+        if (texture) return;
+        WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        desc.size = {w, h, 1};
+        desc.format = format;
+        desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+        texture = wgpuDeviceCreateTexture(device, &desc);
+        view = wgpuTextureCreateView(texture, nullptr);
+    };
+    if (needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
+    if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
     if (!frame.vertices.empty())
         upload(vertices, WGPUBufferUsage_Vertex, frame.vertices.data(),
            frame.vertices.size() * sizeof(ViewportVertex));
@@ -710,6 +909,26 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     const bool process = !frame.effects.empty();
     if (process)
     {
+        // The slot is part of the entry point so repeated effects can have
+        // different code and still share a single shader module.
+        std::string functions;
+        for (size_t i = 0; i < frame.effects.size(); ++i)
+        {
+            const auto &effect = frame.effects[i];
+            if (effect.effect != Renderer::Effect::Custom) continue;
+            auto slot = std::to_string(i);
+            functions += "\nfn body" + slot + "(uv:vec2f,color:vec4f,depth:f32,exposure:f32)->vec4f {\n" +
+                         effect.body + "\n}\n@fragment fn custom" + slot +
+                         "(@location(0) uv:vec2f)->@location(0) vec4f { return body" + slot +
+                         "(uv,sampleAt(uv),depthAt(uv),settings.correction.x); }\n";
+        }
+        if (functions != postFunctions)
+        {
+            post.reset();
+            postFunctions = std::move(functions);
+            postValid = true;
+        }
+        if (!postValid) return 0;
         if (!post)
         {
             post = std::make_unique<Renderer>();
@@ -720,7 +939,14 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             post->postHeight = h;
             post->color = colorView;
             post->postDepth = depthView;
-            post->postModule = post->compileShader(editorPostShader);
+            wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+            post->postModule = post->compileShader((editorPostShader + postFunctions).c_str());
+            postValid = finishShaderValidation(device);
+            if (!postValid)
+            {
+                post.reset();
+                return 0;
+            }
         }
         post->setPostProcess(nullptr, frame.effects);
     }
@@ -737,7 +963,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     z.view = depthView;
     z.depthClearValue = 1;
     z.depthLoadOp = WGPULoadOp_Clear;
-    z.depthStoreOp = process ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+    z.depthStoreOp = WGPUStoreOp_Store;
     WGPURenderPassDescriptor pass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     pass.colorAttachmentCount = 2;
     pass.colorAttachments = outputs;
@@ -759,7 +985,39 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             wgpuRenderPassEncoderSetBindGroup(shadow, 0, groups[Shadow], 0, nullptr);
             wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, vertices, 0, WGPU_WHOLE_SIZE);
             wgpuRenderPassEncoderSetIndexBuffer(shadow, casters, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDrawIndexed(shadow, uint32_t(frame.shadowIndices.size()), 1, 0, 0, layer);
+            if (!vertexTextures)
+                wgpuRenderPassEncoderDrawIndexed(shadow, uint32_t(frame.shadowIndices.size()), 1, 0, 0, layer);
+            else
+            {
+                auto layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[Shadow],1);
+                std::map<uint32_t,WGPUBindGroup> shadowGroups;
+                for (const auto &part : frame.shadowParts)
+                {
+                    auto &group = shadowGroups[part.material];
+                    if (!group)
+                    {
+                        WGPUBindGroupEntry entries[12]{};
+                        const auto &maps = frame.materials.at(part.material);
+                        for (unsigned i=0;i<maps.size();++i)
+                        {
+                            const auto &image = maps[i] ? maps[i] : white;
+                            entries[2*i].binding=2*i;
+                            entries[2*i].textureView=image->view;
+                            entries[2*i+1].binding=2*i+1;
+                            entries[2*i+1].sampler=image->sampler;
+                        }
+                        WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+                        desc.layout=layout;
+                        desc.entryCount=12;
+                        desc.entries=entries;
+                        group=wgpuDeviceCreateBindGroup(device,&desc);
+                    }
+                    wgpuRenderPassEncoderSetBindGroup(shadow,1,group,0,nullptr);
+                    wgpuRenderPassEncoderDrawIndexed(shadow,part.count,1,part.first,0,layer);
+                }
+                for (auto &entry : shadowGroups) wgpuBindGroupRelease(entry.second);
+                wgpuBindGroupLayoutRelease(layout);
+            }
         }
         wgpuRenderPassEncoderEnd(shadow);
         wgpuRenderPassEncoderRelease(shadow);
@@ -806,7 +1064,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 auto &textures = bindings[{pass, maps}];
                 if (!textures)
                 {
-                    WGPUBindGroupEntry entries[12]{};
+                    WGPUBindGroupEntry entries[14]{};
                     for (unsigned i = 0; i < maps.size(); ++i)
                     {
                         const auto &image = maps[i] ? maps[i] : white;
@@ -818,6 +1076,16 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
                     desc.layout = wgpuRenderPipelineGetBindGroupLayout(pipelines[pass], 1);
                     desc.entryCount = 12;
+                    if (needsColor) {
+                        auto &entry = entries[desc.entryCount++];
+                        entry.binding = 12;
+                        entry.textureView = sceneColorView;
+                    }
+                    if (needsDepth) {
+                        auto &entry = entries[desc.entryCount++];
+                        entry.binding = 13;
+                        entry.textureView = sceneDepthView;
+                    }
                     desc.entries = entries;
                     textures = wgpuDeviceCreateBindGroup(device, &desc);
                     wgpuBindGroupLayoutRelease(desc.layout);
@@ -828,10 +1096,41 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             };
             for (const auto &batch : frame.opaqueParts) drawPart(Material, batch);
             if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
+            // A material must never sample the attachment it writes. Freeze
+            // the opaque scene once and resume with color, IDs and depth intact.
+            if ((needsColor || needsDepth) && !frame.alpha.empty())
+            {
+                wgpuRenderPassEncoderEnd(p);
+                wgpuRenderPassEncoderRelease(p);
+                auto copy = [&](WGPUTexture src, WGPUTexture dst) {
+                    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    from.texture = src;
+                    to.texture = dst;
+                    WGPUExtent3D extent{w,h,1};
+                    wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
+                };
+                if (needsColor) copy(process ? post->postSource : color, sceneColor);
+                if (needsDepth) copy(depth, sceneDepth);
+                for (auto &output : outputs) output.loadOp = WGPULoadOp_Load;
+                z.depthLoadOp = WGPULoadOp_Load;
+                p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
+                wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
+                wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+            }
             for (const auto &batch : frame.alpha)
                 drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
             for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);
         }
+    }
+    if (frame.trailVertices)
+    {
+        // Camera-facing ribbons use unlit vertex color. Leave depth and the
+        // selection buffer intact so a fading trail never steals a click.
+        const uint32_t first = uint32_t(frame.vertices.size()) - frame.overlayVertices -
+                               frame.depthLineVertices - frame.trailVertices;
+        bind(Trails);
+        wgpuRenderPassEncoderDraw(p, frame.trailVertices, 1, first, 0);
     }
     if (frame.camera.eyeSpacing[3] > 0)
     {
@@ -851,11 +1150,162 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     }
     wgpuRenderPassEncoderEnd(p);
     wgpuRenderPassEncoderRelease(p);
+    if (frame.renderParticles)
+    {
+        // Submit opaque geometry before queue writes for the first emitter.
+        // Each emitter owns a submission so later atlases cannot overwrite it.
+        submit(encoder);
+        if (!particles)
+        {
+            auto renderer = std::make_unique<Renderer>();
+            renderer->liveStage = true;
+            renderer->colorFormat = WGPUTextureFormat_RGBA16Float;
+            renderer->stageWidth = width;
+            renderer->stageHeight = height;
+            renderer->stageZ = depth;
+            renderer->stageDepth = depthView;
+            renderer->initializeParticles(frame.particleShader, WGPUBackendType_Undefined, device);
+            particles = std::move(renderer);
+        }
+        particles->target = process ? post->postSource : color;
+        particles->color = outputs[0].view;
+        frame.renderParticles(*particles);
+        if (!process) return reinterpret_cast<uintptr_t>(colorView);
+        encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    }
     if (process)
         post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
     submit(encoder);
     return reinterpret_cast<uintptr_t>(colorView);
 }
+// Draw camera UI and HUD after post-processing. World labels retain the
+// viewport depth test. Sprite positions already include the canvas projection.
+void EditorViewport::sprites(const std::vector<Sprite> &data, const std::vector<uint32_t> &counts,
+                             const std::vector<std::shared_ptr<MaterialImage>> &images, bool testDepth)
+{
+    if (!colorView || data.empty() || counts.size()!=images.size()) return;
+    if (!overlay)
+    {
+        overlay = std::make_unique<Renderer>();
+        overlay->device = device;
+        overlay->queue = queue;
+        overlay->colorFormat = WGPUTextureFormat_RGBA16Float;
+        auto module = overlay->compileShader(R"WGSL(
+@group(0) @binding(1) var grid:texture_2d<f32>;
+@group(0) @binding(2) var filtering:sampler;
+struct Glyph {
+    @builtin(position) clip: vec4f,
+    @location(0) tint: vec4f,
+    @location(1) uv: vec2f,
+    @location(2) @interpolate(flat) sdf: f32,
+}
+@vertex fn spriteVertex(@location(0) clip: vec4f, @location(1) tint: vec4f,
+                        @location(2) uv: vec2f, @location(3) sdf: f32) -> Glyph {
+    return Glyph(clip,tint,uv,sdf);
+}
+@fragment fn spriteFragment(in: Glyph) -> @location(0) vec4f {
+    let sampleColor = textureSample(grid,filtering,in.uv);
+    var color = sampleColor * in.tint;
+    let width = max(fwidth(sampleColor.a)*0.5,0.5/255.0);
+    if (in.sdf > 0.5) {
+        let coverage = smoothstep(128.0/255.0-width,128.0/255.0+width,sampleColor.a);
+        color = vec4f(in.tint.rgb,in.tint.a*coverage);
+    }
+    if (color.a <= 0) { discard; }
+    return color;
+}
+)WGSL");
+        for (int i=0; i<2; ++i) overlay->spritePipelines[i] = overlay->spritePipeline(module,i!=0);
+    }
+    auto pipeline = overlay->spritePipelines[testDepth];
+    upload(spriteData,WGPUBufferUsage_Vertex,data.data(),data.size()*sizeof(Sprite));
+    if (!quadIndices || wgpuBufferGetSize(quadIndices)<data.size()/4*6*sizeof(uint32_t))
+    {
+        std::vector<uint32_t> quads;
+        for (uint32_t i=0; i<data.size(); i+=4)
+            quads.insert(quads.end(),{i,i+1,i+3,i+1,i+2,i+3});
+        upload(quadIndices,WGPUBufferUsage_Index,quads.data(),quads.size()*sizeof(uint32_t));
+    }
+    auto encoder = wgpuDeviceCreateCommandEncoder(device,nullptr);
+    WGPURenderPassColorAttachment target = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    target.view=colorView;
+    target.loadOp=WGPULoadOp_Load;
+    target.storeOp=WGPUStoreOp_Store;
+    WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    z.view=depthView;
+    z.depthLoadOp=WGPULoadOp_Load;
+    z.depthStoreOp=WGPUStoreOp_Store;
+    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachments=&target;
+    desc.colorAttachmentCount=1;
+    desc.depthStencilAttachment=&z;
+    auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
+    wgpuRenderPassEncoderSetPipeline(pass,pipeline);
+    wgpuRenderPassEncoderSetVertexBuffer(pass,0,spriteData,0,WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(pass,quadIndices,WGPUIndexFormat_Uint32,0,WGPU_WHOLE_SIZE);
+    auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
+    uint32_t first=0;
+    for (size_t i=0; i<counts.size(); ++i)
+    {
+        if (images[i])
+        {
+            WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+            entries[0].binding=1; entries[0].textureView=images[i]->view;
+            entries[1].binding=2; entries[1].sampler=images[i]->sampler;
+            WGPUBindGroupDescriptor group=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            group.layout=layout; group.entries=entries; group.entryCount=2;
+            auto binding=wgpuDeviceCreateBindGroup(device,&group);
+            wgpuRenderPassEncoderSetBindGroup(pass,0,binding,0,nullptr);
+            wgpuRenderPassEncoderDrawIndexed(pass,counts[i],1,first,0,0);
+            wgpuBindGroupRelease(binding);
+        }
+        first+=counts[i];
+    }
+    wgpuBindGroupLayoutRelease(layout);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    submit(encoder);
+}
+
+std::vector<uint16_t> EditorViewport::readRadiance()
+{
+    // Probe faces are RGBA16F. Pad rows to the WebGPU copy alignment.
+    const uint32_t pitch = (width * 8 + 255) & ~255u;
+    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    desc.size = uint64_t(pitch) * height;
+    desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    std::vector<uint16_t> pixels(size_t(width)*height*4);
+    auto buffer = wgpuDeviceCreateBuffer(device, &desc);
+    auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture = color;
+    WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    to.buffer = buffer;
+    to.layout.bytesPerRow = pitch;
+    WGPUExtent3D size{width,height,1};
+    wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    submit(encoder);
+    std::atomic<bool> ok{false};
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.userdata1 = &ok;
+    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *out, void *)
+    { *static_cast<std::atomic<bool> *>(out) = status == WGPUMapAsyncStatus_Success; };
+    wgpuBufferMapAsync(buffer,WGPUMapMode_Read,0,desc.size,cb);
+    wgpuDevicePoll(device,true,nullptr);
+    if (!ok)
+    {
+        wgpuBufferRelease(buffer);
+        throw std::runtime_error("WebGPU probe readback failed");
+    }
+    auto *source = static_cast<const uint16_t *>(wgpuBufferGetConstMappedRange(buffer,0,desc.size));
+    for (uint32_t y=0; y<height; ++y)
+        std::copy_n(source+y*(pitch/2),width*4,pixels.data()+y*width*4);
+    wgpuBufferUnmap(buffer);
+    wgpuBufferRelease(buffer);
+    return pixels;
+}
+
 uint32_t EditorViewport::pick(uint32_t x, uint32_t y)
 {
     if (x >= width || y >= height)

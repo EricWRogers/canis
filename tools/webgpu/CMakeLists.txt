@@ -89,6 +89,7 @@ if(CANIS_EDITOR_IMGUI)
     add_executable(CanisWebGPUEditorTest EditorGPU.cpp EditorViewport.cpp EditorSmoke.cpp
         "${im}/imgui.cpp" "${im}/imgui_draw.cpp" "${im}/imgui_widgets.cpp"
         "${im}/imgui_tables.cpp" "${im}/backends/imgui_impl_sdl3.cpp")
+    target_compile_definitions(CanisWebGPUEditorTest PRIVATE CANIS_PARTICLE_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/Particles.wgsl")
     target_include_directories(CanisWebGPUEditorTest PRIVATE "${im}" "${im}/backends")
     target_link_libraries(CanisWebGPUEditorTest PRIVATE CanisWebGPURenderer SDL3::SDL3)
     if(WIN32)

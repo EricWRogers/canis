@@ -37,6 +37,15 @@ int main()
     check(!validName("../escape") && !validName("..") && !validName("a\\b") && validName("My Folder"),
           "rename validation");
     check(!projectPath("assets/../outside") && projectPath("assets/Empty/x"), "project containment");
+    std::ofstream("assets/lit.vs") << "vertex";
+    std::ofstream("assets/lit.vs.meta") << "FileType: FILE_UNKNOWN\nUUID: 404\n";
+    std::ofstream("assets/lit.fs") << "fragment";
+    std::ofstream("assets/lit.wgsl") << "return canisLit(v, fragmentUV, false);";
+    std::ofstream("assets/path.material") << "shader:\n  path: assets/lit\n";
+    std::ofstream("assets/id.material") << "shader:\n  uuid: 404\n";
+    auto shaders = scan(c);
+    check(shaders->files.at("assets/lit.wgsl").usedBy == Paths{"assets/id.material", "assets/path.material"},
+          "WGSL companion dependency by shader UUID and path");
     Queue q;
     q.push("a");
     q.push("b");

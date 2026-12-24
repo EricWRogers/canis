@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #include <Canis/EditorGraphics.hpp>
 #include <Canis/Window.hpp>
 #include <Canis/RenderMetrics.hpp>
@@ -43,34 +44,37 @@ namespace Canis
             std::exit(1);
         }
 
+        if (!GraphicsBackend::webGPUOnly)
+        {
 #ifdef __EMSCRIPTEN__
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #elif defined(__APPLE__)
-        SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
-        // Apple's core profile provides OpenGL 4.1 on these Intel/AMD Macs.
-        // GLSL 330 remains usable; macOS cannot create the VR 4.5 context.
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+            SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
+            // Apple's core profile provides OpenGL 4.1 on these Intel/AMD Macs.
+            // GLSL 330 remains usable; macOS cannot create the VR 4.5 context.
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #else
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, _options.vrContext ? 4 : 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, _options.vrContext ? 5 : 3);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, _options.vrContext ? 4 : 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, _options.vrContext ? 5 : 3);
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
+        }
 
         m_screenWidth = width;
         m_screenHeight = height;
         m_renderWidth = width;
         m_renderHeight = height;
 
-        SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL;
+        SDL_WindowFlags windowFlags = GraphicsBackend::webGPUOnly ? 0 : SDL_WINDOW_OPENGL;
         if (_options.resizable && _options.mode != NativeWindowMode::FULLSCREEN)
             windowFlags |= SDL_WINDOW_RESIZABLE;
         if (_options.mode == NativeWindowMode::BORDERLESS)
@@ -88,6 +92,11 @@ namespace Canis
             std::exit(1);
         }
 
+        if (GraphicsBackend::webGPUOnly)
+        {
+            Debug::Log("WebGPU native editor window (no OpenGL context)");
+            return;
+        }
         m_context = (void*)SDL_GL_CreateContext((SDL_Window*)m_window);
         if (!m_context)
         {
@@ -115,10 +124,12 @@ namespace Canis
         if (m_window)
             SDL_DestroyWindow((SDL_Window*)m_window);
         SDL_Quit();
+        GraphicsBackend::webGPUOnly = false;
     }
 
     bool Window::MakeContextCurrent() const
     {
+        if (GraphicsBackend::webGPUOnly) return m_window != nullptr;
         if (m_window == nullptr || m_context == nullptr)
             return false;
 
@@ -285,6 +296,7 @@ namespace Canis
 
     void Window::Clear() const
     {
+        if (!m_context) return;
         float r = m_clearColor.r;
         float g = m_clearColor.g;
         float b = m_clearColor.b;
@@ -394,6 +406,7 @@ namespace Canis
 
     Window::Sync Window::GetSync()
     {
+        if (!m_context) return VSYNC;
         int sync = 0;
         if (!SDL_GL_GetSwapInterval(&sync))
         {
@@ -409,6 +422,7 @@ namespace Canis
         if (!MakeContextCurrent())
             return;
 
+        if (!m_context) return;
         if (!SDL_GL_SetSwapInterval(static_cast<int>(_type)))
         {
             Debug::Warning("SDL_GL_SetSwapInterval(%d) failed: %s", static_cast<int>(_type), SDL_GetError());

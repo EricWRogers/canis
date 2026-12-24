@@ -1,5 +1,12 @@
+#include "../../GraphicsBackend.hpp"
 #ifdef CANIS_WEBGPU_PREVIEW
 #include <Canis/WebGPUPreview.hpp>
+#if CANIS_EDITOR
+#include "EditorViewport.hpp"
+#include "EditorGPU.hpp"
+#include <Canis/ECS/Systems/MeshRenderer3DSystem.hpp>
+#include "../../SceneGrid.hpp"
+#endif
 #endif
 #include <Canis/ECS/Systems/SpriteRenderer2DSystem.hpp>
 #include <Canis/RenderMetrics.hpp>
@@ -234,7 +241,7 @@ namespace Canis
         // World, camera and overlay passes share one high-water allocation.
         // The active prefix alone belongs to this pass.
         const int gSize = static_cast<int>(glyphsCurrentIndex);
-        if (indices.size() < gSize * 6)
+        if (!GraphicsBackend::webGPUOnly && indices.size() < gSize * 6)
         {
             indices.resize(gSize * 6);
             int ci = 0;
@@ -293,6 +300,7 @@ namespace Canis
             offset += 4;
         }
 
+        if (GraphicsBackend::webGPUOnly) return;
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
         glBufferData(GL_ARRAY_BUFFER, gSize * 4 * sizeof(SpriteVertex), vertices.data(), GL_STREAM_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -562,6 +570,7 @@ namespace Canis
 
     void SpriteRenderer2DSystem::Create()
     {
+        if (GraphicsBackend::webGPUOnly) return;
         int id = AssetManager::LoadShader("assets/shaders/sprite");
         Canis::Shader *shader = AssetManager::Get<Canis::ShaderAsset>(id)->GetShader();
 
@@ -606,13 +615,36 @@ namespace Canis
         m_time += _deltaTime;
         if (_registry.view<RectLayout>().empty()) return;
         
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND);
-        // Preserve destination coverage when drawing translucent UI. Squaring
-        // source alpha leaves dark edges when the viewport is composited again.
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-                            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthFunc(GL_LESS);
+        bool native = false;
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+        auto *grid = _registry.ctx().find<SceneGrid>();
+        const bool scenePass = grid && grid->scenePass && (!_screenOnly || scene->HasEditorCamera2DOverride());
+        if (grid)
+        {
+            auto &target = scenePass ? grid->sceneImage : grid->gameImage;
+            // UI-only scenes have no mesh pass to allocate and clear the target.
+            // Never replace an authored 3D fallback with an empty framebuffer.
+            if (!target && grid->requested && !_screenOnly && WebGPU::editorActive() &&
+                !scene->GetSystem<MeshRenderer3DSystem>())
+            {
+                WebGPU::ViewportFrame frame;
+                const auto bg = window->GetClearColor();
+                frame.clear = {bg.r, bg.g, bg.b, 1};
+                target = WebGPU::drawViewport(scenePass, window->GetScreenWidth(),
+                                              window->GetScreenHeight(), frame);
+            }
+            native = target != 0;
+        }
+#endif
+        if (!native && GraphicsBackend::webGPUOnly) return;
+        if (!native)
+        {
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            // Preserve destination coverage when compositing translucent UI.
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthFunc(GL_LESS);
+        }
 
         bool cameraFound = false;
         bool editorCameraOverride = scene->HasEditorCamera2DOverride();
@@ -833,6 +865,76 @@ namespace Canis
 
             End();
             if (spriteRenderBatch.empty()) return;
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+            if (native)
+            {
+                auto projection = glm::ortho(0.f,float(window->GetScreenWidth()),0.f,float(window->GetScreenHeight()),0.f,100.f);
+                if (_projectionOverride) projection=*_projectionOverride;
+                else if (_useCameraProjection) { camera2D->UpdateMatrix(); projection=camera2D->GetCameraMatrix(); }
+                if (_useCameraProjection && fittedCamera)
+                {
+                    const float w = window->GetScreenWidth(), h = window->GetScreenHeight();
+                    const auto box = camera2D->GetPixelViewport(int(w), int(h));
+                    auto fit = Matrix4(1.f);
+                    fit[0][0] = box.z / w;
+                    fit[1][1] = box.w / h;
+                    fit[3][0] = (2 * box.x + box.z) / w - 1;
+                    fit[3][1] = (2 * box.y + box.w) / h - 1;
+                    projection = fit * projection;
+                }
+                std::vector<WebGPU::Sprite> data;
+                std::vector<uint32_t> counts;
+                std::vector<std::shared_ptr<WebGPU::MaterialImage>> images;
+                for (const auto &batch : spriteRenderBatch)
+                {
+                    auto image=WebGPU::spriteImage(batch.texture);
+                    if (!image && !GraphicsBackend::webGPUOnly && glIsTexture(batch.texture))
+                    {
+                        // Runtime-created textures have no file or atlas owner.
+                        GLint old=0, w=0, h=0;
+                        glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
+                        glBindTexture(GL_TEXTURE_2D,batch.texture);
+                        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&w);
+                        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&h);
+                        if (w>0 && h>0 && w<=8192 && h<=8192)
+                        {
+                            std::vector<uint8_t> rgba(size_t(w)*h*4);
+                            GLint pack, row, rows, pixels, buffer;
+                            glGetIntegerv(GL_PACK_ALIGNMENT,&pack);
+                            glGetIntegerv(GL_PACK_ROW_LENGTH,&row);
+                            glGetIntegerv(GL_PACK_SKIP_ROWS,&rows);
+                            glGetIntegerv(GL_PACK_SKIP_PIXELS,&pixels);
+                            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&buffer);
+                            glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+                            glPixelStorei(GL_PACK_ALIGNMENT,1);
+                            glPixelStorei(GL_PACK_ROW_LENGTH,0);
+                            glPixelStorei(GL_PACK_SKIP_ROWS,0);
+                            glPixelStorei(GL_PACK_SKIP_PIXELS,0);
+                            glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+                            glPixelStorei(GL_PACK_ALIGNMENT,pack);
+                            glPixelStorei(GL_PACK_ROW_LENGTH,row);
+                            glPixelStorei(GL_PACK_SKIP_ROWS,rows);
+                            glPixelStorei(GL_PACK_SKIP_PIXELS,pixels);
+                            glBindBuffer(GL_PIXEL_PACK_BUFFER,buffer);
+                            image=WebGPU::uploadMaterialImage(WebGPU::editorDevice(),w,h,rgba.data());
+                        }
+                        glBindTexture(GL_TEXTURE_2D,old);
+                    }
+                    images.push_back(image);
+                    counts.push_back(batch.numVertices/4*6);
+                    for (int i=0; i<batch.numVertices; ++i)
+                    {
+                        const auto &v=vertices[batch.offset+i];
+                        const auto p=projection*Vector4(v.position,1.f);
+                        // Match sprite.vs for both atlas glyphs and ordinary sprites.
+                        data.push_back({{p.x,p.y,(p.z+p.w)*.5f,p.w},
+                            {v.color.r,v.color.g,v.color.b,v.color.a},{v.uv.x,1.f-v.uv.y},float(batch.sdfText)});
+                    }
+                }
+                WebGPU::drawEditorSprites(scenePass,data,counts,images,!ignoreDepth && !_screenOnly);
+                return;
+            }
+#endif
             GLboolean previousDepthMask = GL_TRUE;
             const bool previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
             if (ignoreDepth)
@@ -907,21 +1009,24 @@ namespace Canis
         if (renderScreenSpaceUi)
         {
             GLint previousViewport[4];
-            if (fittedCamera)
+            if (fittedCamera && !native)
             {
                 glGetIntegerv(GL_VIEWPORT, previousViewport);
                 const auto box = camera2D->GetPixelViewport(previousViewport[2], previousViewport[3]);
                 glViewport(previousViewport[0] + box.x, previousViewport[1] + box.y, box.z, box.w);
             }
             renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_CAMERA, cameraProjectionOverride, useCameraProjection);
-            if (fittedCamera)
+            if (fittedCamera && !native)
                 glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
             if (!_worldOnly)
                 renderPass(Canis::CanvasRenderMode::SCREEN_SPACE_OVERLAY,
                            editorCameraOverride ? &overrideProjection : &centeredCameraProjection, false);
         }
 
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_BLEND);
+        if (!native)
+        {
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_BLEND);
+        }
     }
 } // end of Canis namespace

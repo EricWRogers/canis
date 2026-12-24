@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #include <Canis/WaterSurface.hpp>
 #include <Canis/ProbeLightingGLSL.hpp>
 #include <Canis/SkinningGLSL.hpp>
@@ -99,6 +100,7 @@ namespace Canis
 
     void Shader::CompileSource(const std::string &vertex, const std::string &fragment, const std::string &name)
     {
+        if (GraphicsBackend::webGPUOnly) return;
         // A graph edit can be invalid while the user is wiring it. Keep the current
         // program and all of its uniform locations live until the replacement links.
         const bool graph = name.ends_with(".shadergraph");
@@ -316,6 +318,7 @@ namespace Canis
 
     void Shader::Link()
     {
+        if (GraphicsBackend::webGPUOnly) return;
         if (m_isLinked)
             return;
         

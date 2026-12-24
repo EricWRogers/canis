@@ -9,6 +9,7 @@
 
 namespace Canis
 {
+    namespace WebGPU { struct MaterialImage; }
     class Shader;
     struct Model;
     struct MeshRendererCache;
@@ -19,7 +20,7 @@ namespace Canis
         MeshRenderer3DSystem() : System() { m_name = type_name<MeshRenderer3DSystem>(); }
 
         void InvalidateLightingProbes() { m_probesDirty=true; m_forceProbeCapture=true; }
-        int ReadyLightingProbeCount() const { return m_scenarioProbeArray ? int(m_probeSettings.size()) : int(m_probeTextures.size()); }
+        int ReadyLightingProbeCount() const { return (m_scenarioProbeArray || m_inspectionProbes || !m_inspectionProbePixels.empty()) ? int(m_probeSettings.size()) : int(m_probeTextures.size()); }
         // Explicit bake/prepare action may capture; ordinary rendering only loads caches.
         bool PrepareLightingScenarios(bool captureMissing, std::string& error);
         // Scene-load preparation may repair probe caches before gameplay. It
@@ -66,6 +67,8 @@ namespace Canis
         Vector3 m_probePosition{0};
         float m_probeNear=.1f, m_probeFar=100;
         std::vector<LightingProbe> m_probeSettings;
+        std::vector<float> m_inspectionProbePixels;
+        std::shared_ptr<WebGPU::MaterialImage> m_inspectionProbes;
         unsigned int m_scenarioProbeArray=0;
 #if defined(__APPLE__)
         unsigned int m_emptyProbeArray=0;
@@ -80,6 +83,7 @@ namespace Canis
         LightingScenarioBlend RenderLightingScenario() const;
         std::vector<unsigned int> m_probeTextures;
         std::vector<std::array<Vector3,9>> m_probeIrradiance;
+        void CaptureNativeProbe(const LightingProbe &, const LightingScenario *, std::vector<float> &, std::array<Vector3,9> &);
         void UpdateLightingProbes(entt::registry& registry);
         void BindLightingProbes(Shader& shader);
         void DestroyLightingProbes();

@@ -1,10 +1,7 @@
 // Included inside VfxGraph.cpp's anonymous namespace. Project each particle's
 // local bounds to a conservative screen rectangle. The fragment pass clips it
 // against the copied opaque depth, never the current draw attachment.
-struct SpatialParticle {
-    C centerRadius, tint, shape, optical;
-    C effects{0}; // Transmission, index of refraction, shadow opacity, heat distortion.
-};
+using SpatialParticle = VfxSpatialParticle;
 static GLuint vfxProgram(const char *vertex, const char *fragment) {
 #ifdef __EMSCRIPTEN__
     const char *header =

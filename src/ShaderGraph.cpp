@@ -56,6 +56,8 @@ namespace Canis
             std::vector<TextureUniformInfo> textureUniforms = {};
             std::vector<PropertyUniformInfo> propertyUniforms = {};
             ShaderGraphBuildStage stage = ShaderGraphBuildStage::Fragment;
+            bool wgsl = false;
+            std::string statements;
         };
 
         void WriteValueNoiseHelpers(std::ostringstream &_shader)
@@ -609,7 +611,7 @@ namespace Canis
                 auto amount=BuildLinkExpression(_context,_node.inputB,{ShaderGraphValueType::FLOAT,FormatFloatLiteral(_node.floatValue)});
                 if(_node.type=="ToonLighting")
                 {
-                    std::string softness;
+                    std::string softness = _context.wgsl ? ", 0.0" : "";
                     if (_node.inputT.nodeId > 0) {
                         auto value=BuildLinkExpression(_context,_node.inputT,{ShaderGraphValueType::FLOAT,"0.0"});
                         softness=", "+ConvertExpression(value,ShaderGraphValueType::FLOAT);
@@ -665,7 +667,7 @@ namespace Canis
                 else if (_node.type == "Length")
                     result = {ShaderGraphValueType::FLOAT, "length(" + input.expression + ")"};
                 else if (_node.type == "Saturate")
-                    result = {input.type, "clamp(" + input.expression + ", 0.0, 1.0)"};
+                    result = {input.type, _context.wgsl ? "saturate(" + input.expression + ")" : "clamp(" + input.expression + ", 0.0, 1.0)"};
                 else
                     result = {input.type, "(1.0 - (" + input.expression + "))"};
             }
@@ -912,6 +914,12 @@ namespace Canis
                 result = { ShaderGraphValueType::VEC4, "vec4(1.0, 0.0, 1.0, 1.0)" };
             }
 
+            if (_context.wgsl)
+            {
+                const auto name = "node" + std::to_string(_context.cache.size());
+                _context.statements += "let " + name + " = " + result.expression + ";\n";
+                result.expression = name;
+            }
             _context.visiting.erase(cacheKey);
             _context.cache[cacheKey] = result;
             return result;
@@ -1478,6 +1486,10 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         output.close();
         return !output.fail();
     }
+
+#if CANIS_EDITOR && defined(CANIS_WEBGPU_PREVIEW)
+#include "ShaderGraphWebGPU.inl"
+#endif
 
     YAML::Node ResolveShaderGraphMaterial(const YAML::Node &material)
     {

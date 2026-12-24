@@ -107,7 +107,7 @@ void Editor::DrawAssetsPanel()
                     auto &links = idx.files.at(ref).links;
                     auto base = fs::path(path).replace_extension("").generic_string();
                     if (std::find(links.begin(), links.end(), path) != links.end() ||
-                        ((path.ends_with(".vs") || path.ends_with(".fs")) &&
+                        ((path.ends_with(".vs") || path.ends_with(".fs") || path.ends_with(".wgsl")) &&
                          std::find(links.begin(), links.end(), base) != links.end()))
                     {
                         b.status = "Path used by " + ref + ". Update that reference first.";
@@ -929,7 +929,10 @@ void Editor::DrawAssetsPanel()
                 {
                     b.spin = true;
                     unsigned int texture = 0;
-                    GetModelPreviewTexture(f.path, texture);
+#ifdef CANIS_WEBGPU_PREVIEW
+                    if (!EditorGraphics::UsesWebGPU())
+#endif
+                        GetModelPreviewTexture(f.path, texture);
                 }
                 DrawAssetPreviewCard(f.path, f.name, AssetManager::GetMetaFile(f.path), false, 330, 350);
             }

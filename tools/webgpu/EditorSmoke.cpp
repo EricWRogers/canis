@@ -166,7 +166,81 @@ static bool checkMaterials(ViewportFrame frame)
     if (!render() || at(32,0)<100 || at(32,1)<100 || pickViewport(32,33)!=17) return false;
     camera.sun[3] = point.cone[1] = 1;
     for (auto &v : frame.vertices) v.baked[3] = 0;
-    return render() && at(32,0)>100 && at(32,1)>100;
+    if (!render() || at(32,0)<100 || at(32,1)<100) return false;
+
+    // An authored surface and its replacement must retain selection and
+    // must not leave a stale material pipeline in the other camera.
+    for (auto &v : frame.vertices) v.object[3] = 1;
+    frame.surfaces = {"return vec4f(0.,0.,1.,1.);"};
+    if (!render() || at(32,2)<250 || at(32,0)>2 || pickViewport(32,33)!=17) return false;
+    frame.surfaces[0] = "return vec4f(1.,0.,0.,1.);";
+    if (!render() || at(32,0)<250 || at(32,2)>2) return false;
+
+    frame.surfaces[0] += "\n// CANIS_VERTEX_STAGE\nreturn Pose(p+vec3f(3,0,0),normal);";
+    if (!render() || pickViewport(32,33)!=0) return false;
+    frame.surfaces[0] = "return vec4f(1.,0.,0.,1.);";
+    // A blue texture moves both triangles outside the viewport. A black
+    // replacement restores them, including the material-bound shadow pass.
+    frame.surfaces[0] += "\n// CANIS_VERTEX_STAGE\nreturn Pose(p+vec3f(3.*sgVertexSample(0u,vertexUV).b,0,0),normal);";
+    const auto savedMaps = frame.materials;
+    frame.materials[0][0] = frame.materials[1][0] = image(blue);
+    const auto oldLayers = camera.cascades, oldSize = camera.shadowSize;
+    camera.cascades = 1;
+    camera.shadowSize = 64;
+    frame.shadowParts = {{0,3,true,0}};
+    frame.shadowIndices = {3,4,5};
+    if (!render() || pickViewport(32,33)!=0) return false;
+    frame.materials[0][0] = frame.materials[1][0] = image(black);
+    if (!render() || pickViewport(32,33)!=17) return false;
+    frame.materials = savedMaps;
+    camera.cascades = oldLayers;
+    camera.shadowSize = oldSize;
+    frame.shadowIndices.clear();
+    frame.shadowParts.clear();
+    frame.surfaces[0] = "return vec4f(1.,0.,0.,1.);";
+    // Front triangle reads the red opaque triangle in the same frame.
+    for (size_t i=0; i<3; ++i) frame.vertices[i].object[3] = 2;
+    camera.viewport[0] = camera.viewport[1] = 64;
+    camera.inverseProjection[0] = camera.inverseProjection[5] = camera.inverseProjection[15] = 1;
+    camera.inverseProjection[10] = -1;
+    frame.surfaces.push_back("return vec4f(0.,sgSceneColor(vec2f(.5)).r,sgSceneDepthDifference(v.clip),1.);");
+    if (!render() || at(32,1)<250 || at(32,2)<10 || pickViewport(32,33)!=17) return false;
+    // An isolated graph tile has no opaque geometry. Its scene reader
+    // must still be visible when ImGui composites it over a checkerboard.
+    const auto oldClear = frame.clear;
+    frame.clear = {1,0,0,0};
+    frame.opaqueParts.clear();
+    if (!render() || at(32,1)<250 || at(32,0)>2) return false;
+    frame.opaqueParts = {{0,3,true,0}};
+    frame.clear = oldClear;
+    frame.surfaces.pop_back();
+    for (auto &v : frame.vertices) v.object[3] = 1;
+
+    // Fill both probe layers and all mips with contrasting half-float colors.
+    std::vector<uint16_t> radiance;
+    for (int side=64; side; side/=2)
+        for (int layer=0; layer<2; ++layer)
+            for (int i=0; i<6*side*side; ++i)
+                radiance.insert(radiance.end(),{uint16_t(layer?0:0x3c00),uint16_t(layer?0x3c00:0),0,0x3c00});
+    frame.probes=uploadProbes(editorDevice(),2,radiance.data());
+    camera.probeInfo[0]=camera.probeInfo[2]=1;
+    auto &probe=camera.probes[0];
+    probe.params[0]=probe.params[2]=1;
+    probe.extent[0]=probe.extent[1]=probe.extent[2]=5;
+    frame.surfaces[0]="return vec4f(CanisProbeLighting(v.world,vec3f(0,0,1),vec3f(0,0,1),vec3f(0),.5,vec3f(1),0.),1.);";
+    if (!render() || at(32,0)<250 || at(32,1)>2) return false;
+    camera.probeInfo[3]=.5f;
+    if (!render() || std::abs(int(at(32,0))-128)>2 || std::abs(int(at(32,1))-128)>2) return false;
+    probe.position[0]=20;
+    if (!render() || at(32,0)>2 || at(32,1)>2) return false;
+
+    auto view=drawViewport(true,64,64,frame);
+    std::vector<Sprite> quad;
+    for (auto x : {1.f,-1.f})
+        for (auto y : {x,-x})
+            quad.push_back({{x,y,0,1},{1,1,1,1},{.5f,.5f},1});
+    drawEditorSprites(true,quad,{6},{image(red)},false);
+    return captureEditor(nullptr,view,64,64,pixels.data()) && at(32,0)>250 && at(32,1)>250;
 }
 
 // A constant ray selects one cube face without relying on the camera UI.
@@ -216,6 +290,76 @@ static bool checkSky(ViewportFrame frame)
     frame.camera.cloudWind[2] = frame.camera.cloudWind[3] = 1;
     frame.camera.ambient[1] = 1;
     return render() && pixels[1] > 50 && pixels[0] < 60;
+}
+
+// Test the actual HDR Scene/Play attachments with post-processing toggled.
+// A particle behind the selected triangle must not paint over it or its ID.
+static bool checkLiveParticles(ViewportFrame frame)
+{
+    EditorViewport viewport;
+    frame.particleShader = CANIS_PARTICLE_SHADER;
+    frame.camera.eyeSpacing[3] = 0;
+    float z = -.8f;
+    frame.renderParticles = [&](Renderer &gpu) {
+        Renderer::ParticleStage stage{};
+        stage.room[3] = 1;
+        for (int i = 0; i < 4; ++i) stage.vp[5*i] = stage.inverse[5*i] = 1;
+        Renderer::ParticleVertex quad[3]{};
+        for (int i = 0; i < 3; ++i)
+        {
+            auto &v = quad[i];
+            v.position[0] = i == 2 ? 0.f : i == 0 ? -.5f : .5f;
+            v.position[1] = i == 2 ? .5f : -.5f;
+            v.position[2] = z;
+            v.tint[1] = v.tint[3] = 1;
+            v.softness = -2;
+        }
+        std::vector<uint8_t> atlas(64*64*4, 255);
+        gpu.drawParticles(stage.vp, quad, 3, 3, atlas.data(), uint32_t(atlas.size()), true, &stage);
+    };
+    for (unsigned size : {64u, 97u})
+    {
+        for (int i=0; i<3; ++i)
+        {
+            z = i == 1 ? .8f : -.8f;
+            if (i == 2) frame.effects = {{Renderer::Effect::Correction}};
+            else frame.effects.clear();
+            auto view = viewport.draw(editorDevice(), size, size, frame);
+            std::vector<uint8_t> pixels(64*64*4);
+            if (!view || !captureEditor(nullptr,view,64,64,pixels.data()) || viewport.pick(size/2,size/2)!=17)
+                return false;
+            auto *pixel = &pixels[(32*64+32)*4];
+            if ((pixel[1] > pixel[0]+60) != (i != 1)) return false;
+        }
+    }
+    std::puts("Live HDR particles passed: atlas, occlusion, selection, post, resize");
+    return true;
+}
+
+static bool checkTrails(ViewportFrame frame)
+{
+    frame.camera.eyeSpacing[3] = 0;
+    frame.trailVertices = 3;
+    for (unsigned i=0; i<3; ++i)
+    {
+        auto v = frame.vertices[i];
+        v.color[0] = v.color[1] = 0;
+        v.color[2] = 1;
+        v.alpha = .75f;
+        v.position[2] = -.8f;
+        frame.vertices.push_back(v);
+    }
+    EditorViewport viewport;
+    std::vector<uint8_t> pixels(64*64*4);
+    for (int i=0;i<2;++i)
+    {
+        auto image = viewport.draw(editorDevice(),64,64,frame);
+        if (!image || !captureEditor(nullptr,image,64,64,pixels.data()) || viewport.pick(32,32)!=17) return false;
+        if ((pixels[(32*64+32)*4+2] > 165) != (i==0)) return false;
+        for (auto j=frame.vertices.size()-3; j<frame.vertices.size(); ++j) frame.vertices[j].position[2]=.8f;
+    }
+    std::puts("Trail blend, depth and picking passed");
+    return true;
 }
 
 static bool checkLayers(ViewportFrame frame)
@@ -316,7 +460,34 @@ int main(int, char **)
         frame.vertices.push_back({{0, .8f, z}, {0, 0, 1}, id});
     }
     frame.indices = {0, 1, 2, 3, 4, 5};
+    {
+        EditorViewport preview;
+        auto test = frame;
+        test.effects = {{Renderer::Effect::Custom, {}, "return vec4f(1.,0.,0.,1.);"},
+                        {Renderer::Effect::Custom, {}, "return vec4f(1.-color.rgb,color.a);"}};
+        if (!preview.draw(editorDevice(), 37, 23, test)) return 40;
+        auto pixels = preview.readRadiance();
+        if (pixels.empty() || pixels[0] != 0 || pixels[1] != 0x3c00 || pixels[2] != 0x3c00) return 41;
+        test.effects[0].body = "return vec4f(0.,1.,0.,1.);";
+        if (!preview.draw(editorDevice(), 37, 23, test)) return 42;
+        pixels = preview.readRadiance();
+        if (pixels.empty() || pixels[0] != 0x3c00 || pixels[1] != 0 || pixels[2] != 0x3c00) return 43;
+        // Editing a body may briefly produce invalid WGSL. Reject it once,
+        // then let the same viewport recover as soon as the source changes.
+        test.effects[0].body = "return undefinedColor;";
+        if (preview.draw(editorDevice(), 37, 23, test)) return 44;
+        if (preview.draw(editorDevice(), 37, 23, test)) return 45;
+        test.effects[0].body = "return vec4f(0.,0.,1.,1.);";
+        if (!preview.draw(editorDevice(), 37, 23, test)) return 46;
+        pixels = preview.readRadiance();
+        if (pixels.empty() || pixels[0] != 0x3c00 || pixels[1] != 0x3c00 || pixels[2] != 0) return 47;
+    }
+    const bool windows = io.BackendFlags & ImGuiBackendFlags_PlatformHasViewports;
+    if (windows)
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     int presented = 0;
+    SDL_WindowID detachedID = 0;
+    bool resized = false, merged = false;
     uint64_t thumbnail = 0;
     for (int i = 0; i < 120; ++i)
     {
@@ -331,7 +502,9 @@ int main(int, char **)
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         ImGui::DockSpaceOverViewport();
-        ImGui::SetNextWindowPos({16, 16});
+        auto *main = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos({main->Pos.x + 16, main->Pos.y + 16});
+        ImGui::SetNextWindowViewport(main->ID);
         ImGui::SetNextWindowSize({510, 440});
         ImGui::Begin("Scene");
         ImGui::Text("WebGPU  /  Frame %d", i);
@@ -354,8 +527,16 @@ int main(int, char **)
             return 5;
         ImGui::Image(ImTextureRef(scene), {450, 330});
         ImGui::End();
-        ImGui::SetNextWindowPos({540, 16});
-        ImGui::SetNextWindowSize({300, 440});
+        // Detach, resize, return to the main viewport, then exit with a child live.
+        const bool detached = windows && ((i >= 10 && i < 60) || i >= 100);
+        ImGuiWindowClass inspector;
+        if (detached)
+            inspector.ViewportFlagsOverrideSet = ImGuiViewportFlags_NoAutoMerge;
+        else
+            ImGui::SetNextWindowViewport(main->ID);
+        ImGui::SetNextWindowClass(&inspector);
+        ImGui::SetNextWindowPos({main->Pos.x + 540, main->Pos.y + 16});
+        ImGui::SetNextWindowSize({i >= 32 ? 320.f : 300.f, 440});
         ImGui::Begin("Inspector");
         ImGui::TextUnformatted(io.BackendRendererName);
         ImGui::ProgressBar(float(i) / 120);
@@ -385,19 +566,42 @@ int main(int, char **)
         }
         if (presentEditor(ImGui::GetDrawData()))
             ++presented;
+        if (windows)
+        {
+            ImGui::UpdatePlatformWindows();
+            ImGui::RenderPlatformWindowsDefault();
+            auto &viewports = ImGui::GetPlatformIO().Viewports;
+            if (i == 25 || i == 50 || i == 115)
+            {
+                if (viewports.Size != 2 || !viewports[1]->RendererUserData) return 13;
+                detachedID = SDL_WindowID(reinterpret_cast<uintptr_t>(viewports[1]->PlatformHandle));
+                auto *child = SDL_GetWindowFromID(detachedID);
+                if (!child || child == window || (SDL_GetWindowFlags(child) & SDL_WINDOW_OPENGL)) return 14;
+                int w, h;
+                if (i == 50 && SDL_GetWindowSize(child, &w, &h) && w == 320) resized = true;
+            }
+            if (i == 85)
+                merged = viewports.Size == 1 && detachedID && !SDL_GetWindowFromID(detachedID);
+        }
         if (i == 1 && !checkLayers(frame))
             return 8;
         if (i == 2 && !checkLighting(frame))
             return 9;
         if (i == 3 && !checkMaterials(frame))
             return 10;
+        if (i == 5 && !checkLiveParticles(frame)) return 47;
+        if (i == 6 && !checkTrails(frame)) return 48;
         if (i == 4 && !checkSky(frame))
             return 11;
     }
     std::printf("WebGPU editor presented=%d resizes=2 GLcontext=%d\n", presented,
                 SDL_GL_GetCurrentContext() != nullptr);
     bool ok = presented >= 110 && !SDL_GL_GetCurrentContext();
+    std::printf("Detached frames=%u resized=%d merged=%d supported=%d\n",
+                detachedEditorFrames(), resized, merged, windows);
+    if (windows) ok = ok && detachedEditorFrames() >= 50 && resized && merged;
     stopEditor();
+    if (windows && SDL_GetWindowFromID(detachedID)) ok = false;
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
     SDL_DestroyWindow(window);

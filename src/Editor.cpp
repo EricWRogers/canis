@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #include "DialogGraphEditor.hpp"
 #include <Canis/EditorGraphics.hpp>
 #include <Canis/EditorWorkspace.hpp>
@@ -103,6 +104,12 @@
 #include <stb_image_write.h>
 #include "AssetBrowser.hpp"
 #include "PreviewResources.hpp"
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
+#include "EditorSurfaces.hpp"
+#include "EditorStudio.inl"
+#endif
 
 namespace Canis
 {
@@ -268,6 +275,7 @@ namespace Canis
             newestWriteTime = std::max(newestWriteTime, GetAssetWriteTime(shaderBasePath));
             newestWriteTime = std::max(newestWriteTime, GetAssetWriteTime(shaderBasePath + ".vs"));
             newestWriteTime = std::max(newestWriteTime, GetAssetWriteTime(shaderBasePath + ".fs"));
+            newestWriteTime = std::max(newestWriteTime, GetAssetWriteTime(shaderBasePath + ".wgsl"));
         }
 
         return newestWriteTime;
@@ -1829,6 +1837,10 @@ namespace Canis
 
         bool UploadTerrainSplatmapTexture(TerrainAsset &_terrain)
         {
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (GraphicsBackend::webGPUOnly)
+                return bool(_terrain.GetInspectionSplatmap());
+#endif
             return _terrain.GetSplatmapTexture().id != 0;
         }
 
@@ -2824,6 +2836,7 @@ namespace Canis
         void ReloadEditorShaders()
         {
             AssetManager::ReloadLoadedShaders();
+            if (GraphicsBackend::webGPUOnly) return;
 
             Shader &debugLineShader = GetDebugLineShader();
             debugLineShader.Compile("assets/shaders/debug_line.vs", "assets/shaders/debug_line.fs");
@@ -4691,6 +4704,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     static std::string NormalizeShaderAssetPath(std::string _path)
     {
+        if (_path.size() > 5 && _path.ends_with(".wgsl"))
+            return _path.substr(0, _path.size() - 5);
+
         if (_path.size() > 3 && _path.ends_with(".vs"))
             return _path.substr(0, _path.size() - 3);
 
@@ -5650,10 +5666,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             std::string shaderPath = ResolveAssetRefPath(shaderNode);
             if (!shaderPath.empty())
             {
-                if (shaderPath.size() > 3 && shaderPath.ends_with(".vs"))
-                    shaderPath = shaderPath.substr(0, shaderPath.size() - 3);
-                else if (shaderPath.size() > 3 && shaderPath.ends_with(".fs"))
-                    shaderPath = shaderPath.substr(0, shaderPath.size() - 3);
+                shaderPath = NormalizeShaderAssetPath(shaderPath);
 
                 _material->shaderId = AssetManager::LoadShader(shaderPath);
                 if (_material->shaderId >= 0)
@@ -5873,6 +5886,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_csharp.reset();
 #endif
 #if CANIS_EDITOR
+#ifdef CANIS_WEBGPU_PREVIEW
+        for (auto &target : Studio::targets) target.reset();
+#endif
         if (EditorGraphics::UsesWebGPU())
             EditorGraphics::Shutdown();
         SaveScriptSession();
@@ -6034,6 +6050,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         int targetHeight = (m_gameViewportHeight > 0) ? m_gameViewportHeight : _window->GetWindowHeight();
 
         EnsureGameRenderTarget(targetWidth, targetHeight);
+        if (GraphicsBackend::webGPUOnly)
+        {
+            _window->SetRenderSize(targetWidth, targetHeight);
+            return;
+        }
         if (m_gameFramebuffer == 0)
             return;
 
@@ -6055,6 +6076,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         int targetHeight = (m_playViewportHeight > 0) ? m_playViewportHeight : _window->GetWindowHeight();
 
         EnsurePlayRenderTarget(targetWidth, targetHeight);
+        if (GraphicsBackend::webGPUOnly)
+        {
+            _window->SetRenderSize(targetWidth, targetHeight);
+            return;
+        }
         if (m_playFramebuffer == 0)
             return;
 
@@ -6072,6 +6098,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
     void Editor::EndGameRender(Window* _window)
     {
 #if CANIS_EDITOR
+        if (GraphicsBackend::webGPUOnly) return;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, _window->GetWindowWidth(), _window->GetWindowHeight());
 #endif
@@ -6101,6 +6128,25 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         m_lastSceneCameraCachePath = cachePathString;
 
         constexpr int thumbnailSize = 256;
+#ifdef CANIS_WEBGPU_PREVIEW
+        const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
+        if (views && views->sceneImage)
+        {
+            // Reuse the live camera. A second render here would run systems
+            // again and could replace the viewport's selection buffer.
+            constexpr int stride = thumbnailSize * 4;
+            std::vector<unsigned char> pixels(thumbnailSize * stride);
+            if (!WebGPU::captureEditor(nullptr, views->sceneImage, thumbnailSize, thumbnailSize,
+                                       pixels.data(), float(m_gameTextureWidth) / std::max(1, m_gameTextureHeight)))
+                return;
+            std::error_code error;
+            std::filesystem::create_directories(cachePath.parent_path(), error);
+            if (error || !stbi_write_png(cachePath.string().c_str(), thumbnailSize, thumbnailSize, 4,
+                                         pixels.data() + (thumbnailSize-1)*stride, -stride))
+                Debug::Warning("Could not save native Scene preview '%s'", cachePath.string().c_str());
+            return;
+        }
+#endif
         EnsureRenderTarget(m_sceneThumbnailTarget, thumbnailSize, thumbnailSize);
         if (m_sceneThumbnailTarget.framebuffer == 0)
             return;
@@ -6284,24 +6330,26 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
         }
 
-        // Keep the authored renderer for the playing Game camera,
-        // terrain tools, UI editing, VR and unsupported geometry.
+        // Scene and Game are independent. A 2D Scene camera must not
+        // switch the playing Game camera back to the authored renderer.
         grid.sceneImage = grid.gameImage = 0;
         if (!grid.initialized)
         {
             grid.initialized = true;
+            if (EditorGraphics::UsesWebGPU()) grid.mode = SceneGrid::Mode::Materials;
             if (const auto *mode = std::getenv("CANIS_WEBGPU_VIEWPORT"))
             {
+                if (!GraphicsBackend::webGPUOnly && std::string_view(mode) == "authored") grid.mode = SceneGrid::Mode::Authored;
                 if (std::string_view(mode) == "materials") grid.mode = SceneGrid::Mode::Materials;
                 if (std::string_view(mode) == "solid") grid.mode = SceneGrid::Mode::Solid;
                 if (std::string_view(mode) == "normals") grid.mode = SceneGrid::Mode::Normals;
             }
         }
         grid.normals = grid.mode == SceneGrid::Mode::Normals;
-        const bool inspect = EditorGraphics::UsesWebGPU() && m_mode != EditorMode::HIDDEN &&
-            !m_terrainToolEnabled && m_app->GetVR() == nullptr &&
-            m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D &&
-            grid.mode != SceneGrid::Mode::Authored;
+        const bool nativeEditor = EditorGraphics::UsesWebGPU() && m_mode != EditorMode::HIDDEN &&
+                                  m_app->GetVR() == nullptr;
+        const bool canvasView = nativeEditor && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D;
+        const bool inspect = nativeEditor && (canvasView || grid.mode != SceneGrid::Mode::Authored);
 
         // Pass 1: runtime/game camera (used by Game panel).
         m_scene->ClearEditorCameraOverrides();
@@ -6309,10 +6357,20 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             RenderMetrics::Scope timing("Game viewport");
             grid.scenePass = false;
-            grid.requested = inspect && m_mode == EditorMode::EDIT;
+            grid.requested = inspect && (GraphicsBackend::webGPUOnly || m_mode == EditorMode::EDIT || grid.mode == SceneGrid::Mode::Materials);
             BeginPlayRender(m_window);
             m_scene->Render(_deltaTime, true);
             grid.requested = false;
+#ifdef CANIS_WEBGPU_PREVIEW
+            // Empty menu scenes may have neither a mesh renderer nor a canvas.
+            if (inspect && !grid.gameImage && (GraphicsBackend::webGPUOnly || !m_scene->GetSystem<MeshRenderer3DSystem>()))
+            {
+                WebGPU::ViewportFrame frame;
+                const auto clear = m_window->GetClearColor();
+                frame.clear = {clear.r,clear.g,clear.b,1};
+                grid.gameImage = WebGPU::drawViewport(false,m_playTextureWidth,m_playTextureHeight,frame);
+            }
+#endif
             m_playRenderProjection = m_scene->GetLastRenderProjection();
             m_playRenderView = m_scene->GetLastRenderView();
             EndGameRender(m_window);
@@ -6325,11 +6383,25 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             grid.scenePass = true;
             grid.requested = inspect;
             BeginGameRender(m_window);
-            m_scene->Render(_deltaTime, true);
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (canvasView)
+            {
+                // The Scene canvas uses its own projection and render size.
+                // Composite here while the camera override is still active.
+                WebGPU::ViewportFrame frame;
+                const auto clear = m_window->GetClearColor();
+                frame.clear = {clear.r, clear.g, clear.b, 1};
+                grid.sceneImage = WebGPU::drawViewport(true, m_gameTextureWidth, m_gameTextureHeight, frame);
+                if (grid.sceneImage)
+                    m_scene->CompositeScreenSpaceUI(0, m_gameTextureWidth, m_gameTextureHeight);
+            }
+            if (!grid.sceneImage)
+#endif
+                m_scene->Render(_deltaTime, true);
             grid.requested = false;
             m_gameRenderProjection = m_scene->GetLastRenderProjection();
             m_gameRenderView = m_scene->GetLastRenderView();
-            if (!grid.sceneImage)
+            if (!grid.sceneImage && !GraphicsBackend::webGPUOnly)
             {
                 RenderGameDebug();
                 CacheSceneCameraFrameIfNeeded();
@@ -6393,6 +6465,8 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             captureIo.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         }
         ImGui::NewFrame();
+        // Native thumbnail capture uses ImGui GPU buffers allocated by NewFrame.
+        if (grid.sceneImage) CacheSceneCameraFrameIfNeeded();
         Profiler::Get().End(uiFrameTiming,Profiler::Now());
         const int uiPanelTiming=Profiler::Get().Begin("Editor panels",Profiler::Category::Editor,Profiler::Now());
         const auto* panelViewport = ImGui::GetMainViewport();
@@ -6561,7 +6635,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         // Update and Render additional Platform Windows
         // (Platform functions may change the current OpenGL context, so we save/restore it to make it easier to paste this code elsewhere.
         //  For this specific demo app we could also call SDL_GL_MakeCurrent(window, gl_context) directly)
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        if (!EditorGraphics::UsesWebGPU() && (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable))
         {
             Profiler::Scope platformTiming("Editor platform windows",Profiler::Category::Editor);
             SDL_Window *backup_current_window = SDL_GL_GetCurrentWindow();
@@ -8376,17 +8450,22 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (geometryModes && !mode && views.mode != SceneGrid::Mode::Authored)
             mode = views.mode == SceneGrid::Mode::Solid ? 2 : views.mode == SceneGrid::Mode::Normals ? 3 : 4;
         ImGui::SetNextItemWidth(mode == 4 ? 112.0f : mode > 1 ? 94.0f : 70.0f);
-        if (ImGui::Combo("##SceneCameraMode", &mode, labels, geometryModes ? 5 : 2))
+        const int firstMode = GraphicsBackend::webGPUOnly ? 1 : 0;
+        mode -= firstMode;
+        if (ImGui::Combo("##SceneCameraMode", &mode, labels + firstMode, (geometryModes ? 5 : 2) - firstMode))
         {
+            mode += firstMode;
             m_sceneCameraMode = mode == 1 ? SceneCameraMode::SCENE_CAMERA_2D : SceneCameraMode::SCENE_CAMERA_3D;
             views.mode = mode == 2 ? SceneGrid::Mode::Solid :
                          mode == 3 ? SceneGrid::Mode::Normals :
-                         mode == 4 ? SceneGrid::Mode::Materials : SceneGrid::Mode::Authored;
+                         (mode == 4 || mode == 1) ? SceneGrid::Mode::Materials : SceneGrid::Mode::Authored;
             MarkSceneCameraConfigDirty();
         }
-        if (geometryModes)
+        if (GraphicsBackend::webGPUOnly)
+            ImGui::SetItemTooltip("Materials shows surface shaders. Solid shows tints. Normals shows face directions.");
+        else if (geometryModes)
             ImGui::SetItemTooltip("Materials shows standard texture maps. Solid shows tints. Normals shows face directions.\n"
-                                  "During Play, only Scene uses inspection. Game keeps its authored materials and effects.");
+                                  "Materials also renders the playing Game camera. Choose 3D for the OpenGL reference.");
 
         if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_3D && m_mode == EditorMode::EDIT)
         {
@@ -8537,9 +8616,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 m_gameViewportHeight = nextHeight;
             }
 
-            if (m_gameColorTexture != 0)
+            const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
+            if (m_gameColorTexture != 0 || (views && views->sceneImage))
             {
-                const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
                 const auto nativeImage = views ? views->sceneImage : 0;
                 PostProcessResult renderResult{};
                 if (!nativeImage)
@@ -9063,10 +9142,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
         if (nextWidth > 0 && nextHeight > 0)
         {
-            if (m_playColorTexture != 0)
+            const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
+            if (m_playColorTexture != 0 || (views && views->gameImage))
             {
-                const auto *views = m_scene->GetRegistry().ctx().find<SceneGrid>();
                 const auto nativeImage = views ? views->gameImage : 0;
+                if (nativeImage) m_scene->CompositeScreenSpaceUI(m_playFramebuffer,m_playTextureWidth,m_playTextureHeight);
                 PostProcessResult renderResult{};
                 if (!nativeImage)
                 {
@@ -9177,6 +9257,40 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         {
             ResetVertexSnapDrag();
             return;
+        }
+
+        // Draw 2D guides over the actual panel rectangle. They stay sharp
+        // at any zoom and never enter the Game view or the scene thumbnail.
+        if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D && EditorGraphics::UsesWebGPU())
+        {
+            const ImVec4 viewport(m_gameViewportPosX, m_gameViewportPosY,
+                                  m_gameViewportDrawWidth, m_gameViewportDrawHeight);
+            const auto &camera = m_scene->GetEditorCamera2DMatrix();
+            auto *draw = ImGui::GetWindowDrawList();
+            draw->PushClipRect({viewport.x, viewport.y}, {viewport.x + viewport.z, viewport.y + viewport.w}, true);
+            const auto cursor = ScenePoint2D(camera, m_selectionMouseWorld, viewport);
+            const auto ink = IM_COL32(255, 196, 66, 240);
+            draw->AddLine({cursor.x - 7, cursor.y}, {cursor.x + 7, cursor.y}, ink);
+            draw->AddLine({cursor.x, cursor.y - 7}, {cursor.x, cursor.y + 7}, ink);
+            const auto &entities = m_scene->GetEntities();
+            if (m_index >= 0 && size_t(m_index) < entities.size() && entities[m_index])
+            {
+                auto &entity = *entities[m_index];
+                if (auto *rect = entity.TryGetComponent<RectLayout>())
+                {
+                    const auto bounds = GetRenderBounds(entity, *rect);
+                    const auto lo = bounds.min;
+                    const auto hi = lo + bounds.size;
+                    Vector2 corners[] = {lo, {hi.x, lo.y}, hi, {lo.x, hi.y}};
+                    for (auto &corner : corners)
+                    {
+                        RotatePointAroundPivot(corner, bounds.rotationPivot, -rect->GetRotation());
+                        draw->PathLineTo(ScenePoint2D(camera, corner, viewport));
+                    }
+                    draw->PathStroke(ink, ImDrawFlags_Closed, 1.5f);
+                }
+            }
+            draw->PopClipRect();
         }
 
         if (m_index < 0 || m_index >= m_scene->GetEntities().size())
@@ -9506,6 +9620,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (_width <= 0 || _height <= 0)
             return;
 
+        if (GraphicsBackend::webGPUOnly)
+        {
+            m_gameTextureWidth = _width;
+            m_gameTextureHeight = _height;
+            return;
+        }
         if (m_gameFramebuffer != 0 &&
             _width == m_gameTextureWidth &&
             _height == m_gameTextureHeight)
@@ -9592,6 +9712,12 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (_width <= 0 || _height <= 0)
             return;
 
+        if (GraphicsBackend::webGPUOnly)
+        {
+            m_playTextureWidth = _width;
+            m_playTextureHeight = _height;
+            return;
+        }
         if (m_playFramebuffer != 0 &&
             _width == m_playTextureWidth &&
             _height == m_playTextureHeight)
@@ -12760,6 +12886,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         if (EditorSectionHeader("Studio preview", ImGuiTreeNodeFlags_DefaultOpen))
         {
             unsigned int previewTexture = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+            const auto studio = EditorGraphics::UsesWebGPU() ? Studio::asset(Studio::Inspector, materialPath, false) : 0;
+            if (studio)
+            {
+                const float size = std::clamp(ImGui::GetContentRegionAvail().x, 1.f, 256.f);
+                ImGui::Image(ImTextureID(studio), ImVec2(size, size));
+            }
+            else
+#endif
             if (GetMaterialPreviewTexture(materialPath, previewTexture) && previewTexture != 0)
             {
                 const float size = std::max(1.0f, std::min(256.0f, ImGui::GetContentRegionAvail().x));
@@ -12837,6 +12972,10 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 {
                     ImGui::Text("Vertex: %s.vs%s", shaderBase.c_str(), hasVertex ? "" : " (missing)");
                     ImGui::Text("Fragment: %s.fs%s", shaderBase.c_str(), hasFragment ? "" : " (missing)");
+                    if (FileExists((shaderBase + ".wgsl").c_str()))
+                        ImGui::Text("WebGPU: %s.wgsl", shaderBase.c_str());
+                    else
+                        ImGui::TextUnformatted("WebGPU uses standard shading");
                 }
                 ImGui::EndTooltip();
             }
@@ -16911,6 +17050,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             int index = 1;
             while (fs::exists(vertexPath) || fs::exists(fragmentPath) ||
+                   fs::exists(basePath.string() + ".wgsl") || fs::exists(basePath.string() + ".wgsl.meta") ||
                    fs::exists(vertexPath.string() + ".meta") || fs::exists(fragmentPath.string() + ".meta"))
             {
                 basePath = _folderPath / ("new_shader_" + std::to_string(index));
@@ -16951,6 +17091,18 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 (void)AssetManager::GetMetaFile(vertexPath.string());
             if (copiedFragment)
                 (void)AssetManager::GetMetaFile(fragmentPath.string());
+            if (copiedVertex && copiedFragment)
+            {
+                const auto companion = basePath.string() + ".wgsl";
+                std::ofstream file(companion);
+                file << "// Edit this body to customize the WebGPU material.\n"
+                        "return canisLit(v, fragmentUV, false);\n";
+                file.close();
+                if (file)
+                    (void)AssetManager::GetMetaFile(companion);
+                else
+                    Debug::Warning("Could not create WebGPU shader '%s'", companion.c_str());
+            }
         }
 
         if (ImGui::MenuItem("Shader Graph"))
@@ -17083,6 +17235,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
             AssetPreviewGLState()
             {
+                if (GraphicsBackend::webGPUOnly) return;
                 glGetIntegerv(GL_CURRENT_PROGRAM,&program);
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawFramebuffer);
                 glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&readFramebuffer);
@@ -17122,6 +17275,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
             ~AssetPreviewGLState()
             {
+                if (GraphicsBackend::webGPUOnly) return;
                 for(size_t i=0;i<textures.size();++i) {
                     glActiveTexture(GL_TEXTURE0+static_cast<GLenum>(i));
                     glBindTexture(GL_TEXTURE_2D,static_cast<GLuint>(textures[i].texture2D));
@@ -17183,6 +17337,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     bool Editor::GetMaterialPreviewTexture(const std::string &_materialPath, unsigned int &_textureId)
     {
+        if (GraphicsBackend::webGPUOnly) return false;
         _textureId = 0;
         MaterialPreviewCacheEntry &cache = m_materialPreviewCache[_materialPath];
         const double nowSeconds = static_cast<double>(Time::TimeSinceLaunch()) / 1000.0;
@@ -17395,6 +17550,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
     unsigned int Editor::RenderAnimatorPreview(ModelAsset &model, const ModelAsset::Pose3D &pose,
                                                 float yaw, float pitch, float zoom, float aspect)
     {
+        if (GraphicsBackend::webGPUOnly) return 0;
         Vector3 low, high;
         if (!model.GetLocalBounds(low,high)) return 0;
         AssetPreviewGLState guard;
@@ -17431,6 +17587,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     bool Editor::GetModelPreviewTexture(const std::string &_modelPath, unsigned int &_textureId)
     {
+        if (GraphicsBackend::webGPUOnly) return false;
         _textureId = 0;
         MaterialPreviewCacheEntry &cache = m_modelPreviewCache[_modelPath];
         const bool turntable = m_browser && m_browser->spin && m_browser->preview == _modelPath;
@@ -17591,6 +17748,9 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
 
     void Editor::DestroyAssetPreviewCache()
     {
+#ifdef CANIS_WEBGPU_PREVIEW
+        while (!Studio::thumbnails.empty()) Studio::discard(Studio::thumbnails.begin()->first);
+#endif
         for (auto &entry : m_materialPreviewCache)
             DestroyRenderTarget(entry.second.renderTarget);
         m_materialPreviewCache.clear();
@@ -17658,6 +17818,13 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
             if (cache.lastRenderSeconds >= 0) textureId = cache.renderTarget.colorTexture;
             flipVertically = true;
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (auto it = Studio::thumbnails.find(_assetPath); it != Studio::thumbnails.end())
+            {
+                textureId = it->second;
+                flipVertically = false;
+            }
+#endif
         }
         else if (visible && _meta != nullptr && _meta->type == MetaFileAsset::FileType::MODEL)
         {
@@ -17670,6 +17837,23 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
             if (cache.lastRenderSeconds >= 0) textureId = cache.renderTarget.colorTexture;
             flipVertically = true;
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (auto it = Studio::thumbnails.find(_assetPath); it != Studio::thumbnails.end())
+            {
+                textureId = it->second;
+                flipVertically = false;
+            }
+#endif
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (m_browser && m_browser->spin && m_browser->preview == _assetPath && EditorGraphics::UsesWebGPU())
+            {
+                if (auto view = Studio::asset(Studio::Turntable, _assetPath, true))
+                {
+                    textureId = view;
+                    flipVertically = false;
+                }
+            }
+#endif
         }
         else if (visible && _meta != nullptr && _meta->type == MetaFileAsset::FileType::SCENE)
         {
@@ -18732,8 +18916,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Automatic inherits the launcher/system choice. Linux applies the preference when the GPU can be identified. Other platforms use OS graphics settings. VR may require the headset runtime to use the same GPU.");
             detail("Restart required.");
-            const auto* activeGpu = glGetString(GL_RENDERER);
-            ImGui::TextWrapped("Active GPU: %s", activeGpu ? reinterpret_cast<const char*>(activeGpu) : "Unknown");
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (EditorGraphics::UsesWebGPU())
+                ImGui::TextWrapped("Active GPU: %s (WebGPU)", WebGPU::editorAdapterName());
+            else
+#endif
+            {
+                const auto *activeGpu = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+                ImGui::TextWrapped("Active GPU: %s", activeGpu ? activeGpu : "Unknown");
+            }
             if (!GetGpuPreferenceWarning().empty())
                 ImGui::TextWrapped("%s", GetGpuPreferenceWarning().c_str());
 
@@ -20316,6 +20507,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             return;
         }
 
+        if (GraphicsBackend::webGPUOnly) return;
         EnsureGamePickingRenderTarget(targetWidth, targetHeight);
         if (m_gamePickingFramebuffer == 0)
             return;

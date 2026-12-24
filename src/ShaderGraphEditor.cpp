@@ -1,3 +1,4 @@
+#include "GraphicsBackend.hpp"
 #include "ShaderGraphTiming.hpp"
 #include "ShaderGraphLinks.hpp"
 #include "ShaderGraphPreparation.hpp"
@@ -13,6 +14,13 @@
 #include <Canis/IOManager.hpp>
 #include <Canis/OpenGL.hpp>
 #include <Canis/ShaderGraph.hpp>
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "EditorGPU.hpp"
+#include "EditorViewport.hpp"
+namespace Canis {
+bool BuildWebGPUSurface(const ShaderGraphDocument &, const MaterialFields &, std::string &, std::array<int,6> &);
+}
+#endif
 #include <Canis/Time.hpp>
 
 #include <imgui.h>
@@ -120,6 +128,13 @@ namespace Canis
         struct ShaderGraphRenderedPreviewCacheEntry
         {
             RenderTarget renderTarget = {};
+            uint64_t view = 0;
+#ifdef CANIS_WEBGPU_PREVIEW
+            std::unique_ptr<WebGPU::EditorViewport> native;
+            std::string program;
+            std::array<int,6> images{};
+#endif
+            uint64_t image() const { return view ? view : renderTarget.colorTexture; }
             int revision = -1;
             double lastDraw = -1;
             bool failed = false;
@@ -493,6 +508,23 @@ namespace Canis
             try
             {
                 const auto preview = BuildShaderGraphPreviewDocument(_document, _previewNode);
+#ifdef CANIS_WEBGPU_PREVIEW
+                cacheEntry.view = 0;
+                cacheEntry.program.clear();
+                if (WebGPU::editorActive() && BuildWebGPUSurface(preview,MaterialFields{},cacheEntry.program,cacheEntry.images))
+                {
+                    cacheEntry.lastDraw = -1;
+                    cacheEntry.failed = false;
+                    return true;
+                }
+                cacheEntry.program.clear();
+                if (GraphicsBackend::webGPUOnly)
+                {
+                    cacheEntry.failed = true;
+                    cacheEntry.message = "This graph could not be compiled for WebGPU.";
+                    return false;
+                }
+#endif
                 auto output = PrepareGraphSources(previewGraphPath, preview);
                 if (!SaveShaderGraphDocument(previewGraphPath, preview) ||
                     !output.publish(output.vertex, output.fragment, &cacheEntry.message)) return false;
@@ -523,13 +555,16 @@ namespace Canis
             return true;
         }
 
+#ifdef CANIS_WEBGPU_PREVIEW
+#include "ShaderGraphViewport.inl"
+#endif
         bool RenderShaderGraphPreviewToTexture(
             const std::string &_graphPath,
             const ShaderGraphDocument &_document,
             const ShaderGraphNode &_previewNode,
             const int _width,
             const int _height,
-            unsigned int &_outTextureId)
+            uint64_t &_outTextureId)
         {
             _outTextureId = 0;
             if (_previewNode.type != "Preview" || _width <= 0 || _height <= 0)
@@ -539,10 +574,10 @@ namespace Canis
                 return false;
 
             auto &cached = g_shaderGraphRenderedPreviewCache[GetShaderGraphPreviewTempGraphPath(_graphPath, _previewNode.id)];
-            if (cached.lastDraw >= 0 && cached.renderTarget.colorTexture &&
+            if (cached.lastDraw >= 0 && cached.image() &&
                 (!g_shaderGraphEditorViewStates.at(_graphPath).live || ImGui::GetTime() - cached.lastDraw < 1.0 / 24.0))
             {
-                _outTextureId = cached.renderTarget.colorTexture;
+                _outTextureId = cached.image();
                 return true;
             }
             // Give overdue visible nodes priority even at frame rates below the preview rate.
@@ -561,7 +596,7 @@ namespace Canis
             cached.requested = frame;
             if (draws >= 4 || cached.lastDraw > deadline)
             {
-                _outTextureId = cached.lastDraw < 0 ? 0 : cached.renderTarget.colorTexture;
+                _outTextureId = cached.lastDraw < 0 ? 0 : cached.image();
                 return _outTextureId != 0;
             }
             ++draws;
@@ -569,6 +604,37 @@ namespace Canis
             if (model == nullptr)
                 return false;
 
+            const float aspect = static_cast<float>(_width) / static_cast<float>(_height);
+            // The preview plane spans [-.6,.6]. Map all of its UVs to the tile without a camera margin.
+            const bool tile = _previewNode.previewMesh == kShaderGraphPreviewMeshPlane && _previewNode.id != -2;
+            const Matrix4 projection = tile ? glm::ortho(-.6f,.6f,-.6f,.6f,.05f,32.f)
+                                            : glm::perspective(DEG2RAD * 36.0f, std::max(aspect, 0.01f), 0.05f, 32.0f);
+            const Vector3 cameraPosition = (_previewNode.previewMesh == kShaderGraphPreviewMeshPlane)
+                ? Vector3(0.0f, 0.0f, 2.1f)
+                : Vector3(0.0f, 0.15f, 2.7f);
+            const Matrix4 view = glm::lookAt(cameraPosition, Vector3(0.0f), Vector3(0.0f, 1.0f, 0.0f));
+            Matrix4 modelMatrix = BuildShaderGraphPreviewModelMatrix(*model, _previewNode);
+            if (_previewNode.id == -2)
+            {
+                auto &state = g_shaderGraphEditorViewStates.at(_graphPath);
+                Matrix4 orbit = glm::rotate(Matrix4(1.f), state.pitch, Vector3(1,0,0));
+                orbit = glm::rotate(orbit, state.yaw, Vector3(0,1,0));
+                modelMatrix = glm::scale(orbit, Vector3(state.scale)) * modelMatrix;
+            }
+
+#ifdef CANIS_WEBGPU_PREVIEW
+            if (!cached.program.empty())
+            {
+                if (!DrawGraphViewport(cached,*model,projection,view,modelMatrix,cameraPosition,_width,_height))
+                {
+                    cached.failed=true;
+                    cached.message="WebGPU preview could not render this surface";
+                    return false;
+                }
+                _outTextureId=cached.view;
+                return true;
+            }
+#endif
             const std::string previewGraphPath = GetShaderGraphPreviewTempGraphPath(_graphPath, _previewNode.id);
             MaterialAsset *materialAsset = AssetManager::GetMaterial(GetShaderGraphGeneratedMaterialPath(previewGraphPath));
             if (materialAsset == nullptr || materialAsset->shaderId < 0)
@@ -618,24 +684,6 @@ namespace Canis
                 glDisable(GL_CULL_FACE);
             }
 
-            const float aspect = static_cast<float>(cacheEntry.renderTarget.width) / static_cast<float>(cacheEntry.renderTarget.height);
-            // The preview plane spans [-.6,.6]. Map all of its UVs to the tile without a camera margin.
-            const bool tile = _previewNode.previewMesh == kShaderGraphPreviewMeshPlane && _previewNode.id != -2;
-            const Matrix4 projection = tile ? glm::ortho(-.6f,.6f,-.6f,.6f,.05f,32.f)
-                                            : glm::perspective(DEG2RAD * 36.0f, std::max(aspect, 0.01f), 0.05f, 32.0f);
-            const Vector3 cameraPosition = (_previewNode.previewMesh == kShaderGraphPreviewMeshPlane)
-                ? Vector3(0.0f, 0.0f, 2.1f)
-                : Vector3(0.0f, 0.15f, 2.7f);
-            const Matrix4 view = glm::lookAt(cameraPosition, Vector3(0.0f), Vector3(0.0f, 1.0f, 0.0f));
-            Matrix4 modelMatrix = BuildShaderGraphPreviewModelMatrix(*model, _previewNode);
-            if (_previewNode.id == -2)
-            {
-                auto &state = g_shaderGraphEditorViewStates.at(_graphPath);
-                Matrix4 orbit = glm::rotate(Matrix4(1.f), state.pitch, Vector3(1,0,0));
-                orbit = glm::rotate(orbit, state.yaw, Vector3(0,1,0));
-                modelMatrix = glm::scale(orbit, Vector3(state.scale)) * modelMatrix;
-            }
-
             shader->Use();
             shader->SetMat4("P", projection);
             shader->SetMat4("V", view);
@@ -675,7 +723,7 @@ namespace Canis
         {
             const int previewWidth = 256;
             const int previewHeight = 256;
-            unsigned int textureId = 0;
+            uint64_t textureId = 0;
             if (!RenderShaderGraphPreviewToTexture(_graphPath, _document, _previewNode, previewWidth, previewHeight, textureId))
                 return false;
 
@@ -683,8 +731,8 @@ namespace Canis
                 (ImTextureID)(intptr_t)textureId,
                 _previewRect.Min,
                 _previewRect.Max,
-                ImVec2(0.0f, 1.0f),
-                ImVec2(1.0f, 0.0f),
+                ImVec2(0, textureId > UINT32_MAX ? 0 : 1),
+                ImVec2(1, textureId > UINT32_MAX ? 1 : 0),
                 IM_COL32(255, 255, 255, 255), 3.f, ImDrawFlags_RoundCornersBottom);
             return true;
         }
@@ -1803,8 +1851,8 @@ namespace Canis
                 {
                     if (cached != g_shaderGraphRenderedPreviewCache.end() && cached->second.revision == m_state.revision &&
                         cached->second.lastDraw >= 0 && !cached->second.failed)
-                        list->AddImageRounded((ImTextureID)(intptr_t)cached->second.renderTarget.colorTexture,
-                                              box.Min,box.Max,ImVec2(0,1),ImVec2(1,0),IM_COL32_WHITE,3,
+                        list->AddImageRounded((ImTextureID)(intptr_t)cached->second.image(),
+                                              box.Min,box.Max,ImVec2(0,cached->second.view ? 0 : 1),ImVec2(1,cached->second.view ? 1 : 0),IM_COL32_WHITE,3,
                                               ImDrawFlags_RoundCornersBottom);
                     return;
                 }

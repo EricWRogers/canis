@@ -29,7 +29,9 @@ namespace Canis
     // CPU-only, thread-local stb settings; safe on asset workers.
     DecodedImage DecodeImageRGBA(const std::string &path);
     size_t ImageRGBAByteSize(const std::string &path);
-    // Requires the rendering thread's current GL context.
+    // Upload on the render thread. The id is an opaque sprite handle in a
+    // native editor. Release only standalone uploads, never an asset's handle.
+    void ReleaseUploadedImage(GLTexture &texture);
     GLTexture UploadDecodedImage(const DecodedImage &image);
 	extern bool ReadFileToBuffer(std::string filePath, std::vector<unsigned char> &buffer);
 

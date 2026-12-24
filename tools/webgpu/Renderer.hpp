@@ -18,6 +18,7 @@ class Renderer
     friend struct EditorSurface;
     friend class EditorViewport;
   public:
+    const std::string &adapterName() const { return selectedAdapter; }
     Renderer() = default;
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
@@ -35,10 +36,26 @@ class Renderer
     };
     static constexpr uint32_t maxParticleVertices = 393216, atlasBytes = 64 * 8192 * 4;
     void initializeParticles(const char *shaderFile, WGPUBackendType backend = WGPUBackendType_Undefined,
-                             WGPUDevice shared = nullptr);
+                             WGPUDevice shared = nullptr, uint32_t w = width, uint32_t h = height);
     WGPUTextureView particleOutput() const { return color; }
+    struct SpatialInstance
+    {
+        float data[20], kind;
+    };
+    struct StageCamera
+    {
+        float vp[16], inverse[16], eye[4], room[4], sun[4];
+        float sunlight[4]{1.85f, 1.72f, 1.53f, 0}, ambient[4]{.16f,.18f,.22f,0};
+        float lamps[4][4]{{-1.4f,.74f,1.1f,4}}, radiance[4][4]{{.4f,1.6f,4,0}};
+        float lightMatrix[16]{};
+    };
+    struct ParticleStage : StageCamera
+    {
+        std::vector<SpatialInstance> instances;
+    };
     void drawParticles(const float *projection, const ParticleVertex *data, uint32_t count,
-                       uint32_t alphaCount, const uint8_t *atlas, uint32_t bytes, bool editorBackground = false);
+                       uint32_t alphaCount, const uint8_t *atlas, uint32_t bytes, bool editorBackground = false,
+                       const ParticleStage *stage = nullptr);
     // Same light budget and cone convention as DirectLightingGLSL.hpp.
     struct LocalLight
     {
@@ -56,7 +73,8 @@ class Renderer
         Occlusion,
         Bloom,
         Correction,
-        Fog
+        Fog,
+        Custom
     };
     struct PostSettings
     {
@@ -71,6 +89,7 @@ class Renderer
     {
         Effect effect;
         PostSettings settings{};
+        std::string body{};
     };
     void setPostProcess(const char *shader, const std::vector<PostPass> &passes);
     static std::vector<PostPass> studyPasses();
@@ -111,10 +130,25 @@ class Renderer
     WGPURenderPipeline particlePipelines[2]{};
     WGPUBindGroup particleGroups[2]{};
     WGPUBuffer particleVertices{}, projectionBuffer{};
-    WGPUTexture particleAtlas{};
+    // Borrow the viewport attachments for the duration of its render pass.
+    bool liveStage = false;
+    uint32_t stageWidth = width, stageHeight = height;
+    WGPUTexture particleAtlas{}, stageCopy{}, stageZ{}, opaqueZ{};
+    WGPUTextureView stageDepth{}, casterDepth{}, casterOpacity{};
+    WGPUBuffer castCamera{};
+    WGPURenderPipeline casterPipeline{}, receiverPipeline{}, hazePipeline{};
+    WGPUBindGroup casterGroup{}, receiverGroup{}, hazeGroup{};
+    void drawHeat(WGPUCommandEncoder, const ParticleStage &);
+    WGPUBuffer stageCamera{}, stageInstances{};
+    WGPURenderPipeline stagePipeline{}, spatialPipeline{}, meshPipeline{};
+    WGPUBindGroup stageGroup{}, spatialGroup{}, meshGroup{};
+    void initializeStage(WGPUShaderModule, WGPUTextureView, WGPUSampler);
+    void drawStage(WGPUCommandEncoder, const ParticleStage &);
+    WGPUInstance instance{};
     WGPUSurface surface{};
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_RGBA8Unorm;
+    std::string selectedAdapter;
     WGPUDevice device{};
     WGPUQueue queue{};
     std::vector<Sprites::Frame> spriteFrames;
@@ -129,13 +163,14 @@ class Renderer
     struct PostStage
     {
         WGPURenderPipeline pipeline{};
-        WGPUBindGroup group{}, groups[4]{};
+        WGPUBindGroup group{}, groups[20]{};
         WGPUBuffer uniform{};
         PostPass pass{};
     };
     std::vector<PostStage> postStages;
-    std::array<WGPURenderPipeline, 4> postPipelines{};
+    std::array<WGPURenderPipeline, 20> postPipelines{};
     size_t activeStages{};
+    WGPUTexture postSource{}; // Owned by the renderer alongside the post-process views.
     WGPUTextureView postColors[2]{}, postDepth{};
     WGPUSampler postLinear{}, postNearest{};
     WGPUShaderModule postModule{};

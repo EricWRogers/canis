@@ -268,7 +268,7 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
                                                              : WGPUInstanceBackend_GL;
         instanceDesc.nextInChain = &extras.chain;
     }
-    auto instance = own(wgpuCreateInstance(&instanceDesc), wgpuInstanceRelease);
+    instance = own(wgpuCreateInstance(&instanceDesc), wgpuInstanceRelease);
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     if (nativeWindow)
     {
@@ -297,6 +297,8 @@ void Renderer::initializeDevice(WGPUBackendType backend, WGPUChainedStruct *nati
         throw std::runtime_error("Missing adapter info");
     std::cout << "Adapter " << text(info.device) << " " << text(info.description)
               << " backend=" << int(info.backendType) << " type=" << int(info.adapterType) << std::endl;
+    selectedAdapter = text(info.device);
+    if (selectedAdapter.empty()) selectedAdapter = text(info.description);
     wgpuAdapterInfoFreeMembers(info);
     WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
     const WGPUFeatureName timestamp = WGPUFeatureName_TimestampQuery;
@@ -957,8 +959,15 @@ uint32_t Renderer::visibleIndices()
     return count;
 }
 
-void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backend, WGPUDevice shared)
+#include "ParticleStage.inl"
+void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backend, WGPUDevice shared,
+                                   uint32_t w, uint32_t h)
 {
+    if (!liveStage && shared)
+    {
+        stageWidth = w;
+        stageHeight = h;
+    }
     if (shared)
     {
         if (device)
@@ -970,19 +979,24 @@ void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backe
     else
         initializeDevice(backend, nullptr, width, height);
     auto module = loadShader(shaderFile);
-    target = texture(width, height, colorFormat, WGPUTextureUsage_RenderAttachment |
-                     WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding);
-    color = view(target);
+    if (!liveStage)
+    {
+        target = texture(stageWidth, stageHeight, colorFormat, WGPUTextureUsage_RenderAttachment |
+                         WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding);
+        color = view(target);
+    }
     particleVertices = buffer(maxParticleVertices * sizeof(ParticleVertex),
                               WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
     projectionBuffer = buffer(64, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    particleAtlas = texture(64, atlasBytes / 256, colorFormat,
+    particleAtlas = texture(64, atlasBytes / 256, WGPUTextureFormat_RGBA8Unorm,
                             WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
     WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;
     desc.minFilter = desc.magFilter = WGPUFilterMode_Linear;
     auto sampler = own(wgpuDeviceCreateSampler(device, &desc), wgpuSamplerRelease);
-    const WGPUBindGroupEntry entries[] = {binding(0, projectionBuffer), binding(1, view(particleAtlas)),
-                                          binding(2, sampler)};
+    auto atlasView = view(particleAtlas);
+    initializeStage(module, atlasView, sampler);
+    const WGPUBindGroupEntry entries[] = {binding(0, projectionBuffer), binding(1, atlasView),
+                                         binding(2, sampler), binding(3, stageCamera), binding(4, stageDepth)};
     for (int i = 0; i < 2; ++i)
     {
         particlePipelines[i] = spritePipeline(module, false, true, i == 1);
@@ -990,13 +1004,14 @@ void Renderer::initializeParticles(const char *shaderFile, WGPUBackendType backe
         group.layout =
             own(wgpuRenderPipelineGetBindGroupLayout(particlePipelines[i], 0), wgpuBindGroupLayoutRelease);
         group.entries = entries;
-        group.entryCount = 3;
+        group.entryCount = 5;
         particleGroups[i] = own(wgpuDeviceCreateBindGroup(device, &group), wgpuBindGroupRelease);
     }
 }
 
 void Renderer::drawParticles(const float *projection, const ParticleVertex *data, uint32_t count,
-                             uint32_t alphaCount, const uint8_t *atlas, uint32_t bytes, bool editorBackground)
+                             uint32_t alphaCount, const uint8_t *atlas, uint32_t bytes, bool editorBackground,
+                             const ParticleStage *stage)
 {
     if (!particleVertices || !projection || count > maxParticleVertices || alphaCount > count || count % 3 ||
         alphaCount % 3 || (count && !data) || bytes > atlasBytes || bytes % (64 * 64 * 4) ||
@@ -1005,6 +1020,11 @@ void Renderer::drawParticles(const float *projection, const ParticleVertex *data
     for (uint32_t i = 0; i < count; ++i)
         if (data[i].softness < -1.5f && -data[i].softness - 1.5f >= float(bytes / 16384))
             throw std::runtime_error("Particle references a missing atlas row");
+    if (stage && stage->instances.size() > maxParticleVertices / 6)
+        throw std::runtime_error("Spatial particle limit exceeded");
+    const StageCamera empty{};
+    wgpuQueueWriteBuffer(queue, stageCamera, 0, stage ? static_cast<const StageCamera *>(stage) : &empty,
+                         sizeof(StageCamera));
     wgpuQueueWriteBuffer(queue, projectionBuffer, 0, projection, 64);
     if (count)
         wgpuQueueWriteBuffer(queue, particleVertices, 0, data, count * sizeof(ParticleVertex));
@@ -1021,7 +1041,8 @@ void Renderer::drawParticles(const float *projection, const ParticleVertex *data
     auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     attachment.view = color;
-    attachment.loadOp = WGPULoadOp_Clear;
+    if (stage) drawStage(encoder, *stage);
+    attachment.loadOp = stage ? WGPULoadOp_Load : WGPULoadOp_Clear;
     attachment.storeOp = WGPUStoreOp_Store;
     attachment.clearValue = editorBackground ? WGPUColor{.025, .04, .08, 1} : WGPUColor{0, 0, 0, 0};
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
@@ -1040,6 +1061,7 @@ void Renderer::drawParticles(const float *projection, const ParticleVertex *data
     }
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
+    if (stage) drawHeat(encoder,*stage);
     submit(encoder);
 }
 #include "PostProcess.inl"
