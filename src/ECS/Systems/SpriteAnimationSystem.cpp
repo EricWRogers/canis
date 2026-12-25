@@ -1,88 +1,76 @@
 #include <Canis/ECS/Systems/SpriteAnimationSystem.hpp>
-
-#include <vector>
-
-#include <Canis/Time.hpp>
-#include <Canis/Scene.hpp>
 #include <Canis/Components.hpp>
 #include <Canis/AssetManager.hpp>
+#include <cmath>
 
 namespace Canis
 {
-    void SpriteAnimationSystem::Ready()
-    {
-        // No cached views required.
-    }
+    void SpriteAnimationSystem::Ready() {}
 
-    void SpriteAnimationSystem::Update(entt::registry &_registry, float _deltaTime)
+    void SpriteAnimationSystem::Update(entt::registry &registry, float deltaTime)
     {
-        f32 deltaTime = _deltaTime;
-        SpriteAnimationAsset *spriteAnimationAsset = nullptr;
-        int spriteAnimationId = 0;
-
-        auto animationView = _registry.view<SpriteAnimation>();
-        for (const entt::entity entityHandle : animationView)
+        auto view = registry.view<SpriteAnimation, Sprite2D>();
+        for (const auto entity : view)
         {
-            SpriteAnimation& animation = animationView.get<SpriteAnimation>(entityHandle);
-
-            animation.countDown -= deltaTime * animation.speed;
-
-            if (animation.countDown < 0.0f)
+            auto &animation = view.get<SpriteAnimation>(entity);
+            const auto *clip = AssetManager::GetSpriteAnimation(animation.id);
+            if (!clip || clip->frames.empty())
             {
-                Sprite2D* sprite = _registry.try_get<Sprite2D>(entityHandle);
-                if (sprite == nullptr)
-                    continue;
-
-                animation.index++;
-                animation.redraw = false;
-
-                if (animation.id != spriteAnimationId || spriteAnimationAsset == nullptr)
-                {
-                    spriteAnimationId = animation.id;
-                    spriteAnimationAsset = AssetManager::Get<SpriteAnimationAsset>(spriteAnimationId);
-                }
-
-                if (animation.index >= spriteAnimationAsset->frames.size())
-                    animation.index = 0;
-
-                animation.countDown = spriteAnimationAsset->frames[animation.index].timeOnFrame;
-                sprite->textureHandle.id = spriteAnimationAsset->frames[animation.index].textureId;
-                sprite->textureHandle.texture = AssetManager::GetTexture(sprite->textureHandle.id)->GetGLTexture();
-
-                sprite->GetSpriteFromTextureAtlas(
-                    spriteAnimationAsset->frames[animation.index].offsetX,
-                    spriteAnimationAsset->frames[animation.index].offsetY,
-                    spriteAnimationAsset->frames[animation.index].row,
-                    spriteAnimationAsset->frames[animation.index].col,
-                    spriteAnimationAsset->frames[animation.index].width,
-                    spriteAnimationAsset->frames[animation.index].height);
+                animation.hasPivot = false;
+                animation.activeId = -1;
+                continue;
             }
 
-            if (animation.redraw)
+            const auto &frames = clip->frames;
+            if (animation.activeId != animation.id || animation.index >= frames.size())
             {
-                Sprite2D* sprite = _registry.try_get<Sprite2D>(entityHandle);
-                if (sprite == nullptr)
-                    continue;
-                
-                animation.redraw = false;
-
-                if (animation.id != spriteAnimationId || spriteAnimationAsset == nullptr)
-                {
-                    spriteAnimationId = animation.id;
-                    spriteAnimationAsset = AssetManager::Get<SpriteAnimationAsset>(spriteAnimationId);
-                }
-                
-                sprite->textureHandle.id = spriteAnimationAsset->frames[animation.index].textureId;
-                sprite->textureHandle.texture = AssetManager::GetTexture(sprite->textureHandle.id)->GetGLTexture();
-
-                sprite->GetSpriteFromTextureAtlas(
-                    spriteAnimationAsset->frames[animation.index].offsetX,
-                    spriteAnimationAsset->frames[animation.index].offsetY,
-                    spriteAnimationAsset->frames[animation.index].row,
-                    spriteAnimationAsset->frames[animation.index].col,
-                    spriteAnimationAsset->frames[animation.index].width,
-                    spriteAnimationAsset->frames[animation.index].height);
+                animation.activeId = animation.id;
+                animation.finished = false;
+                animation.index = 0;
+                animation.countDown = frames.front().timeOnFrame;
+                animation.redraw = true;
             }
+
+            double elapsed = double(deltaTime) * animation.speed;
+            if (!animation.finished && elapsed > 0 && std::isfinite(elapsed))
+            {
+                // Removing whole cycles preserves the remaining time even mid-frame.
+                if (clip->loop && clip->duration > 0 && elapsed >= clip->duration)
+                    elapsed = std::fmod(elapsed, clip->duration);
+                animation.countDown -= elapsed;
+                while (animation.countDown <= 0)
+                {
+                    if (animation.index + 1u == frames.size())
+                    {
+                        if (!clip->loop)
+                        {
+                            animation.finished = true;
+                            animation.countDown = 0;
+                            break;
+                        }
+                        animation.index = 0;
+                    }
+                    else
+                        ++animation.index;
+                    animation.countDown += frames[animation.index].timeOnFrame;
+                    animation.redraw = true;
+                }
+            }
+
+            auto &sprite = view.get<Sprite2D>(entity);
+            // Flipping a paused or completed sprite must also mirror the displayed UVs.
+            if (!animation.redraw && (sprite.uv.z < 0) == sprite.flipX && (sprite.uv.w < 0) == sprite.flipY)
+                continue;
+            const auto &frame = frames[animation.index];
+            animation.hasPivot = clip->hasPivot;
+            if (clip->hasPivot)
+                animation.framePivot = Vector2(clip->pivotPixels.x / frame.width,
+                                               1.0f - clip->pivotPixels.y / frame.height);
+            sprite.textureHandle.id = frame.textureId;
+            sprite.textureHandle.texture = AssetManager::GetTexture(frame.textureId)->GetGLTexture();
+            sprite.GetSpriteFromTextureAtlas(frame.offsetX, frame.offsetY, frame.row, frame.col,
+                                             frame.width, frame.height);
+            animation.redraw = false;
         }
     }
 }

@@ -252,6 +252,10 @@ namespace Canis
         bool Free() override;
 
         std::vector<SpriteFrame> frames = {};
+        bool loop = true;
+        bool hasPivot = false;
+        Vector2 pivotPixels{0.0f}; // From top left of each frame.
+        double duration = 0.0;
     };
 
     struct AnimationKeyframe

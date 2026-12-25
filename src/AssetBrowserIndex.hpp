@@ -76,7 +76,7 @@ inline void readFile(File &f)
     if (f.type.empty() || f.type == "FILE_UNKNOWN" || f.type == "OTHER")
         f.type = ext.empty() ? "Other" : ext.substr(1);
     static const std::set<std::string> text = {
-        ".scene",     ".prefab",      ".material",    ".skybox",  ".animator",  ".anim",         ".animclip",
+        ".scene",     ".prefab",      ".material",    ".skybox",  ".animator",  ".anim", ".ac2d", ".animclip",
         ".animation", ".shadergraph", ".postprocess", ".terrain", ".gltf",      ".inputactions", ".yaml",
         ".canis",     ".asset",       ".sprite",      ".clip",    ".controller"};
     if (!text.contains(ext)) return;

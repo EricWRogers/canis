@@ -555,6 +555,10 @@ void SpriteAnimation::Play(std::string _path)
 {
     speed = 1.0f;
     id = AssetManager::LoadSpriteAnimation(_path);
+    activeId = -1;
+    finished = false;
+    hasPivot = false;
+    countDown = 0.0;
     index = 0;
     redraw = true;
 }

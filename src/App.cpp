@@ -3803,7 +3803,8 @@ namespace Canis
                     {
                         if (SpriteAnimation* animation = _entity.HasComponent<SpriteAnimation>() ? &_entity.GetComponent<SpriteAnimation>() : nullptr)
                         {
-                            if (SpriteAnimationAsset* animationAsset = AssetManager::Get<SpriteAnimationAsset>(animation->id))
+                            if (auto* animationAsset = AssetManager::GetSpriteAnimation(animation->id);
+                                animationAsset && animation->index < animationAsset->frames.size())
                             {
                                 sprite->GetSpriteFromTextureAtlas(
                                     animationAsset->frames[animation->index].offsetX,

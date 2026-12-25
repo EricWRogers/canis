@@ -839,9 +839,12 @@ namespace Canis
                 {
                     Color color = sprite->color;
                     color.a *= transform.GetOpacity();
+                    auto pivot = transform.pivot;
+                    if (auto* animation = _registry.try_get<SpriteAnimation>(_entity->GetHandle()))
+                        pivot = animation->EffectivePivot(pivot, sprite->flipX, sprite->flipY);
                     Draw(Vector4(0, 0, localSize.x, localSize.y), sprite->uv,
                          sprite->textureHandle.texture, 0, color, 0,
-                         (Vector2(.5f) - transform.pivot) * localSize + transform.originOffset);
+                         (Vector2(.5f) - pivot) * localSize + transform.originOffset);
                 }
                 if (auto* map = _registry.try_get<TileMap2D>(_entity->GetHandle()))
                     DrawTileMap(*map, transform.GetOpacity());

@@ -19,6 +19,8 @@ namespace Canis
             std::map<int, void *> assets{};
             std::map<std::string, int> assetPath{};
             std::map<UUID, std::string> uuidAssetPath{};
+            // assets is untyped and ID zero can belong to an unrelated resource.
+            std::map<int, SpriteAnimationAsset*> spriteAnimations{};
         };
 
         AssetLibrary &GetAssetLibrary();
@@ -275,6 +277,7 @@ namespace Canis
             // would insert ID zero and could free an unrelated texture.
             const int assetId = entry->second;
             assetLibrary.assetPath.erase(entry);
+            assetLibrary.spriteAnimations.erase(assetId);
 
             if (!assetLibrary.assets.contains(assetId))
                 return;

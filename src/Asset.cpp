@@ -1706,7 +1706,7 @@ namespace Canis
                 type = FileType::FRAGMENT;
             else if (extension == "vs")
                 type = FileType::VERTEX;
-            else if (extension == "ac2d")
+            else if (extension == "ac2d" || extension == "anim")
                 type = FileType::ANIMATIONCLIP2D;
             else if (extension == "animclip")
                 type = FileType::ANIMATIONCLIP;

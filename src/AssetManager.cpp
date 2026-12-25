@@ -1123,55 +1123,63 @@ namespace Canis
         int LoadSpriteAnimation(const std::string &_path)
         {
             auto &assetLibrary = GetAssetLibrary();
-            std::map<std::string, int>::iterator it;
-            it = assetLibrary.assetPath.find(_path);
+            if (auto cached = assetLibrary.assetPath.find(_path); cached != assetLibrary.assetPath.end())
+                return GetSpriteAnimation(cached->second) ? cached->second : -1;
 
-            // check if animation already exist
-            if (it != assetLibrary.assetPath.end()) // found
+            auto anim = std::make_unique<SpriteAnimationAsset>();
+            try
             {
-                return it->second;
-            }
-
-            // create animation
-            Asset *anim = new SpriteAnimationAsset();
-            anim->Load(_path);
-
-            YAML::Node root = YAML::LoadFile(_path);
-
-            if (YAML::Node animation = root["Animation"])
-            {
-                for (auto animationFrame : animation)
+                const auto root = YAML::LoadFile(_path);
+                const auto frames = root["Animation"];
+                if (!frames.IsSequence() || !frames.size() || frames.size() > 65536)
+                    return -1;
+                if (root["Loop"])
+                    anim->loop = root["Loop"].as<bool>();
+                if (root["Pivot"])
                 {
-                    SpriteFrame frame = {};
-                    frame.timeOnFrame = animationFrame["timeOnFrame"].as<float>();
-                    frame.textureId = LoadTexture(animationFrame["textureAssetId"].as<std::string>());
-                    Vector2 offset = animationFrame["offset"].as<Vector2>();
+                    anim->pivotPixels = root["Pivot"].as<Vector2>();
+                    if (!std::isfinite(anim->pivotPixels.x) || !std::isfinite(anim->pivotPixels.y))
+                        return -1;
+                    anim->hasPivot = true;
+                }
+                auto pixel = [](float n) {
+                    return n >= 0 && n <= 65535 && std::floor(n) == n;
+                };
+                for (const auto &entry : frames)
+                {
+                    SpriteFrame frame{};
+                    frame.timeOnFrame = entry["timeOnFrame"].as<float>();
+                    const auto offset = entry["offset"].as<Vector2>();
+                    const auto index = entry["index"].as<Vector2>();
+                    const auto size = entry["size"].as<Vector2>();
+                    if (!std::isfinite(frame.timeOnFrame) || frame.timeOnFrame <= 0 ||
+                        !pixel(offset.x) || !pixel(offset.y) || !pixel(index.x) || !pixel(index.y) ||
+                        !pixel(size.x) || !pixel(size.y) || size.x == 0 || size.y == 0)
+                        return -1;
                     frame.offsetX = offset.x;
                     frame.offsetY = offset.y;
-                    Vector2 index = animationFrame["index"].as<Vector2>();
                     frame.row = index.x;
                     frame.col = index.y;
-                    Vector2 size = animationFrame["size"].as<Vector2>();
                     frame.width = size.x;
                     frame.height = size.y;
-                    ((SpriteAnimationAsset *)anim)->frames.push_back(frame);
+                    frame.textureId = LoadTexture(entry["textureAssetId"].as<std::string>());
+                    anim->frames.push_back(frame);
+                    anim->duration += frame.timeOnFrame;
                 }
             }
+            catch (const YAML::Exception &error)
+            {
+                Debug::Warning("Sprite animation '%s': %s", _path.c_str(), error.what());
+                return -1;
+            }
 
-            int id = assetLibrary.nextId;
-
-            // cache animation
-            assetLibrary.assets[id] = anim;
-
-            // cache id
+            const int id = assetLibrary.nextId++;
+            assetLibrary.spriteAnimations[id] = anim.get();
+            assetLibrary.assets[id] = anim.release();
             assetLibrary.assetPath[_path] = id;
-
-            // increment id
-            assetLibrary.nextId++;
-
             return id;
         }
-    
+
         SpriteAnimationAsset* GetSpriteAnimation(const std::string &_path)
         {
             return GetSpriteAnimation(LoadSpriteAnimation(_path));
@@ -1179,7 +1187,9 @@ namespace Canis
 
         SpriteAnimationAsset* GetSpriteAnimation(i32 _animationID)
         {
-            return (SpriteAnimationAsset *)GetAssetLibrary().assets[_animationID];
+            const auto &clips = GetAssetLibrary().spriteAnimations;
+            auto it = clips.find(_animationID);
+            return it == clips.end() ? nullptr : it->second;
         }
 
         int LoadAnimationClip(const std::string &_path)

@@ -1794,9 +1794,22 @@ namespace Canis
         f32 speed = 1.0f;
 
         // hidden in editor
-        f32 countDown = 0.0f;
+        double countDown = 0.0;
         u16 index = 0u;
         bool redraw = true;
+        bool finished = false;
+        i32 activeId = -1;
+        bool hasPivot = false;
+        Vector2 framePivot{0.0f};
+
+        // Resolve only the sprite quad. Never change the entity's layout or its children.
+        Vector2 EffectivePivot(Vector2 layoutPivot, bool flipX, bool flipY) const
+        {
+            if (!hasPivot || activeId != id)
+                return layoutPivot;
+            return Vector2(flipX ? 1.0f - framePivot.x : framePivot.x,
+                           flipY ? 1.0f - framePivot.y : framePivot.y);
+        }
     private:
     };
 }
