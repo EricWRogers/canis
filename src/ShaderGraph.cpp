@@ -659,6 +659,24 @@ namespace Canis
                 auto p = BuildLinkExpression(_context, _node.inputA, {ShaderGraphValueType::VEC3, "sgPosition"});
                 result = {ShaderGraphValueType::VEC3, "(sgModel * vec4(" + ConvertExpression(p, ShaderGraphValueType::VEC3) + ", 1.0)).xyz"};
             }
+            else if (_node.type == "Smoothstep" || _node.type == "Power")
+            {
+                auto scalar = [&](const ShaderGraphLink &link, const char *fallback) {
+                    return ConvertExpression(BuildLinkExpression(_context, link,
+                        {ShaderGraphValueType::FLOAT, fallback}), ShaderGraphValueType::FLOAT);
+                };
+                const auto a = scalar(_node.inputA, "0.0"), b = scalar(_node.inputB, "1.0");
+                if (_node.type == "Power")
+                    result = {ShaderGraphValueType::FLOAT, "pow(max(" + a + ", 0.0), max(" + b + ", 0.00001))"};
+                else
+                    result = {ShaderGraphValueType::FLOAT, "smoothstep(" + a + ", max(" + b + ", (" + a + ") + 0.00001), " + scalar(_node.inputT, "0.5") + ")"};
+            }
+            else if (_node.type == "SplitXYZ")
+            {
+                auto v = BuildLinkExpression(_context, _node.inputA, {ShaderGraphValueType::FLOAT, "0.0"});
+                const char *axis = _slot == "z" ? ".z" : _slot == "y" ? ".y" : ".x";
+                result = {ShaderGraphValueType::FLOAT, "(" + ConvertExpression(v, ShaderGraphValueType::VEC3) + ")" + axis};
+            }
             else if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus" || _node.type == "Reroute")
             {
                 auto input = BuildLinkExpression(_context, _node.inputA, {ShaderGraphValueType::FLOAT, "0.0"});
@@ -1695,6 +1713,9 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_type == "SceneColor") return "Scene Color";
         if (_type == "SceneDepthDifference") return "Scene Depth Difference";
         if (_type == "Length") return "Length";
+        if (_type == "Power") return "Power";
+        if (_type == "Smoothstep") return "Smoothstep";
+        if (_type == "SplitXYZ") return "Split XYZ";
         if (_type == "Saturate") return "Saturate";
         if (_type == "OneMinus") return "One Minus";
         if (_type == "Divide") return "Divide";
@@ -1785,6 +1806,9 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_node.type == "ObjectToWorldPosition") return {{"input", ShaderGraphValueType::VEC3}};
         if (_node.type == "Dot") return {{"a", ShaderGraphValueType::UNKNOWN}, {"b", ShaderGraphValueType::UNKNOWN}};
         if (_node.type == "SceneColor") return {{"uv", ShaderGraphValueType::VEC2}};
+        if (_node.type == "Power") return {{"a", ShaderGraphValueType::FLOAT}, {"b", ShaderGraphValueType::FLOAT}};
+        if (_node.type == "Smoothstep") return {{"a", ShaderGraphValueType::FLOAT}, {"b", ShaderGraphValueType::FLOAT}, {"t", ShaderGraphValueType::FLOAT}};
+        if (_node.type == "SplitXYZ") return {{"input", ShaderGraphValueType::VEC3}};
         if (_node.type == "Length" || _node.type == "Saturate" || _node.type == "OneMinus" || _node.type == "Reroute")
             return {{"input", ShaderGraphValueType::UNKNOWN}};
         if (_node.type == "Divide" || _node.type == "Step")
@@ -1832,7 +1856,8 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_node.type == "LocalPosition") return {{"position", ShaderGraphValueType::VEC3}};
         if (_node.type == "ScreenUV") return {{"uv", ShaderGraphValueType::VEC2}};
         if (_node.type == "SceneColor") return {{"color", ShaderGraphValueType::VEC4}};
-        if (_node.type == "SceneDepthDifference" || _node.type == "Length") return {{"value", ShaderGraphValueType::FLOAT}};
+        if (_node.type == "SplitXYZ") return {{"x", ShaderGraphValueType::FLOAT}, {"y", ShaderGraphValueType::FLOAT}, {"z", ShaderGraphValueType::FLOAT}};
+        if (_node.type == "Power" || _node.type == "Smoothstep" || _node.type == "SceneDepthDifference" || _node.type == "Length") return {{"value", ShaderGraphValueType::FLOAT}};
         if(_node.type=="ToonLighting")return {{"value",ShaderGraphValueType::VEC3}};
         if(_node.type=="Fresnel")return {{"value",ShaderGraphValueType::FLOAT}};
         if (_node.type == "SpecularLighting" || _node.type == "ProbeReflection")

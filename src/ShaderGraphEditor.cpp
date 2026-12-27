@@ -197,6 +197,7 @@ namespace Canis
             ShaderGraphTemplate_SceneColor,
             ShaderGraphTemplate_SceneDepthDifference,
             ShaderGraphTemplate_Length,
+            ShaderGraphTemplate_SplitXYZ,
             ShaderGraphTemplate_Saturate,
             ShaderGraphTemplate_OneMinus,
             ShaderGraphTemplate_Divide,
@@ -1332,6 +1333,11 @@ namespace Canis
                     return MakeTemplate(IM_COL32(90, 126, 164, 255), IM_COL32(40, 62, 86, 255), IM_COL32(52, 78, 102, 255), 1, kTextureUvInputNames, kMathInputColors, 1, kColorOutputNames, kSingleOutputVec4Colors);
                 case ShaderGraphTemplate_SceneDepthDifference:
                     return MakeTemplate(IM_COL32(90, 126, 164, 255), IM_COL32(40, 62, 86, 255), IM_COL32(52, 78, 102, 255), 0, nullptr, kMathInputColors, 1, kSingleOutputName, kMathOutputColors);
+                case ShaderGraphTemplate_SplitXYZ: {
+                    static const char *axes[] = {"X","Y","Z"};
+                    static ImU32 colors[] = {IM_COL32(255,110,110,255), IM_COL32(110,255,160,255), IM_COL32(110,160,255,255)};
+                    return MakeTemplate(IM_COL32(90,126,164,255), IM_COL32(40,62,86,255), IM_COL32(52,78,102,255), 1, kSingleInputName, kMathInputColors, 3, axes, colors);
+                }
                 case ShaderGraphTemplate_Length:
                     return MakeTemplate(IM_COL32(90, 126, 164, 255), IM_COL32(40, 62, 86, 255), IM_COL32(52, 78, 102, 255), 1, kSingleInputName, kMathInputColors, 1, kSingleOutputName, kMathOutputColors);
                 case ShaderGraphTemplate_Saturate:
@@ -1430,6 +1436,9 @@ namespace Canis
             if (_node.type == "SceneColor") return ShaderGraphTemplate_SceneColor;
             if (_node.type == "SceneDepthDifference") return ShaderGraphTemplate_SceneDepthDifference;
             if (_node.type == "Length") return ShaderGraphTemplate_Length;
+            if (_node.type == "SplitXYZ") return ShaderGraphTemplate_SplitXYZ;
+            if (_node.type == "Power") return ShaderGraphTemplate_Divide;
+            if (_node.type == "Smoothstep") return ShaderGraphTemplate_Lerp;
             if (_node.type == "Saturate") return ShaderGraphTemplate_Saturate;
             if (_node.type == "OneMinus" || _node.type == "Reroute") return ShaderGraphTemplate_OneMinus;
             if (_node.type == "Divide") return ShaderGraphTemplate_Divide;
@@ -3603,7 +3612,7 @@ namespace Canis
             };
             category("Values", {"Float", "Vector2", "Vector3", "Vector4", "Color", "Texture2D", "Time"});
             category("Math", {"Add", "Multiply", "Divide", "Subtract", "Difference", "Dot", "Length", "Saturate",
-                              "OneMinus", "Step", "Sine", "Lerp"});
+                              "OneMinus", "Step", "Smoothstep", "SplitXYZ", "Power", "Sine", "Lerp"});
             category("Coordinates",
                      {"UV", "Panner", "ScreenUV", "Position", "LocalPosition", "Normal", "ObjectToWorldPosition"});
             category("Lighting", {"AmbientLight", "ToonLighting", "SpecularLighting", "ProbeReflection", "Fresnel",
