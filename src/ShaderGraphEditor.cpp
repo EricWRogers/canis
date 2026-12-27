@@ -176,6 +176,7 @@ namespace Canis
             ShaderGraphTemplate_Subtract,
             ShaderGraphTemplate_Sine,
             ShaderGraphTemplate_Lerp,
+            ShaderGraphTemplate_ColorRamp,
             ShaderGraphTemplate_Difference,
             ShaderGraphTemplate_ValueNoise,
             ShaderGraphTemplate_VoronoiNoise,
@@ -217,6 +218,7 @@ namespace Canis
         const char *kSingleInputName[] = { "In" };
         const char *kSingleOutputName[] = { "Value" };
         const char *kLerpInputNames[] = { "A", "B", "T" };
+        const char *kRampInputNames[] = { "Low", "High", "Factor" };
         const char *kPannerInputNames[] = { "UV", "Speed" };
         const char *kValueNoiseInputNames[] = { "UV" };
         const char *kVoronoiNoiseInputNames[] = { "UV" };
@@ -1401,6 +1403,8 @@ namespace Canis
                     return MakeTemplate(IM_COL32(84, 146, 132, 255), IM_COL32(40, 84, 76, 255), IM_COL32(50, 98, 88, 255), 2, kMathInputNames, kMathInputColors, 1, kMathOutputNames, kMathOutputColors);
                 case ShaderGraphTemplate_Sine:
                     return MakeTemplate(IM_COL32(64, 126, 118, 255), IM_COL32(38, 74, 70, 255), IM_COL32(46, 88, 84, 255), 1, kSingleInputName, kSingleInputColors, 1, kSingleOutputName, kMathOutputColors);
+                case ShaderGraphTemplate_ColorRamp:
+                    return MakeTemplate(IM_COL32(142, 80, 111, 255), IM_COL32(86, 48, 65, 255), IM_COL32(106, 56, 82, 255), 3, kRampInputNames, kMathInputColors, 1, kColorOutputNames, kSingleOutputVec4Colors);
                 case ShaderGraphTemplate_Lerp:
                     return MakeTemplate(IM_COL32(148, 94, 56, 255), IM_COL32(86, 54, 32, 255), IM_COL32(100, 64, 38, 255), 3, kLerpInputNames, kMathInputColors, 1, kMathOutputNames, kMathOutputColors);
                 case ShaderGraphTemplate_Difference:
@@ -1476,6 +1480,7 @@ namespace Canis
             if (_node.type == "Subtract") return ShaderGraphTemplate_Subtract;
             if (_node.type == "Sine") return ShaderGraphTemplate_Sine;
             if (_node.type == "Lerp") return ShaderGraphTemplate_Lerp;
+            if (_node.type == "ColorRamp") return ShaderGraphTemplate_ColorRamp;
             if (_node.type == "Difference") return ShaderGraphTemplate_Difference;
             if (_node.type == "ValueNoise") return ShaderGraphTemplate_ValueNoise;
             if (_node.type == "VoronoiNoise") return ShaderGraphTemplate_VoronoiNoise;
@@ -1579,6 +1584,8 @@ namespace Canis
                 return "Applies sine to the input value.";
             if (_node.type == "Lerp")
                 return "Blends between A and B using T.";
+            if (_node.type == "ColorRamp")
+                return "Maps Factor through low, middle and high color stops. Edit the stops in the inspector.";
             return nullptr;
         }
 
@@ -3007,6 +3014,45 @@ namespace Canis
                         _semanticChanged = true;
                     }
                 }
+                else if (selectedNode->type == "ColorRamp")
+                {
+                    auto &stops = selectedNode->vec3Value;
+                    bool smooth = selectedNode->floatValue >= .5f;
+                    bool changed = ImGui::Checkbox("Smooth interpolation", &smooth);
+                    changed |= ImGui::SliderFloat("Low stop", &stops.x, 0.f, stops.y-.001f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    changed |= ImGui::SliderFloat("Middle stop", &stops.y, stops.x+.001f, stops.z-.001f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    changed |= ImGui::SliderFloat("High stop", &stops.z, stops.y+.001f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    changed |= ImGui::ColorEdit4("Middle color", &selectedNode->colorValue[0], ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                    if (changed) {
+                        selectedNode->floatValue = smooth ? 1.f : 0.f;
+                        _documentChanged = _semanticChanged = true;
+                    }
+                    auto endpoint = [&](const ShaderGraphLink &link, Vector4 fallback) {
+                        const auto preview = ResolveShaderGraphPreviewValue(_document, link, 0);
+                        return HasShaderGraphNumericPreview(preview) ?
+                            ConvertShaderGraphPreviewNumeric(preview.numericValue,preview.numericType,ShaderGraphValueType::VEC4) : fallback;
+                    };
+                    const auto low = endpoint(selectedNode->inputA, Vector4(0,0,0,1));
+                    const auto high = endpoint(selectedNode->inputB, Vector4(1));
+                    const auto p = ImGui::GetCursorScreenPos();
+                    const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
+                    const auto sample = [&](float t) {
+                        auto weight = [=](float a,float b) {
+                            float x = std::clamp((t-a)/std::max(b-a,.0001f),0.f,1.f);
+                            return smooth ? x*x*(3.f-2.f*x) : x;
+                        };
+                        const float a = weight(stops.x,stops.y), b = weight(stops.y,stops.z);
+                        const auto c = (low*(1-a) + selectedNode->colorValue*a)*(1-b) + high*b;
+                        return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x,c.y,c.z,c.w));
+                    };
+                    for (int i=0;i<64;++i) {
+                        auto a=sample(i/64.f), b=sample((i+1)/64.f);
+                        ImGui::GetWindowDrawList()->AddRectFilledMultiColor({p.x+width*i/64,p.y},
+                            {p.x+width*(i+1)/64,p.y+22},a,b,b,a);
+                    }
+                    ImGui::Dummy({width,22});
+                    ImGui::TextDisabled("Wire Low and High to set the end colors.");
+                }
                 else if (selectedNode->type == "Vector2")
                 {
                     Vector2 value = selectedNode->vec2Value;
@@ -3617,7 +3663,7 @@ namespace Canis
                      {"UV", "Panner", "ScreenUV", "Position", "LocalPosition", "Normal", "ObjectToWorldPosition"});
             category("Lighting", {"AmbientLight", "ToonLighting", "SpecularLighting", "ProbeReflection", "Fresnel",
                                   "SceneColor", "SceneDepthDifference"});
-            category("Effects", {"ValueNoise", "VoronoiNoise", "Posterize", "Grayscale"});
+            category("Effects", {"ValueNoise", "VoronoiNoise", "ColorRamp", "Posterize", "Grayscale"});
             category("Utility", {"StickyNote", "Preview", "Reroute"});
             bool linkedHeading = false;
             for (const auto &path : assets)

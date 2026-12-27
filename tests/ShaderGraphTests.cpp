@@ -33,6 +33,32 @@ int main() {
         Check(loaded.nodes[1].inputB.nodeId==1,"connection did not round trip");
         Check(loaded.nextNodeId==4 && loaded.nextPropertyId==2,"loading advanced serialized IDs");
         {
+            auto ramp = CreateShaderGraphNode("ColorRamp", 1, {});
+            Check(GetShaderGraphNodeInputPins(ramp).size() == 3 &&
+                  std::string(GetShaderGraphNodeOutputPins(ramp).front().name) == "color", "ramp pins");
+            ramp.vec3Value = {.1f, .35f, .9f};
+            ramp.colorValue = {.5f, .625f, 1.25f, 1.f};
+            ramp.inputT = {2, "value"};
+            ShaderGraphDocument study;
+            study.nodes = {ramp, CreateShaderGraphNode("Float", 2, {})};
+            study.outputColor = {1, "color"};
+            auto file = (folder / "ramp.shadergraph").string();
+            Check(SaveShaderGraphDocument(file, study) && LoadShaderGraphDocument(file, study), "ramp storage");
+            std::string vert, frag;
+            BuildShaderGraphSources(study, vert, frag);
+            Check(frag.find("smoothstep(0.1000, 0.3500") != std::string::npos &&
+                  frag.find("smoothstep(0.3500, 0.9000") != std::string::npos &&
+                  frag.find("0.6250, 1.2500") != std::string::npos, "smooth HDR stop round trip");
+            study.nodes[0].floatValue = 0;
+            BuildShaderGraphSources(study, vert, frag);
+            Check(frag.find(" / 0.2500") != std::string::npos, "linear ramp width");
+            study.nodes[0].vec3Value.y = .1f;
+            bool invalid = false;
+            try { BuildShaderGraphSources(study, vert, frag); }
+            catch (const std::exception &) { invalid = true; }
+            Check(invalid, "coincident ramp stops");
+        }
+        {
             ShaderGraphDocument stack;
             stack.nodes = {CreateShaderGraphNode("Float", 1, {20, 0}),
                            CreateShaderGraphNode("Add", 2, {20, 120}),

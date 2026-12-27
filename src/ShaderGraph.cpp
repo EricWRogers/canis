@@ -838,6 +838,26 @@ namespace Canis
                     "sin(" + ConvertExpression(input, resultType) + ")"
                 };
             }
+            else if (_node.type == "ColorRamp")
+            {
+                const auto stops = _node.vec3Value;
+                if (!(0.f <= stops.x && stops.x+.0001f <= stops.y && stops.y+.0001f <= stops.z && stops.z <= 1.f))
+                    throw std::runtime_error("Color Ramp stops must increase from 0 to 1");
+                using T = ShaderGraphValueType;
+                auto a = BuildLinkExpression(_context, _node.inputA, {T::VEC4, "vec4(0.0,0.0,0.0,1.0)"});
+                auto b = BuildLinkExpression(_context, _node.inputB, {T::VEC4, "vec4(1.0)"});
+                auto t = BuildLinkExpression(_context, _node.inputT, {T::FLOAT, "0.5"});
+                auto input = ConvertExpression(t, T::FLOAT);
+                auto weight = [&](float low, float high) -> std::string {
+                    if (_node.floatValue >= .5f)
+                        return "smoothstep(" + FormatFloatLiteral(low) + ", " + FormatFloatLiteral(high) + ", " + input + ")";
+                    return "clamp(((" + input + ") - " + FormatFloatLiteral(low) + ") / " +
+                           FormatFloatLiteral(high - low) + ", 0.0, 1.0)";
+                };
+                result = {T::VEC4, "mix(mix(" + ConvertExpression(a,T::VEC4) + ", " +
+                          FormatVec4Literal(_node.colorValue) + ", " + weight(stops.x,stops.y) + "), " +
+                          ConvertExpression(b,T::VEC4) + ", " + weight(stops.y,stops.z) + ")"};
+            }
             else if (_node.type == "Lerp")
             {
                 ExpressionResult a = BuildLinkExpression(_context, _node.inputA, { ShaderGraphValueType::UNKNOWN, "" });
@@ -1250,6 +1270,10 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if(_type=="ToonLighting" || _type=="Posterize" || _type=="Fresnel")node.floatValue=3.0f;
         if (_type == "SpecularLighting") node.floatValue = 24.0f;
         if (_type == "ProbeReflection") node.floatValue = 0.2f;
+        if (_type == "ColorRamp") {
+            node.vec3Value = Vector3(0.f,.5f,1.f);
+            node.colorValue = Color(.5f,.5f,.5f,1.f);
+        }
 
         if (_type == "Float")
         {
@@ -1377,15 +1401,15 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
                 if (!nodeEntry || !nodeEntry.IsMap())
                     continue;
 
-                ShaderGraphNode node;
+                ShaderGraphNode node = CreateShaderGraphNode(nodeEntry["type"].as<std::string>("Color"), 0, {});
                 node.id = nodeEntry["id"].as<int>(document.nextNodeId);
                 node.type = nodeEntry["type"].as<std::string>("Color");
                 node.position = nodeEntry["position"].as<Vector2>(Vector2(0.0f));
                 node.floatValue = nodeEntry["floatValue"].as<float>(1.0f);
                 node.vec2Value = nodeEntry["vec2Value"].as<Vector2>(Vector2(1.0f));
-                node.vec3Value = nodeEntry["vec3Value"].as<Vector3>(Vector3(1.0f));
+                node.vec3Value = nodeEntry["vec3Value"].as<Vector3>(node.vec3Value);
                 node.vec4Value = nodeEntry["vec4Value"].as<Vector4>(Vector4(1.0f));
-                node.colorValue = nodeEntry["colorValue"].as<Color>(Color(1.0f));
+                node.colorValue = nodeEntry["colorValue"].as<Color>(node.colorValue);
                 node.speedValue = nodeEntry["speedValue"].as<Vector2>(Vector2(0.25f, 0.0f));
                 node.texturePath = nodeEntry["texturePath"].as<std::string>("");
                 node.propertyId = nodeEntry["propertyId"].as<int>(-1);
@@ -1741,6 +1765,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_type == "Subtract") return "Subtract";
         if (_type == "Sine") return "Sine";
         if (_type == "Lerp") return "Lerp";
+        if (_type == "ColorRamp") return "Color Ramp";
         if (_type == "Difference") return "Difference";
         if (_type == "ValueNoise") return "Value Noise";
         if (_type == "VoronoiNoise") return "Voronoi Noise";
@@ -1835,6 +1860,8 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             return { ShaderGraphPinInfo{ .name = "uv", .type = ShaderGraphValueType::VEC2 } };
         if (_node.type == "Grayscale")
             return { ShaderGraphPinInfo{ .name = "input", .type = ShaderGraphValueType::UNKNOWN } };
+        if (_node.type == "ColorRamp")
+            return {{"a",ShaderGraphValueType::VEC4}, {"b",ShaderGraphValueType::VEC4}, {"t",ShaderGraphValueType::FLOAT}};
         if (_node.type == "Lerp")
             return {
                 ShaderGraphPinInfo{ .name = "a", .type = ShaderGraphValueType::UNKNOWN },
@@ -1878,7 +1905,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             return { ShaderGraphPinInfo{ .name = "value", .type = ShaderGraphValueType::VEC3 } };
         if (_node.type == "Vector4")
             return { ShaderGraphPinInfo{ .name = "value", .type = ShaderGraphValueType::VEC4 } };
-        if (_node.type == "Color")
+        if (_node.type == "Color" || _node.type == "ColorRamp")
             return { ShaderGraphPinInfo{ .name = "color", .type = ShaderGraphValueType::VEC4 } };
         if (_node.type == "UV")
             return { ShaderGraphPinInfo{ .name = "uv", .type = ShaderGraphValueType::VEC2 } };
