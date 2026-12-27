@@ -31,6 +31,36 @@ static void testBlending(Renderer &renderer)
         throw std::runtime_error("Stale particles after clear");
 }
 
+static void testBeam(Renderer &renderer)
+{
+    float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (float pass : {2.f, 4.f, 6.f})
+    {
+        Renderer::ParticleVertex quad[6]{};
+        int corners[6] = {0, 1, 3, 0, 3, 2};
+        for (int i = 0; i < 6; ++i)
+        {
+            auto &v = quad[i];
+            float radius = (corners[i] & 2) ? .5f : 1.f;
+            v.position[0] = v.coord[0] = (corners[i] & 1) ? radius : -radius;
+            v.position[1] = (corners[i] & 2) ? 1 : -1;
+            v.tint[0] = v.tint[3] = 1;
+            v.softness = pass + radius;
+        }
+        renderer.drawParticles(identity, quad, 6, 0, nullptr, 0);
+        const auto pixels = renderer.capture();
+        for (int y = 0; y < Renderer::height; ++y)
+        {
+            auto at = [&](int x) { return pixels[(y * Renderer::width + x) * 4]; };
+            int halfRadius = int(Renderer::width * .25f * (.5f + .5f * (y + .5f) / Renderer::height));
+            auto center = at(Renderer::width / 2), edge = at(Renderer::width / 2 + halfRadius);
+            if (center < 253 || (pass == 2.f ? (edge < 90 || edge > 96) : edge < 253))
+                throw std::runtime_error("Discontinuous tapered beam");
+        }
+    }
+    std::cout << "Beam fringe, body and core passed across the taper\n";
+}
+
 // Orthographic camera looking straight down. The raised center platform
 // lies at y=.18 and covers the entire middle of the captured image.
 static void testStage(Renderer &renderer)
@@ -107,6 +137,7 @@ try
     renderer.initializeParticles(argv[1], WGPUBackendType_Vulkan);
 #endif
     testBlending(renderer);
+    testBeam(renderer);
     testStage(renderer);
     if (argc == 2)
         return 0;

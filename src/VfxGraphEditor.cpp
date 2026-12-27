@@ -566,7 +566,15 @@ struct VfxEditor::State : GE::Delegate {
         if (ui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
             combo("renderer", "glow", "renderers");
             string renderer = n.value("renderer", "glow");
-            if (renderer == "bolt") {
+            if (renderer == "beam") {
+                combo("blend", "additive", "blends");
+                fields({"beamLength", "activation", "riseTime", "fallTime", "tipRatio",
+                        "coreWidth", "corePower", "fringeWidth", "fringePower", "sweepTime", "sweepOpacity"});
+                ui::TextWrapped("Direction aims the beam. Size sets diameter. Activation extends along its "
+                                "axis. Rise and fall are seconds from birth and before death. Core and "
+                                "fringe widths are fractions or multiples of the diameter. Sweep time "
+                                "retains both moving endpoints in world space for up to 150 ms.");
+            } else if (renderer == "bolt") {
                 fields({"boltLength", "jaggedness", "forks", "flow", "rotation", "spin", "ringAlignment"});
                 ui::TextWrapped("Direction aims the strike. Flow sets flashes per second. Size controls thickness.");
             } else if (renderer == "ice") {
@@ -593,7 +601,7 @@ struct VfxEditor::State : GE::Delegate {
                     n.erase("sprite");
             }
             if (renderer != "decal" && renderer != "volume" && renderer != "gel" && renderer != "basalt" &&
-                renderer != "wave" && renderer != "ice" && renderer != "bolt")
+                renderer != "wave" && renderer != "ice" && renderer != "bolt" && renderer != "beam")
                 fields({"softness", "stretch"});
             if (n.value("renderer", "") == "quad")
                 fields({"rotation", "spin", "pivotX", "pivotY", "aspect", "ringAlignment"});

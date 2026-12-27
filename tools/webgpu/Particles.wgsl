@@ -19,6 +19,14 @@ struct Particle {
 
 @fragment fn particleFragment(p: Particle) -> @location(0) vec4f {
     if stage.room.w > 0. && p.position.z > textureLoad(stageDepth, vec2i(p.position.xy), 0) { discard; }
+    // Keep the continuous beam passes in sync with VfxGraph.cpp.
+    if p.softness > 1.5 {
+        let band = select(select(2.,4.,p.softness>=4.),6.,p.softness>=6.);
+        let d = length(p.coord) / max(.00001,p.softness-band);
+        let halo = exp(-4.*d*d)*(1.-smoothstep(.72,1.,d));
+        let solid = 1.-smoothstep(select(.78,.52,band==4.),1.,d);
+        return vec4f(p.tint.rgb,p.tint.a*select(solid,halo,band==2.));
+    }
     if p.softness < -1.5 {
         let row = floor(-p.softness - 1.5);
         let uv = (vec2f(.5) + p.coord * vec2f(.5, -.5)) * 63. + vec2f(.5, .5 + row * 64.);

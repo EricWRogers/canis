@@ -68,6 +68,11 @@ const Specs fields = {{"rate", 85, 0, 5000},     {"burst", 0, 0, 512},         {
                       {"normalCutoff", .3f, 0, 1}, {"wobble", .2f, 0, .5f},
                       {"lean", 1, -5, 5}, {"heat", 1, 0, 10}, {"flow", 2, 0, 12},
                       {"boltLength", 3, .01f, 30}, {"jaggedness", .15f, 0, 2}, {"forks", 3, 0, 8},
+                      {"beamLength", 3, .001f, 100}, {"tipRatio", .58f, .01f, 1},
+                      {"coreWidth", .58f, 0, 1}, {"fringeWidth", 3.5f, 1, 12},
+                      {"corePower", 1, 0, 16}, {"fringePower", .32f, 0, 5},
+                      {"activation", 1, 0, 1}, {"riseTime", 0, 0, 20}, {"fallTime", 0, 0, 20},
+                      {"sweepTime", 0, 0, .15f}, {"sweepOpacity", .3f, 0, 1},
                       {"transmission", 0, 0, 1}, {"ior", 1.36f, 1, 2.5f},
                       {"shadow", 0, 0, 1}, {"distortion", 0, 0, 3},
                       {"spill", 0, 0, 5}, {"dripLength", 0, 0, 8}, {"dripSpeed", 1, 0, 8}};
@@ -90,6 +95,8 @@ struct Emitter {
     float density, noiseScale, steps, anisotropy, projectionDepth, normalCutoff;
     float wobble, lean, heat, flow, spill, dripLength, dripSpeed;
     float boltLength, jaggedness;
+    float beamLength, tipRatio, coreWidth, fringeWidth, corePower, fringePower;
+    float activation, riseTime, fallTime, sweepTime, sweepOpacity;
     int forks;
     bool liquid() const { return renderer == "gel" || renderer == "ice" || renderer == "wave"; }
     C effects{0};
@@ -173,10 +180,10 @@ std::string VfxControls() {
                                "CPU fallback on unsupported graphs or hardware."},
                    {"fields", controls(fields)},
                    {"shapes", {"point", "sphere", "ring", "box", "surface"}},
-                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal", "gel", "basalt", "ice", "wave", "bolt"}},
+                   {"renderers", {"glow", "streak", "ribbon", "quad", "crystal", "volume", "decal", "gel", "basalt", "ice", "wave", "bolt", "beam"}},
                    {"blends", {"additive", "alpha"}},
                    {"events", {"birth", "death", "collision", "manual", "trail", "arrival"}},
-                   {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma"}},
+                   {"presets", {"Aurora", "Fireworks", "Rain", "Orbit", "Cascade", "Plasma", "Beam"}},
                    {"capacity", {1, 32768}},
                    {"previewScale", {.25, 8}},
                    {"emitters", {1, 32}},
@@ -190,6 +197,12 @@ std::string VfxControls() {
     return schema.dump();
 }
 std::string VfxPreset(const std::string &name) {
+    if (name == "Beam")
+        return R"({"version":1,"capacity":32,"seed":7,"parameters":{"Length":3,"Extend":1},
+            "emitters":[{"name":"Column","renderer":"beam","shape":"point","direction":[0,1,0],
+            "rate":0,"burst":1,"speed":0,"duration":4,"lifetime":4,"beamLength":"$Length",
+            "activation":"$Extend","riseTime":0.2,"fallTime":0.2,"sizeCurve":[[0,0.1],[1,0.1]],
+            "gradient":[[0,1,0.09,0.38,1],[1,1,0.09,0.38,1]],"modules":[]}]})";
     auto j =
         Json::parse(R"({"version":1,"seed":71,"capacity":6000,"parameters":{"Swirl":6.0},"emitters":[
  {"name":"Spiral","rate":180,"shape":"ring","radius":0.54,"renderer":"ribbon","speed":2.3,"lifetime":2.2,"spread":0.18,"size":0.043,"midSize":0.033,"endSize":0.003,"startColor":[0.14,1,0.84,1],"midColor":[0.12,0.43,1,0.84],"endColor":[0.64,0.21,1,0],"modules":[{"op":"vortex","strength":"$Swirl","lift":0.5},{"op":"attractor","y":1.6,"strength":7},{"op":"turbulence","strength":1.2},{"op":"drag","amount":0.65}]},
@@ -371,6 +384,8 @@ struct VfxSystem::State {
             particle.angle = angle;
             particle.wall = wall;
             particle.history[0] = p;
+            if (e.renderer == "beam")
+                particle.samples = 0;
             particles.push_back(particle);
             ++spawned;
             send(i, "birth", p, v);
@@ -782,7 +797,7 @@ void VfxSystem::Load(const std::string &text) {
                     e.shape == "surface",
                 "Invalid shape");
         require(e.renderer == "glow" || e.renderer == "quad" || e.renderer == "ribbon" ||
-                    e.renderer == "streak" || e.renderer == "crystal" || e.renderer == "bolt" ||
+                    e.renderer == "streak" || e.renderer == "crystal" || e.renderer == "bolt" || e.renderer == "beam" ||
                     e.liquid() || e.renderer == "basalt" || e.renderer == "volume" || e.renderer == "decal",
                 "Invalid renderer");
         if (j.contains("sprite")) {
@@ -871,6 +886,17 @@ void VfxSystem::Load(const std::string &text) {
         e.dripLength = f["dripLength"];
         e.dripSpeed = f["dripSpeed"];
         e.boltLength = f["boltLength"];
+        e.beamLength = f["beamLength"];
+        e.tipRatio = f["tipRatio"];
+        e.activation = f["activation"];
+        e.riseTime = f["riseTime"];
+        e.fallTime = f["fallTime"];
+        e.sweepTime = f["sweepTime"];
+        e.sweepOpacity = f["sweepOpacity"];
+        e.coreWidth = f["coreWidth"];
+        e.fringeWidth = f["fringeWidth"];
+        e.corePower = f["corePower"];
+        e.fringePower = f["fringePower"];
         e.jaggedness = f["jaggedness"];
         e.forks = int(f["forks"]);
         e.effects = C(f["transmission"], f["ior"], f["shadow"], f["distortion"]);
@@ -1038,6 +1064,15 @@ void main(){gl_Position=projection*vec4(position,1); coord=uv;c=tint;softness=ed
 in vec2 coord;in vec4 c;in float softness;out vec4 result;
 uniform sampler2D sprites;
 void main(){
+ // Beam passes carry a transverse distance and an interpolated radius.
+ // Divide after interpolation so a tapered quad has no diagonal seam.
+ if(softness>1.5){
+    float pass=softness>=6.?6.:softness>=4.?4.:2.;
+    float d=length(coord)/max(.00001,softness-pass);
+    float fade=pass==2.?exp(-4.*d*d)*(1.-smoothstep(.72,1.,d))
+               :1.-smoothstep(pass==4.?.52:.78,1.,d);
+    result=vec4(c.rgb,c.a*fade);return;
+ }
  if(softness < -1.5){
     float row=floor(-softness-1.5);
     vec2 uv=vec2(.5+coord.x*.5,.5-coord.y*.5)*63.+.5;
@@ -1104,7 +1139,7 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
             u{b + right, {1, 1}, color, soft}, v{b - right, {-1, 1}, color, soft};
         batch.insert(batch.end(), {l, r, u, l, u, v});
     };
-    auto emit = [&](const Particle &p) {
+    auto emit = [&](Particle &p) {
         auto &e = data->emitters[p.emitter];
         float t = p.age / p.life;
         C c = t < .5f ? glm::mix(e.startColor, e.midColor, 2 * t)
@@ -1149,6 +1184,106 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
             return;
         }
         auto q = project(p.p);
+        if (e.renderer == "beam") {
+            float extension = e.activation;
+            if (e.riseTime > 0)
+                extension *= glm::smoothstep(0.f, e.riseTime, p.age);
+            if (e.fallTime > 0)
+                extension *= glm::smoothstep(0.f, e.fallTime, p.life - p.age);
+            if (extension <= 0 || r <= 0 || c.a <= 0) {
+                p.samples = 0;
+                return;
+            }
+            V tip = p.p + e.direction * (extension * e.beamLength);
+            if (e.sweepTime > 0 && e.sweepOpacity > 0) {
+                // Each sample is a world-space pair plus its simulation time.
+                // Reuse the ribbon buffer. Ten samples span 150 ms at 60 Hz.
+                auto &h = p.history;
+                V rootWorld(model * C(p.p, 1)), tipWorld(model * C(tip, 1));
+                float reach = glm::length(V(model * C(e.direction * e.beamLength, 0)));
+                if (p.samples && (p.age < h[2].x || p.age - h[2].x > e.sweepTime ||
+                                  glm::length(rootWorld - h[0]) > reach ||
+                                  glm::length(tipWorld - h[1]) > 1.5f * reach))
+                    p.samples = 0;
+                if (!p.samples || p.age != h[2].x) {
+                    p.samples = std::min(10, p.samples + 1);
+                    std::move_backward(h.begin(), h.begin() + (p.samples - 1) * 3,
+                                       h.begin() + p.samples * 3);
+                }
+                h[0] = rootWorld;
+                h[1] = tipWorld;
+                h[2] = V(p.age, 0, 0);
+                auto endpoint = [&](int i, int end) {
+                    float fade = 1 - glm::smoothstep(0.f, e.sweepTime, p.age - h[i + 2].x);
+                    C tint = c * C(1, 1, 1, fade * e.sweepOpacity);
+                    return VfxVertex{V(view * C(h[i + end], 1)), {}, tint, -1};
+                };
+                for (int i = 3; i < 3 * p.samples; i += 3) {
+                    if (p.age - h[i - 1].x >= e.sweepTime)
+                        break;
+                    auto root = endpoint(i - 3, 0), head = endpoint(i - 3, 1);
+                    auto oldRoot = endpoint(i, 0), oldHead = endpoint(i, 1);
+                    batch.insert(batch.end(), {root, head, oldHead, root, oldHead, oldRoot});
+                }
+            }
+            V a = q, b = project(tip);
+            float ra = r, rb = r * e.tipRatio;
+            // Both editor backends use perspective. VisitParticleBatch can
+            // also supply an identity view for inspection at the origin.
+            bool perspective = visitor ? a.z < 0 || b.z < 0 : projection[3][3] == 0;
+            if (perspective) {
+                constexpr float nearZ = -.0001f;
+                if (a.z >= nearZ && b.z >= nearZ)
+                    return;
+                auto clip = [&](V &start, float &radius, V stop, float endRadius) {
+                    if (start.z > nearZ) {
+                        float u = (nearZ - start.z) / (stop.z - start.z);
+                        start = glm::mix(start, stop, u);
+                        radius = glm::mix(radius, endRadius, u);
+                    }
+                };
+                clip(a, ra, b, rb);
+                clip(b, rb, a, ra);
+            }
+            // Compare the two end disks on a common plane. As one hides
+            // behind the other, converge continuously to the larger disk.
+            float scale = perspective ? a.z / b.z : 1.f;
+            V along = b * scale - a;
+            along.z = 0;
+            float span = glm::length(along);
+            along = span > 1.e-7f ? along / span : V(0, 1, 0);
+            V across(-along.y, along.x, 0);
+            float maxRadius = std::max(ra, rb * scale);
+            ra = std::max(ra, maxRadius - span * .5f);
+            rb = std::max(rb, (maxRadius - span * .5f) / scale);
+            // One body and two half-disks per pass. Shared boundaries
+            // prevent additive overlap even at an exactly axial view.
+            auto layer = [&](float width, C tint, float pass) {
+                if (width <= 0 || tint.a <= 0)
+                    return;
+                auto row = [&](V center, float radius, float cap) {
+                    float w = radius / std::max(ra, rb);
+                    V mid = center + along * (radius * width * cap);
+                    V side = across * (radius * width);
+                    return std::array<VfxVertex, 2>{
+                        VfxVertex{mid - side, {-w, w * cap}, tint, pass + w},
+                        VfxVertex{mid + side, {w, w * cap}, tint, pass + w}};
+                };
+                auto strip = [&](const auto &lo, const auto &hi) {
+                    batch.insert(batch.end(), {lo[0], lo[1], hi[1], lo[0], hi[1], hi[0]});
+                };
+                auto start = row(a, ra, 0), stop = row(b, rb, 0);
+                strip(row(a, ra, -1), start);
+                strip(start, stop);
+                strip(stop, row(b, rb, 1));
+            };
+            if (e.fringePower > 0)
+                layer(e.fringeWidth, c * C(1, 1, 1, e.fringePower), 2);
+            layer(1, c, 4);
+            if (e.corePower > 0)
+                layer(e.coreWidth, C(e.corePower, e.corePower, e.corePower, c.a), 6);
+            return;
+        }
         if (e.renderer == "bolt") {
           // Hash the flash tick separately from simulation RNG. Pausing or
           // orbiting keeps the exact same strike and branch locations.
