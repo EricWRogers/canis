@@ -234,7 +234,7 @@ namespace Canis
 
         ImU32 kTextureInputColors[] = { IM_COL32(96, 156, 255, 255) };
         ImU32 kTextureOutputColors[] = { IM_COL32(255, 214, 64, 255) };
-        ImU32 kMathInputColors[] = { IM_COL32(180, 180, 180, 255), IM_COL32(180, 180, 180, 255) };
+        ImU32 kMathInputColors[] = { IM_COL32(180, 180, 180, 255), IM_COL32(180, 180, 180, 255), IM_COL32(180, 180, 180, 255) };
         ImU32 kMathOutputColors[] = { IM_COL32(255, 214, 64, 255) };
         ImU32 kSingleInputColors[] = { IM_COL32(180, 180, 180, 255) };
         ImU32 kPannerInputColors[] = { IM_COL32(96, 156, 255, 255), IM_COL32(96, 156, 255, 255) };
@@ -1468,7 +1468,7 @@ namespace Canis
             if (_node.type == "Vector2") return ShaderGraphTemplate_Vector2;
             if (_node.type == "Vector3") return ShaderGraphTemplate_Vector3;
             if (_node.type == "Vector4") return ShaderGraphTemplate_Vector4;
-            if (_node.type == "Color") return ShaderGraphTemplate_Color;
+            if (_node.type == "Color" || _node.type == "PaintedBase") return ShaderGraphTemplate_Color;
             if (_node.type == "UV") return ShaderGraphTemplate_UV;
             if (_node.type == "Time") return ShaderGraphTemplate_Time;
             if (_node.type == "Position") return ShaderGraphTemplate_Position;
@@ -1586,6 +1586,8 @@ namespace Canis
                 return "Blends between A and B using T.";
             if (_node.type == "ColorRamp")
                 return "Maps Factor through low, middle and high color stops. Edit the stops in the inspector.";
+            if (_node.type == "PaintedBase")
+                return "Reads the underlying material base color at UV0. A disconnected preview uses white.";
             return nullptr;
         }
 
@@ -3656,7 +3658,7 @@ namespace Canis
                         addNode(CreateShaderGraphNode(type, document.nextNodeId++, getNodeCreatePosition()));
                 }
             };
-            category("Values", {"Float", "Vector2", "Vector3", "Vector4", "Color", "Texture2D", "Time"});
+            category("Values", {"Float", "Vector2", "Vector3", "Vector4", "Color", "Texture2D", "PaintedBase", "Time"});
             category("Math", {"Add", "Multiply", "Divide", "Subtract", "Difference", "Dot", "Length", "Saturate",
                               "OneMinus", "Step", "Smoothstep", "SplitXYZ", "Power", "Sine", "Lerp"});
             category("Coordinates",

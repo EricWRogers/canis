@@ -1,6 +1,6 @@
 namespace Canis {
 #ifdef CANIS_WEBGPU_PREVIEW
-bool BuildWebGPUSurface(const ShaderGraphDocument &, const MaterialFields &, std::string &, std::array<int,6> &, bool);
+bool BuildWebGPUSurface(const ShaderGraphDocument &, const MaterialFields &, std::string &, std::array<int,6> &, bool, bool *);
 #endif
 namespace EditorGraphics {
 HostContext::HostContext(ImGuiContext *context)
@@ -35,6 +35,7 @@ struct StudioPreview::State {
     WebGPU::Maps images;
     std::string body;
     bool graph = false;
+    bool painted = false;
 #endif
 };
 StudioPreview::StudioPreview() : state(std::make_unique<State>()) {}
@@ -120,6 +121,7 @@ void StudioPreview::Compile(const ShaderGraphDocument *graph,
 #ifdef CANIS_WEBGPU_PREVIEW
     WebGPU::Maps images{};
     std::string body;
+    bool painted = false;
     if (graph)
     {
         MaterialFields fields;
@@ -130,7 +132,7 @@ void StudioPreview::Compile(const ShaderGraphDocument *graph,
             fields.SetTexture(textures[i].first,int(i));
         }
         std::array<int,6> ids{};
-        if (!BuildWebGPUSurface(*graph,fields,body,ids,false)) throw std::runtime_error("Cannot compile studio graph");
+        if (!BuildWebGPUSurface(*graph,fields,body,ids,false,&painted)) throw std::runtime_error("Cannot compile studio graph");
         for (size_t i=0;i<ids.size();++i)
             if (ids[i]>=0) images[i]=textures.at(ids[i]).second->image;
     }
@@ -156,6 +158,7 @@ void StudioPreview::Compile(const ShaderGraphDocument *graph,
     return vec4f(envLight+camera.sun.xyz*(c.rgb*(1.-v.surface.z)*diffuse*.78+highlight*f0),c.a);
 )WGSL";
     state->graph=graph!=nullptr;
+    state->painted=painted;
     state->body=std::move(body);
     state->images=std::move(images);
 #endif
@@ -188,17 +191,16 @@ uint64_t StudioPreview::Draw(int w,int h,const StudioView &settings,const std::v
         if (part.start<0 || part.count<0 || size_t(part.start)+part.count>vertices.size())
             throw std::runtime_error("Invalid studio mesh range");
         auto &maps=frame.materials.emplace_back(state->images);
-        if (!state->graph) {
-            if (part.base) maps[0]=part.base->image;
-            if (settings.environment) maps[5]=settings.environment->image;
-        }
+        const bool material = !state->graph || state->painted;
+        if (material && part.base) maps[0]=part.base->image;
+        if (!state->graph && settings.environment) maps[5]=settings.environment->image;
         const auto first=uint32_t(frame.indices.size());
         for (int j=0;j<part.count;++j)
         {
             const auto &v=vertices[part.start+j];
             WebGPU::ViewportVertex out{};
             out.id=1;
-            out.alpha=state->graph?1.f:part.tint.a;
+            out.alpha=material?part.tint.a:1.f;
             out.uv[0]=v.uv.x; out.uv[1]=v.uv.y;
             out.surface[0]=settings.roughness;
             out.surface[1]=settings.environment?settings.intensity:0;
@@ -207,7 +209,7 @@ uint64_t StudioPreview::Draw(int w,int h,const StudioView &settings,const std::v
             for (int k=0;k<3;++k) {
                 out.position[k]=out.object[k]=v.p[k];
                 out.normal[k]=v.n[k];
-                out.color[k]=state->graph?1.f:part.tint[k];
+                out.color[k]=material?part.tint[k]:1.f;
                 out.basis[k][k]=1;
             }
             frame.indices.push_back(uint32_t(frame.vertices.size()));

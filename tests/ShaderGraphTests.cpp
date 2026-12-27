@@ -59,6 +59,19 @@ int main() {
             Check(invalid, "coincident ramp stops");
         }
         {
+            auto paint = MakeDefaultShaderGraphDocument();
+            paint.nodes[0] = CreateShaderGraphNode("PaintedBase",1,{});
+            std::string vs, fs;
+            BuildShaderGraphSources(paint, vs, fs);
+            Check(fs.find("texture(base, fragmentUV)") != std::string::npos &&
+                  fs.find("uniform bool sgBindPaint") != std::string::npos, "painted material input");
+            paint.vertexPosition = paint.outputColor;
+            bool invalid = false;
+            try { BuildShaderGraphSources(paint, vs, fs); }
+            catch (const std::exception &) { invalid = true; }
+            Check(invalid, "fragment-only Painted Base was applied to geometry");
+        }
+        {
             ShaderGraphDocument stack;
             stack.nodes = {CreateShaderGraphNode("Float", 1, {20, 0}),
                            CreateShaderGraphNode("Add", 2, {20, 120}),

@@ -57,6 +57,7 @@ namespace Canis
             std::vector<PropertyUniformInfo> propertyUniforms = {};
             ShaderGraphBuildStage stage = ShaderGraphBuildStage::Fragment;
             bool wgsl = false;
+            bool paintedBase = false;
             std::string statements;
         };
 
@@ -763,6 +764,15 @@ namespace Canis
                     result = { GetShaderGraphValueType(property->type), GetShaderGraphPropertyUniformName(*property) };
                 }
             }
+            else if (_node.type == "PaintedBase")
+            {
+                if (_context.stage != ShaderGraphBuildStage::Fragment)
+                    throw std::runtime_error("Painted Base requires the fragment stage");
+                _context.paintedBase = true;
+                result = {ShaderGraphValueType::VEC4, _context.wgsl
+                    ? "textureSample(baseMap,baseSampler,fragmentUV)"
+                    : "(sgBindPaint ? tint * (textured ? texture(base, fragmentUV) : vec4(1.0)) : vec4(1.0))"};
+            }
             else if (_node.type == "Texture2D")
             {
                 TrackTextureUniform(_context, _node.id, _node.texturePath);
@@ -1009,6 +1019,9 @@ namespace Canis
                 << "uniform vec3 ambientLightColor;\n"
                 << "uniform float ambientLightIntensity;\n"
                 << "uniform float TIME;\n";
+
+            if (context.paintedBase)
+                shader << "uniform bool sgBindPaint, textured;\nuniform vec4 tint;\nuniform sampler2D base;\n";
 
             if (std::any_of(_document.nodes.begin(), _document.nodes.end(), [](const ShaderGraphNode &node) {
                     return node.type == "ProbeReflection";
@@ -1760,6 +1773,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
         if (_type == "Normal") return "Normal";
         if (_type == "AmbientLight") return "Ambient Light";
         if (_type == "Texture2D") return "Texture2D";
+        if (_type == "PaintedBase") return "Painted Base";
         if (_type == "Add") return "Add";
         if (_type == "Multiply") return "Multiply";
         if (_type == "Subtract") return "Subtract";
@@ -1905,7 +1919,7 @@ vec3 sgSpecularLighting(vec3 normal, float power) {
             return { ShaderGraphPinInfo{ .name = "value", .type = ShaderGraphValueType::VEC3 } };
         if (_node.type == "Vector4")
             return { ShaderGraphPinInfo{ .name = "value", .type = ShaderGraphValueType::VEC4 } };
-        if (_node.type == "Color" || _node.type == "ColorRamp")
+        if (_node.type == "Color" || _node.type == "ColorRamp" || _node.type == "PaintedBase")
             return { ShaderGraphPinInfo{ .name = "color", .type = ShaderGraphValueType::VEC4 } };
         if (_node.type == "UV")
             return { ShaderGraphPinInfo{ .name = "uv", .type = ShaderGraphValueType::VEC2 } };
