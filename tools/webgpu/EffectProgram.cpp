@@ -54,12 +54,12 @@ struct Assets { // the pictures and models of one file
 };
 struct Drawer {
     Renderer::ParticleTarget on;
-    Pipeline shade, solid, sprite, lay;
+    Pipeline shade, solid, sprite, lay, depths;
     Sampler soft;
     Buffer view, instances;
     size_t room = 0;
-    Texture picture, smoke;
-    TextureView pictureView, smokeView;
+    Texture picture, smoke, depth;
+    TextureView pictureView, smokeView, depthView;
     uint32_t width = 0, height = 0;
     std::shared_ptr<Picture> blank;
     std::map<const void *, Assets> assets;
@@ -77,6 +77,7 @@ struct Drawer {
         solid = pipeline((common + effectSolid).c_str(), "solidVertex", "solidFragment", linear, nullptr, {40, sizeof(EffectGl::Placed)});
         sprite = pipeline((common + effectSprite).c_str(), "spriteVertex", "spriteFragment", linear, &over, {sizeof(EffectGl::Sprite)});
         lay = pipeline(effectLay, "whole", "lay", on.format, &over, {});
+        depths = pipeline(effectDepth, "whole", "copy", WGPUTextureFormat_Undefined, nullptr, {});
         blank = std::make_shared<Picture>();
         const std::array<uint64_t, 1> clear{};
         blank->color = texture(1, 1, 1, 1, linear), blank->slope = texture(1, 1, 1, 1, WGPUTextureFormat_RG16Float);
@@ -107,6 +108,7 @@ struct Drawer {
         d.dimension = WGPUTextureViewDimension_2DArray;
         return TextureView(wgpuTextureCreateView(t, &d));
     }
+    // Without a format it only writes depth.
     Pipeline pipeline(const char *code, const char *vertex, const char *fragment, WGPUTextureFormat format, const WGPUBlendState *blend, std::vector<size_t> strides) {
         WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
         wgsl.code = text(code);
@@ -116,7 +118,7 @@ struct Drawer {
         WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
         target.format = format, target.blend = blend;
         WGPUFragmentState f = WGPU_FRAGMENT_STATE_INIT;
-        f.module = module, f.entryPoint = text(fragment), f.targetCount = 1, f.targets = &target;
+        f.module = module, f.entryPoint = text(fragment), f.targetCount = format != WGPUTextureFormat_Undefined, f.targets = &target;
         // Rows of four numbers for each instance. Corners of a model come first when there are two buffers.
         std::vector<WGPUVertexAttribute> attributes(16);
         std::vector<WGPUVertexBufferLayout> buffers;
@@ -135,10 +137,11 @@ struct Drawer {
         }
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float, z.depthWriteEnabled = WGPUOptionalBool_True, z.depthCompare = WGPUCompareFunction_Less;
+        if (!f.targetCount) z.depthCompare = WGPUCompareFunction_Always;
         WGPURenderPipelineDescriptor d = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         d.vertex.module = module, d.vertex.entryPoint = text(vertex), d.vertex.bufferCount = buffers.size(), d.vertex.buffers = buffers.data();
         d.fragment = &f;
-        if (strides.size() == 2) d.depthStencil = &z;
+        if (strides.size() == 2 || !f.targetCount) d.depthStencil = &z;
         if (strides.size() == 1) d.primitive.topology = WGPUPrimitiveTopology_TriangleStrip;
         return Pipeline(wgpuDeviceCreateRenderPipeline(on.device, &d));
     }
@@ -240,6 +243,8 @@ struct Drawer {
             WGPUTextureDescriptor d = WGPU_TEXTURE_DESCRIPTOR_INIT;
             d.size = {on.width, on.height, 1}, d.format = WGPUTextureFormat_RGBA16Float, d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
             picture = Texture(wgpuDeviceCreateTexture(on.device, &d)), pictureView = TextureView(wgpuTextureCreateView(picture, nullptr));
+            d.format = WGPUTextureFormat_Depth32Float;
+            depth = Texture(wgpuDeviceCreateTexture(on.device, &d)), depthView = TextureView(wgpuTextureCreateView(depth, nullptr));
             width = on.width, height = on.height;
         }
         const auto &e = f.eye;
@@ -293,9 +298,9 @@ struct Drawer {
             WGPURenderPassColorAttachment c = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             c.view = to, c.loadOp = clear ? WGPULoadOp_Clear : WGPULoadOp_Load, c.storeOp = WGPUStoreOp_Store, c.clearValue = {0, 0, 0, 0};
             WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-            z.view = on.depth, z.depthLoadOp = WGPULoadOp_Load, z.depthStoreOp = WGPUStoreOp_Store;
+            z.view = depthView, z.depthLoadOp = to ? WGPULoadOp_Load : WGPULoadOp_Clear, z.depthClearValue = 1, z.depthStoreOp = WGPUStoreOp_Store;
             WGPURenderPassDescriptor d = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-            d.colorAttachmentCount = 1, d.colorAttachments = &c;
+            d.colorAttachmentCount = to != nullptr, d.colorAttachments = &c;
             if (solid) d.depthStencilAttachment = &z;
             const Own<WGPURenderPassEncoder, wgpuRenderPassEncoderRelease> p(wgpuCommandEncoderBeginRenderPass(encoder, &d));
             body(p.value);
@@ -310,7 +315,14 @@ struct Drawer {
             use(p, shade, {entry(0, view, sizeof v), entry(1, on.depth), entry(2, smokeView), entry(3, soft)});
             wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);
         });
-        if (!placed.empty())
+        // Solid particles hide what lies behind them. The scene's own depth stays as it was, since later
+        // steps such as ambient occlusion would draw their outlines through the smoke.
+        const WGPUTextureView seen = placed.empty() ? on.depth : WGPUTextureView(depthView);
+        if (!placed.empty()) {
+            pass(nullptr, false, true, [&](WGPURenderPassEncoder p) {
+                use(p, depths, {entry(0, on.depth)});
+                wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);
+            });
             pass(pictureView, false, true, [&](WGPURenderPassEncoder p) {
                 use(p, solid, {entry(0, view, sizeof v)});
                 wgpuRenderPassEncoderSetVertexBuffer(p, 0, a.mesh, 0, WGPU_WHOLE_SIZE), wgpuRenderPassEncoderSetVertexBuffer(p, 1, instances, 0, bodies);
@@ -320,11 +332,12 @@ struct Drawer {
                     wgpuRenderPassEncoderDraw(p, m.second, uint32_t(last - first), m.first, uint32_t(first));
                 }
             });
+        }
         if (!sprites.empty())
             pass(pictureView, false, false, [&](WGPURenderPassEncoder p) {
                 for (const auto &c : calls) {
                     if (!c.count) continue;
-                    std::vector<WGPUBindGroupEntry> entries{entry(0, view, sizeof v), entry(1, on.depth), entry(2, soft)};
+                    std::vector<WGPUBindGroupEntry> entries{entry(0, view, sizeof v), entry(1, seen), entry(2, soft)};
                     for (size_t i = 0; i < pictures; ++i) {
                         const Picture &q = i < c.pictures.size() ? *c.pictures[i] : *blank;
                         entries.push_back(entry(uint32_t(4 + 2 * i), q.colorView)), entries.push_back(entry(uint32_t(5 + 2 * i), q.slopeView));

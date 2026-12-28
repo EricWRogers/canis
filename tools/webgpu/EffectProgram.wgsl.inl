@@ -175,3 +175,11 @@ constexpr char effectLay[] = R"WGSL(
     return c;
 }
 )WGSL";
+// The scene's depth for the effect to add its solid particles to.
+constexpr char effectDepth[] = R"WGSL(
+@group(0) @binding(0) var depth: texture_depth_2d;
+@vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i&1u)*4.-1., f32(i>>1u)*4.-1., 0., 1.);
+}
+@fragment fn copy(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 { return textureLoad(depth, vec2i(at.xy), 0); }
+)WGSL";

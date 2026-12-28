@@ -10,6 +10,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
         bool hasSky = false, hasClouds = false;
         size_t effectCount = 0;
         unsigned localLights = 0, cascades = 0;
+        std::uint32_t effectLights = 0; // which of the lights come from effects, one bit each
         auto renderGeometry = [&]() -> uint64_t {
             WebGPU::ViewportFrame frame;
             frame.reuseStereoShadows = m_stereoFrame && m_stereoShadowReady;
@@ -143,6 +144,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 static_assert(MaxRuntimePointLights <= 32);
                 for (const auto &light : GatherPointLights(_registry, cameraPosition))
                 {
+                    if (light.effect) effectLights |= std::uint32_t(1) << frame.camera.lightCount;
                     auto &out = frame.camera.lights[frame.camera.lightCount++];
                     for (int i = 0; i < 3; ++i)
                     {
@@ -633,6 +635,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     for (unsigned i = 0; i < frame.camera.lightCount && light.count < 4; ++i)
                     {
                         const auto &point = frame.camera.lights[i];
+                        if (effectLights >> i & 1) continue; // it lights its own smoke already
                         if (point.cone[0] > -1.f || point.positionRange[3] <= 0) continue;
                         auto &out = light.points[light.count++];
                         out.range = point.positionRange[3];

@@ -974,8 +974,12 @@ void VfxSystem::Load(const std::string &text) {
     if (doc.contains("program")) {
         const auto &program = doc.at("program");
         checkFields(program, {"data", "images"});
-        s.program = std::make_unique<VfxProgram>(program.at("data").get_ref<const std::string &>(),
-                                                 program.value("images", std::map<std::string, std::string>()));
+        try {
+            s.program = std::make_unique<VfxProgram>(program.at("data").get_ref<const std::string &>(),
+                                                     program.value("images", std::map<std::string, std::string>()));
+        } catch (const std::exception &e) { // such as one from a later Canis Assets
+            SDL_Log("The effect plays its simpler emitters: %s", e.what());
+        }
     }
 #endif
     data.swap(next);

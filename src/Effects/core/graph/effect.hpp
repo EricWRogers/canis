@@ -3,7 +3,7 @@
 //
 // The engine plays saved effects with a copy of this file, effect_simulation.cpp, effect_archive.hpp,
 // ../parallel.hpp, ../spatial.hpp, effect_view.hpp and effect_gl.hpp. After changing one of them run
-// scripts/engine-effects.sh, which test_effect_engine checks.
+// scripts/engine-effects.sh, which the test effect-engine-sources checks.
 #pragma once
 #include "value.hpp"
 #include "../spatial.hpp"
