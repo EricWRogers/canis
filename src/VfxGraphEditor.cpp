@@ -836,8 +836,11 @@ void VfxEditor::Draw() {
         auto &n = s.nodes()[s.selected];
         ui::TextWrapped("%s  >  %s", s.triggerLabel(n).c_str(),
                         n.at("name").get_ref<const string &>().c_str());
-    } else
+    } else {
+        if (s.doc.contains("program"))
+            ui::TextWrapped("This effect was made in Canis Assets and plays as its editor shows it. Changing an emitter here switches to the simpler emitters. Undo brings it back.");
         ui::TextUnformatted("System triggers");
+    }
     s.live = std::move(stats["emitters"]);
     s.canvas();
     ui::EndChild();
@@ -855,6 +858,9 @@ void VfxEditor::Draw() {
 
         try {
             if (!isLayout(before, s.doc)) {
+                // A changed emitter would not show while the program plays.
+                if (before.contains("program") && s.doc.contains("program") && before["program"] == s.doc["program"])
+                    s.doc.erase("program");
                 s.sim.Load(s.doc.dump());
                 s.sim.Advance(std::min(1.25f, stats["ticks"].get<float>() / 60));
             }

@@ -2,6 +2,7 @@
 #include <Canis/OpenGL.hpp>
 #include <Canis/VfxGraph.hpp>
 #include "TextureSamplerBinding.hpp"
+#include "Effects/VfxProgram.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -191,7 +192,8 @@ std::string VfxControls() {
                    {"sizeCurve", "2..16 sorted [normalizedAge,size] keys, endpoints 0 and 1"},
                    {"gradient", "2..16 sorted [normalizedAge,r,g,b,a] keys, endpoints 0 and 1"},
                    {"surface", "Array of 3..12288 XYZ positions grouped by triangles. Sampled by area."},
-                   {"maxModules", 24}};
+                   {"maxModules", 24},
+                   {"program", "Optional. An effect of Canis Assets, which plays instead of the emitters. Web builds play the emitters."}};
     for (auto &[name, specs] : modules)
         schema["modules"][name] = controls(specs);
     return schema.dump();
@@ -314,6 +316,9 @@ struct VfxSystem::State {
     unsigned long long arrivals = 0;
     V lastArrival{0};
     double remainder = 0;
+#ifdef CANIS_VFX_PROGRAM
+    std::unique_ptr<VfxProgram> program; // plays instead of the emitters
+#endif
     float unit() {
         rng ^= rng << 13;
         rng ^= rng >> 17;
@@ -742,7 +747,7 @@ void VfxSystem::Load(const std::string &text) {
     auto doc = Json::parse(text);
     auto next = std::make_unique<State>();
     auto &s = *next;
-    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters", "compute", "previewScale"});
+    checkFields(doc, {"version", "capacity", "seed", "parameters", "emitters", "compute", "previewScale", "program"});
     s.previewScale = numeric(doc.value("previewScale", 1.), .25, 8, "previewScale");
     require(doc.at("seed").is_number_integer() && doc.at("capacity").is_number_integer(),
             "Use integer seed and capacity");
@@ -965,6 +970,14 @@ void VfxSystem::Load(const std::string &text) {
     s.compute = !s.contactCell && !s.hasFlock && doc.value("compute", false) && s.emitters.size() == 1 && layer.renderer != "ribbon" &&
                 std::none_of(layer.blocks.begin(), layer.blocks.end(),
                              [](auto &b) { return b.op == Spiral || b.op == Travel || b.op == Sphere || b.op == Kill || b.op == Bounce || b.op == Room; });
+#ifdef CANIS_VFX_PROGRAM
+    if (doc.contains("program")) {
+        const auto &program = doc.at("program");
+        checkFields(program, {"data", "images"});
+        s.program = std::make_unique<VfxProgram>(program.at("data").get_ref<const std::string &>(),
+                                                 program.value("images", std::map<std::string, std::string>()));
+    }
+#endif
     data.swap(next);
 }
 void VfxSystem::Advance(float dt) {
@@ -973,6 +986,13 @@ void VfxSystem::Advance(float dt) {
     data->remainder += std::min(30.f, dt) * 60.;
     if (data->remainder < .999999)
         return;
+#ifdef CANIS_VFX_PROGRAM
+    if (data->program) {
+        for (; data->remainder >= .999999; data->remainder -= 1., ++data->ticks)
+            data->program->tick();
+        return;
+    }
+#endif
 #if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
     static thread_local ComputeMotion motion;
     data->gpu = data->compute && motion.init();
@@ -986,8 +1006,32 @@ void VfxSystem::Advance(float dt) {
         motion.advance(data->particles, data->emitters.front(), float(data->ticks / 60.));
 #endif
 }
+void VfxSystem::SetTransform(const Matrix4 &model) {
+#ifdef CANIS_VFX_PROGRAM
+    if (data->program)
+        data->program->place(model);
+#endif
+}
+std::vector<VfxLighting::Point> VfxSystem::Lights(const Matrix4 &model) const {
+#ifdef CANIS_VFX_PROGRAM
+    if (data->program)
+        return data->program->lights(model);
+#endif
+    return {};
+}
+const VfxProgram *VfxSystem::Program() const {
+#ifdef CANIS_VFX_PROGRAM
+    return data->program.get();
+#else
+    return nullptr;
+#endif
+}
 void VfxSystem::Restart() {
     auto &s = *data;
+#ifdef CANIS_VFX_PROGRAM
+    if (s.program)
+        s.program->restart();
+#endif
     s.particles.clear();
     s.rng = s.seed;
     s.remainder = 0;
@@ -1011,6 +1055,24 @@ void VfxSystem::Trigger(const std::string &name, V p) {
 std::string VfxSystem::Stats() const {
     auto &s = *data;
     Json live = Json::object();
+#ifdef CANIS_VFX_PROGRAM
+    if (s.program) {
+        const auto &sim = s.program->simulation();
+        const auto stats = sim.stats();
+        size_t capacity = 0;
+        for (size_t i = 0; i < sim.clouds().size(); ++i) {
+            const auto &layer = sim.effect().layers[i];
+            size_t count = 0;
+            for (size_t k = 0; k < sim.clouds()[i].size(); ++k) count += sim.clouds()[i].alive(k);
+            std::string name = layer.name.empty() ? "Layer " + std::to_string(i + 1) : layer.name;
+            if (live.contains(name)) name += " " + std::to_string(i + 1);
+            live[name] = count;
+            capacity += size_t(layer.birth.capacity);
+        }
+        return Json{{"backend", "program"}, {"live", stats.live}, {"capacity", capacity}, {"emitters", live}, {"events", stats.events},
+                    {"impacts", stats.impacts}, {"dropped", stats.dropped}, {"spawned", stats.born}, {"ticks", s.ticks}}.dump();
+    }
+#endif
     for (auto &e : s.emitters)
         live[e.name] = 0;
     for (auto &p : s.particles)
@@ -1108,9 +1170,13 @@ result=vec4(c.rgb,c.a*a);})");
 float VfxSystem::PreviewScale() const { return data->previewScale; }
 Vector3 VfxSystem::PreviewRoom() const { return data->room; }
 float VfxSystem::ElapsedSeconds() const { return float(data->ticks / 60.); }
-bool VfxSystem::NeedsDepth() const { return data->spatial; }
+bool VfxSystem::NeedsDepth() const { return data->spatial || Program(); }
 void VfxSystem::Draw(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
                      const VfxLighting &lighting) const {
+#ifdef CANIS_VFX_PROGRAM
+    if (data->program)
+        return data->program->draw(projection, view, model, lighting);
+#endif
     DrawInternal(projection, view, model, lighting, nullptr);
 }
 bool VfxSystem::VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const {

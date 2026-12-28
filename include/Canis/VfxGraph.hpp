@@ -26,7 +26,13 @@ struct VfxLighting {
     struct Point { Vector3 position, color; float range; };
     Point points[4]{};
     int count = 0;
+    // For effects with a program. Colours are those of the screen, as above.
+    float smokeShade = .55f;           // how much smoke darkens what lies behind it from the sun
+    Vector3 sky{-1}, ground{.3f, .28f, .25f}; // light from above, made from `ambient` when negative, and the soil's colour
+    struct Haze { float range = 0, height = 0; Vector3 color{0}; }; // metres that hide 63 percent, and where it thins
+    Haze haze[2]{};
 };
+class VfxProgram;
 class VfxSystem {
     struct State;
     std::unique_ptr<State> data;
@@ -50,6 +56,13 @@ class VfxSystem {
     void Load(const std::string &json);
     void Advance(float seconds);
     void Restart();
+    // Where the effect stands from now on. Particles of layers that leave them behind stay in the
+    // world. Without it they move along.
+    void SetTransform(const Matrix4 &model);
+    // The light an effect with a program gives to the scene, brightest first. Its strength is that of
+    // light in linear units one metre away.
+    std::vector<VfxLighting::Point> Lights(const Matrix4 &model) const;
+    const VfxProgram *Program() const; // null when the emitters play
     void Trigger(const std::string &emitter, Vector3 at = {});
     std::string Stats() const;
     bool NeedsDepth() const;

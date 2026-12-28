@@ -154,6 +154,7 @@ namespace Canis
             int mode = LightMode::Realtime;
             Vector3 direction{0, 0, -1};
             Vector2 cone{-1, -2};
+            bool effect = false; // from an effect, which lights its own smoke itself
         };
 
         struct TransparentModelEntry
@@ -628,6 +629,21 @@ namespace Canis
                 const float inner = std::clamp(light.innerAngle, 0.f, outer);
                 state.cone = {std::cos(glm::radians(inner * .5f)), std::cos(glm::radians(outer * .5f))};
                 lights.push_back(state);
+            }
+            for (auto [handle, player, transform] : _registry.view<VfxPlayer, Transform>().each())
+            {
+                if (!player.playing || !player.simulation || !player.simulation->Program() || !transform.IsActiveInHierarchy()) continue;
+                for (const auto& light : player.simulation->Lights(transform.GetModelMatrix()))
+                {
+                    // Effects give light that falls off with the square of the distance. Both agree a third of the way out.
+                    PointLightState state;
+                    state.effect = true;
+                    state.position = light.position;
+                    state.color = light.color;
+                    state.range = light.range;
+                    state.intensity = 20.f / std::max(.01f, light.range * light.range);
+                    lights.push_back(state);
+                }
             }
             // Keep the fixed shader budget, but do not let distant point lights
             // consume it before nearby spotlights are considered. Baked surfaces
@@ -3252,6 +3268,7 @@ void main()
         vfxLight.sunColor = directionalLight.enabled ? directionalLight.color * directionalLight.intensity : Vector3(0);
         for (auto &point : pointLights) {
             if (vfxLight.count == 4) break;
+            if (point.effect) continue;
             if (point.cone.x > -1.f || point.range <= 0) continue;
             vfxLight.points[vfxLight.count++] = {point.position, point.color * point.intensity, point.range};
         }

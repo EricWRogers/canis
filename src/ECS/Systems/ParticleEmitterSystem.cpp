@@ -681,7 +681,9 @@ namespace Canis
                 }
                 catch (const std::exception& e) { Debug::Warning("VFX %s: %s",player.graphPath.c_str(),e.what()); }
             }
-            if (player.simulation) player.simulation->Advance(std::clamp(_deltaTime*player.simulationSpeed,0.f,.25f));
+            if (!player.simulation) continue;
+            player.simulation->SetTransform(transform.GetModelMatrix());
+            player.simulation->Advance(std::clamp(_deltaTime*player.simulationSpeed,0.f,.25f));
         }
         auto &expiredParticles = m_expiredParticles;
         expiredParticles.clear();
