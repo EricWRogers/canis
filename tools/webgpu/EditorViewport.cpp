@@ -867,7 +867,7 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
             frag.constantCount = 1;
             frag.constants = &sun;
         }
-        if (pass == Alpha || pass == AlphaDepth || pass == MaterialAlpha || pass == MaterialDepth)
+        if (pass == Alpha || pass == AlphaDepth || (pass >= MaterialAlpha && pass <= MaterialDepthFront))
         {
             sun.key = {"canisBlended", WGPU_STRLEN};
             sun.value = 1;
@@ -878,7 +878,8 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float;
-        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth || pass == Material || pass == MaterialDepth || pass >= Albedo ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        z.depthWriteEnabled = pass == Opaque || pass == AlphaDepth || pass == Material || pass == MaterialDepth ||
+                              pass == MaterialDepthBack || pass == MaterialDepthFront || pass >= Albedo ? WGPUOptionalBool_True : WGPUOptionalBool_False;
         z.depthCompare = pass == Overlay ? WGPUCompareFunction_Always :
                          lines ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Less;
         WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -890,6 +891,8 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
         desc.primitive.topology =
             plane ? WGPUPrimitiveTopology_TriangleStrip :
             lines ? WGPUPrimitiveTopology_LineList : WGPUPrimitiveTopology_TriangleList;
+        if (pass == MaterialAlphaBack || pass == MaterialDepthBack) desc.primitive.cullMode = WGPUCullMode_Back;
+        if (pass == MaterialAlphaFront || pass == MaterialDepthFront) desc.primitive.cullMode = WGPUCullMode_Front;
         desc.depthStencil = &z;
         desc.fragment = &frag;
         if (pass == PrimeDepth)
@@ -1570,7 +1573,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             // the opaque scene once and resume with color, IDs and depth intact.
             beginBlended(splitPass);
             for (const auto &batch : frame.alpha)
-                drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
+                drawPart(Pass(MaterialAlpha + 2 * int(batch.cull) + (batch.depthWrite ? 1 : 0)), batch);
             for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);
         }
     }

@@ -321,6 +321,14 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     uint32_t material;
                     std::vector<uint32_t> indices;
                     uint32_t instance = 0;
+                    WebGPU::ViewportFrame::Cull cull{};
+                };
+                // Blended materials show their far side unless they cull it, as with OpenGL.
+                const auto cullOf = [](const MaterialAsset *surface) {
+                    using Cull = WebGPU::ViewportFrame::Cull;
+                    if (!surface) return Cull::None;
+                    return surface->info & MATERIAL_BACK_FACE_CULLING ? Cull::Back :
+                           surface->info & MATERIAL_FRONT_FACE_CULLING ? Cull::Front : Cull::None;
                 };
                 std::vector<TranslucentPart> translucent;
                 if (resident)
@@ -523,7 +531,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                 {
                                     const auto delta = Vector3(matrix[3]) - cameraPosition;
                                     translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                                           surface && surface->transparentDepthWrite, mapIndex, {}, instance});
+                                                           surface && surface->transparentDepthWrite, mapIndex, {}, instance, cullOf(surface)});
                                 }
                                 else
                                 {
@@ -594,7 +602,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             {
                                 const auto delta = Vector3(matrix[3]) - cameraPosition;
                                 translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                                       surface && surface->transparentDepthWrite, mapIndex, {}});
+                                                       surface && surface->transparentDepthWrite, mapIndex, {}, 0, cullOf(surface)});
                                 destination = &translucent.back().indices;
                                 destination->reserve(part.indices.size());
                             }
@@ -653,10 +661,10 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 {
                     if (resident)
                     {
-                        frame.alpha.push_back({part.instance, frame.meshes[part.instance]->count, part.writeDepth, part.material});
+                        frame.alpha.push_back({part.instance, frame.meshes[part.instance]->count, part.writeDepth, part.material, part.cull});
                         continue;
                     }
-                    frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material});
+                    frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material, part.cull});
                     frame.indices.insert(frame.indices.end(), part.indices.begin(), part.indices.end());
                 }
 

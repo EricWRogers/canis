@@ -108,6 +108,15 @@ static bool checkMaterials(ViewportFrame frame)
     auto at = [&](int x, int c) { return pixels[(30 * 64 + x) * 4 + c]; };
     if (!frame.materials[1][0]->translucent || !render() || at(20,0)<210 || at(32,2)<210 ||
         at(44,1)<210 || pickViewport(32,33)!=23 || pickViewport(20,33)!=17) return false;
+    // Blended materials cull as with OpenGL. The triangle faces the eye.
+    using Cull = ViewportFrame::Cull;
+    for (const bool depth : {false, true})
+        for (const auto cull : {Cull::Back, Cull::Front})
+        {
+            frame.alpha = {{3,3,depth,1,cull}};
+            if (!render() || (at(20,0) > 210) != (cull == Cull::Back) || (at(20,2) > 210) != (cull == Cull::Front)) return false;
+        }
+    frame.alpha = {{3,3,false,1}};
 
     // Replacing a slot must leave no stale bindings in the next frame.
     frame.alpha.front().depthWrite = true;

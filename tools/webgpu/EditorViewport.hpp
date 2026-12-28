@@ -128,7 +128,8 @@ struct ViewportFrame
     std::vector<Maps> materials;
     std::vector<std::string> surfaces;
     std::shared_ptr<MaterialImage> probes;
-    struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; };
+    enum class Cull : uint8_t { None, Back, Front }; // read for blended materials
+    struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; Cull cull = Cull::None; };
     std::vector<AlphaBatch> opaqueParts, shadowParts;
     std::vector<AlphaBatch> alpha;
     uint32_t trailVertices = 0, depthLineVertices = 0, overlayVertices = 0;
@@ -167,7 +168,8 @@ class EditorViewport
     bool playerFrame = false;
     WGPUDevice device{};
     WGPUQueue queue{};
-    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Trails, Shadow, Sky, Material, MaterialAlpha, MaterialDepth, Albedo, AlbedoRecord, SunOnly, SunHistory, PrimeDepth, PassCount };
+    enum Pass { Opaque, Alpha, AlphaDepth, Grid, DepthLines, Overlay, Trails, Shadow, Sky, Material, MaterialAlpha, MaterialDepth,
+                MaterialAlphaBack, MaterialDepthBack, MaterialAlphaFront, MaterialDepthFront, Albedo, AlbedoRecord, SunOnly, SunHistory, PrimeDepth, PassCount };
     struct DrawKey
     {
         std::shared_ptr<ResidentMesh> mesh;
