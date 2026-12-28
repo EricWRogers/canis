@@ -55,6 +55,7 @@ WGPUBindGroupEntry binding(uint32_t slot, WGPUSampler s)
 } // namespace
 Renderer::~Renderer()
 {
+    programs.reset(); // before the device it uses
     for (auto i = cleanup.rbegin(); i != cleanup.rend(); ++i)
         (*i)();
 }

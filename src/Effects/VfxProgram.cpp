@@ -259,6 +259,7 @@ VfxProgram::Scene VfxProgram::scene(const Matrix4 &projection, const Matrix4 &vi
         painter.around.push_back({vec(p.position), color, p.range});
     }
     arrange(model);
+    if (flat(projection)) out.away = float(farAway(projection));
     out.frame = painter.light(*sim, eyeOf(projection, view, w, h), w, h, day, air);
     return out;
 }

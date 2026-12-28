@@ -4,6 +4,7 @@
 #include "effect_view.hpp"
 #include <Canis/OpenGL.hpp>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -40,24 +41,9 @@ class EffectGl {
         void set(const char *name, float a, float b) const { glUniform2f(at(name), a, b); }
         void set(const char *name, const FVec &v) const { glUniform3f(at(name), v[0], v[1], v[2]); }
     };
-    struct Sprite { // as the vertex shader reads it, nine times four numbers
-        float x, y, depth, radius;
-        float ax, ay, tail, frame;
-        float color[4], end[4];
-        float sky[3], left;
-        float sun[3], fade;
-        float glow[3], turnX;
-        float turnY, lit, relief, soft;
-        float kind, picture, frames, level;
-    };
-    static_assert(sizeof(Sprite) == 36 * sizeof(float));
     struct Picture {
         GLuint color = 0, slope = 0;
     };
-    struct Placed { // one particle model, six times four numbers
-        float at[3], size, x[3], sunny, y[3], left, z[3], r, color[2], glow[2], blue, air[3];
-    };
-    static_assert(sizeof(Placed) == 24 * sizeof(float));
     std::map<const Painter::Model *, std::pair<GLint, GLsizei>> models; // where each begins in `mesh`
     Program shade, solid, sprite, up;
     std::vector<Picture> loaded; // one for each look, shared by looks with the same flipbook
@@ -118,6 +104,47 @@ class EffectGl {
     }
 
   public:
+    struct Sprite { // as the vertex shader reads it, nine times four numbers
+        float x, y, depth, radius;
+        float ax, ay, tail, frame;
+        float color[4], end[4];
+        float sky[3], left;
+        float sun[3], fade;
+        float glow[3], turnX;
+        float turnY, lit, relief, soft;
+        float kind, picture, frames, level;
+    };
+    static_assert(sizeof(Sprite) == 36 * sizeof(float));
+    struct Placed { // one particle model, six times four numbers
+        float at[3], size, x[3], sunny, y[3], left, z[3], r, color[2], glow[2], blue, air[3];
+    };
+    static_assert(sizeof(Placed) == 24 * sizeof(float));
+    // What a renderer uploads for one item. Nothing when it cannot be seen.
+    static std::optional<Sprite> spriteOf(const Painter &painter, const Painter::Item &it) {
+        if (it.color[3] < .002f && it.end[3] < .002f) return {};
+        const Look &k = *painter.allLooks()[size_t(it.look)];
+        const auto *t = painter.allTextures()[size_t(it.look)].get();
+        const bool line = k.kind == Look::trail || k.stretch > 0;
+        Sprite s{it.x, it.y, it.depth, it.radius, it.ax, it.ay, it.tail, 0, {}, {}, {}, it.left, {}, 1 / std::max(1e-4f, it.world * .7f),
+                 {}, it.turnX, it.turnY, k.lit, k.relief, k.soft, float(line ? (k.kind == Look::trail ? 3 : 2) : t ? 1 : 0), 0, 1, 0};
+        for (int j = 0; j < 4; ++j) s.color[j] = it.color[j], s.end[j] = it.end[j];
+        for (int j = 0; j < 3; ++j) s.sky[j] = it.sky[j], s.sun[j] = it.sun[j], s.glow[j] = it.glow[j];
+        if (k.blend == Look::glow) s.kind += 10;
+        if (t && !line) {
+            s.frames = float(t->frames);
+            s.frame = t->frames > 1 ? it.frame * (k.loops > 1 ? t->frames : t->frames - 1.001f) : 0;
+            s.frame = std::fmod(s.frame, s.frames);
+            size_t n = 0;
+            while (n + 1 < t->levels.size() && float(t->levels[n + 1].w) >= 2 * it.radius) ++n;
+            s.level = float(n);
+        }
+        return s;
+    }
+    static Placed placedOf(const Painter::Body &q) {
+        const auto &[x, y, z] = q.turned;
+        return {{q.at[0], q.at[1], q.at[2]}, q.size, {x[0], x[1], x[2]}, q.sunny, {y[0], y[1], y[2]}, q.left, {z[0], z[1], z[2]},
+                q.color[0], {q.color[1], q.color[2]}, {q.glow[0], q.glow[1]}, q.glow[2], {q.air[0], q.air[1], q.air[2]}};
+    }
     explicit EffectGl(const Painter &painter) {
         if (!GLEW_VERSION_3_3) throw std::runtime_error("Effects need OpenGL 3.3");
         const std::string head = "#version 330\n", whole = head + "void main(){gl_Position=vec4(vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.,0.,1.);}";
@@ -316,11 +343,7 @@ void main(){
             std::sort(order.begin(), order.end(), [](auto *a, auto *b) { return std::less<>()(a->model, b->model); });
             std::vector<Placed> placed;
             placed.reserve(order.size());
-            for (const auto *q : order) {
-                const auto &[x, y, z] = q->turned;
-                placed.push_back({{q->at[0], q->at[1], q->at[2]}, q->size, {x[0], x[1], x[2]}, q->sunny, {y[0], y[1], y[2]}, q->left, {z[0], z[1], z[2]},
-                                  q->color[0], {q->color[1], q->color[2]}, {q->glow[0], q->glow[1]}, q->glow[2], {q->air[0], q->air[1], q->air[2]}});
-            }
+            for (const auto *q : order) placed.push_back(placedOf(*q));
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
             glEnable(GL_DEPTH_TEST), glDepthMask(GL_TRUE), glDepthFunc(GL_LESS);
             glBindVertexArray(bodies);
@@ -358,23 +381,12 @@ void main(){
         all.reserve(f.items.size()), looks.reserve(f.items.size()), thick.reserve(f.items.size());
         double area = 0;
         for (const auto &it : f.items) {
-            if (it.color[3] < .002f && it.end[3] < .002f) continue;
+            const auto made = spriteOf(painter, it);
+            if (!made) continue;
+            const Sprite &s = *made;
             const Look &k = *painter.allLooks()[size_t(it.look)];
             const auto *t = painter.allTextures()[size_t(it.look)].get();
             const bool line = k.kind == Look::trail || k.stretch > 0;
-            Sprite s{it.x, it.y, it.depth, it.radius, it.ax, it.ay, it.tail, 0, {}, {}, {}, it.left, {}, 1 / std::max(1e-4f, it.world * .7f),
-                     {}, it.turnX, it.turnY, k.lit, k.relief, k.soft, float(line ? (k.kind == Look::trail ? 3 : 2) : t ? 1 : 0), 0, 1, 0};
-            for (int j = 0; j < 4; ++j) s.color[j] = it.color[j], s.end[j] = it.end[j];
-            for (int j = 0; j < 3; ++j) s.sky[j] = it.sky[j], s.sun[j] = it.sun[j], s.glow[j] = it.glow[j];
-            if (k.blend == Look::glow) s.kind += 10;
-            if (t && !line) {
-                s.frames = float(t->frames);
-                s.frame = t->frames > 1 ? it.frame * (k.loops > 1 ? t->frames : t->frames - 1.001f) : 0;
-                s.frame = std::fmod(s.frame, s.frames);
-                size_t n = 0;
-                while (n + 1 < t->levels.size() && float(t->levels[n + 1].w) >= 2 * it.radius) ++n;
-                s.level = float(n);
-            }
             all.push_back(s), looks.push_back(t && !line ? it.look : -1);
             thick.push_back(half && !line && it.radius > 20);
             if (thick.back()) area += double(it.radius) * it.radius;

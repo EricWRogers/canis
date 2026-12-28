@@ -2,6 +2,7 @@
 #include "Scene.hpp"
 #include <array>
 #include <functional>
+#include <memory>
 #include <string>
 #include <webgpu/wgpu.h>
 namespace Canis::WebGPU
@@ -38,6 +39,17 @@ class Renderer
     void initializeParticles(const char *shaderFile, WGPUBackendType backend = WGPUBackendType_Undefined,
                              WGPUDevice shared = nullptr, uint32_t w = width, uint32_t h = height);
     WGPUTextureView particleOutput() const { return color; }
+    // Where a separate pass draws particles after initializeParticles.
+    struct ParticleTarget
+    {
+        WGPUDevice device;
+        WGPUQueue queue;
+        WGPUTextureView color, depth;
+        WGPUTextureFormat format;
+        uint32_t width, height;
+    };
+    ParticleTarget particleTarget() const { return {device, queue, color, stageDepth, colorFormat, stageWidth, stageHeight}; }
+    std::shared_ptr<void> programs; // what EffectProgram.cpp keeps for this device
     struct SpatialInstance
     {
         float data[20], kind;

@@ -8,6 +8,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace Canis::WebGPU {
+void drawProgram(Renderer &, const VfxProgram &, const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model, const VfxLighting &);
 // A WebGPU editor samples the render target directly. Only the legacy GL
 // editor needs the readback and upload below.
 class ParticlePreview {
@@ -28,6 +29,19 @@ class ParticlePreview {
                      const Matrix4 &model, const VfxLighting &light, bool live) {
         if (std::abs(glm::determinant(model)) < 1.e-12f)
             return false;
+        if (const auto *program = sim.Program()) {
+            if (!live) { // the stage of the preview
+                Renderer::ParticleStage stage{};
+                const Matrix4 vp = projection * view, inverse = glm::inverse(vp);
+                const Vector4 eye = glm::inverse(view)[3], sun(-glm::normalize(light.sunDirection), 1), room(sim.PreviewRoom(), 1);
+                std::memcpy(stage.vp, &vp[0][0], 64), std::memcpy(stage.inverse, &inverse[0][0], 64);
+                std::memcpy(stage.eye, &eye[0], 16), std::memcpy(stage.sun, &sun[0], 16), std::memcpy(stage.room, &room[0], 16);
+                std::memcpy(stage.sunlight, &light.sunColor[0], 12), std::memcpy(stage.ambient, &light.ambient[0], 12);
+                gpu.drawParticles(&projection[0][0], nullptr, 0, 0, nullptr, 0, true, &stage);
+            }
+            drawProgram(gpu, *program, projection, view, model, light);
+            return true;
+        }
         static thread_local std::vector<Renderer::ParticleVertex> vertices;
         Renderer::ParticleStage stage{};
         auto collect = [&](const VfxSpatialBatch &batch) {

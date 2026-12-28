@@ -45,6 +45,7 @@ class VfxProgram {
     struct Scene {
         Painter::Frame frame;
         canis::graph::Daylight day;
+        float away = 0; // metres that the eye was moved back, for an orthographic view
     };
     Scene scene(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model, const VfxLighting &lighting, int width, int height) const;
     const Painter &painter() const;
