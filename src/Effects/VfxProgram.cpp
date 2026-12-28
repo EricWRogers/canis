@@ -250,6 +250,11 @@ VfxProgram::Scene VfxProgram::scene(const Matrix4 &projection, const Matrix4 &vi
     day.sky = linear(light.sky.x >= 0 ? light.sky : light.ambient * 1.4f), day.ground = linear(light.ground);
     EffectView::Air air;
     for (int i = 0; i < 2; ++i) air.layers[i] = {light.haze[i].range, light.haze[i].height, linear(light.haze[i].color)};
+    if (light.fog) {
+        const Vector3 eye(glm::inverse(view)[3]);
+        air.hides = [eye, fog = light.fog](const cg::FVec &p) { return fog.at(eye, {p[0], p[1], p[2]}); };
+        air.veil = vec(light.fog.color);
+    }
     auto &painter = common->painter;
     painter.around.clear();
     for (int i = 0; i < light.count; ++i) { // as bright as the scene's own falloff a third of the way out

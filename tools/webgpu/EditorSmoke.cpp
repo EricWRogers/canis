@@ -424,6 +424,72 @@ static bool checkLayers(ViewportFrame frame)
     return render(0) && !center[0] && !center[1] && !center[2];
 }
 
+// A blended triangle and a particle, half before a far sea and half before the sky. The haze pass runs before
+// them, so both halves are alike, and the triangle has the haze of its own distance.
+static bool checkBlendedHaze(ViewportFrame frame)
+{
+    constexpr float fog[] = {.6f, .7f, .8f};
+    frame.clear = {fog[0], fog[1], fog[2], 1};
+    frame.camera.eyeSpacing[3] = 0;
+    for (int c = 0; c < 3; ++c) frame.camera.sun[c] = 0, frame.camera.ambient[c] = 1;
+    frame.vertices.clear();
+    for (int i = 0; i < 3; ++i) // the sea
+        frame.vertices.push_back({{i == 1 ? 3.f : 0.f, i == 2 ? 3.f : -1.f, .25f}, {fog[0], fog[1], fog[2]}, 23});
+    for (int i = 0; i < 3; ++i)
+        frame.vertices.push_back({{i == 2 ? 0.f : i ? .8f : -.8f, i == 2 ? .8f : -.8f, -.25f}, {.9f, .2f, .1f}, 17, .5f});
+    frame.indices = {0, 1, 2, 3, 4, 5};
+    frame.alpha = {{3, 3, false}};
+    Renderer::PostPass haze{Renderer::Effect::Fog}, copy{Renderer::Effect::Custom, {}, "return color;"};
+    const float terms[] = {1, .2f, 1000, .001f};
+    for (int i = 0; i < 4; ++i) haze.settings.fog[i] = frame.camera.fog[i] = terms[i];
+    for (int i = 0; i < 4; ++i) haze.settings.colorOpacity[i] = frame.camera.fogColor[i] = i < 3 ? fog[i] : .9f;
+    haze.settings.blur[2] = haze.settings.blur[3] = 0;
+    haze.settings.fog[0] = 0, haze.settings.fog[1] = 4; // so that the sea cannot be missed
+    frame.particleShader = CANIS_PARTICLE_SHADER;
+    const auto particle = [](Renderer &gpu) {
+        Renderer::ParticleStage stage{};
+        stage.room[3] = 1;
+        for (int i = 0; i < 4; ++i) stage.vp[5*i] = stage.inverse[5*i] = 1;
+        Renderer::ParticleVertex quad[3]{};
+        for (int i = 0; i < 3; ++i)
+        {
+            auto &v = quad[i];
+            v.position[0] = i == 2 ? 0.f : i ? .5f : -.5f;
+            v.position[1] = i == 2 ? .5f : -.5f;
+            v.position[2] = -.8f;
+            v.tint[1] = v.tint[3] = 1;
+            v.softness = -2;
+        }
+        std::vector<uint8_t> atlas(64*64*4, 255);
+        gpu.drawParticles(stage.vp, quad, 3, 3, atlas.data(), uint32_t(atlas.size()), true, &stage);
+    };
+    std::vector<uint8_t> pixels(64*64*4);
+    for (const bool particles : {false, true})
+        for (const auto &[effects, before] : std::vector<std::pair<std::vector<Renderer::PostPass>, size_t>>{
+                 {{haze}, 1}, {{haze, copy}, 1}, {{copy, haze, copy}, 2}, {{copy, haze}, 2}, {{haze, copy}, 0}})
+        {
+            EditorViewport viewport;
+            frame.effects = effects;
+            frame.effectsBeforeBlending = before;
+            frame.renderParticles = particles ? std::function<void(Renderer &)>(particle) : nullptr;
+            const auto view = viewport.draw(editorDevice(), 64, 64, frame);
+            if (!view || !captureEditor(nullptr, view, 64, 64, pixels.data()) || viewport.pick(28, 34) != 17) return false;
+            const auto *sky = &pixels[(34*64+27)*4], *sea = &pixels[(34*64+36)*4];
+            int apart = 0;
+            for (int c = 0; c < 3; ++c) apart = std::max(apart, std::abs(sky[c]-sea[c]));
+            if (!before ? apart < 40 : apart > 1) return false; // with the haze last, the sea shows through
+            if (!before || particles) continue;
+            const float hidden = 1-std::exp(-.2f*2.25f);
+            for (int c = 0; c < 3; ++c)
+            {
+                const float own[] = {.9f, .2f, .1f};
+                if (std::abs(sky[c]/255.f - .5f*(fog[c]+own[c]*(1-hidden)+fog[c]*hidden)) > .012f) return false;
+            }
+        }
+    std::puts("Blended haze passed: own distance, sky, sea, every place in the chain");
+    return true;
+}
+
 int main(int, char **)
 {
     if (!SDL_Init(SDL_INIT_VIDEO))
@@ -482,6 +548,7 @@ int main(int, char **)
         pixels = preview.readRadiance();
         if (pixels.empty() || pixels[0] != 0x3c00 || pixels[1] != 0x3c00 || pixels[2] != 0) return 47;
     }
+    if (!checkBlendedHaze(frame)) return 48;
     const bool windows = io.BackendFlags & ImGuiBackendFlags_PlatformHasViewports;
     if (windows)
         io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;

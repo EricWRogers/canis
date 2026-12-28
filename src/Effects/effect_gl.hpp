@@ -193,7 +193,8 @@ void main(){
         vec3 r=reflect(normalize(d),n);
         light=light*(1.-.5*tint.a)+color*(vec3(.35,.4,.5)*(pow(max(0.,r.y),2.)*.35)+lit(p+r*.2,r)*.4)*tint.a;
     }
-    light=(light+tint.rgb*vec3(b4.zw,b5.x))*b2.w+b5.yzw;
+    light+=tint.rgb*vec3(b4.zw,b5.x);
+    light=b2.w<0.?pow(b5.yzw-b2.w*pow(max(light,0.),vec3(1./2.2)),vec3(2.2)):light*b2.w+b5.yzw;
     float z=dot(d,forward);
     gl_Position=vec4(2.*view.x/pixels*vec2(dot(d,right),dot(d,up))+(2.*view.yz/pixels-1.)*z,lens.y-lens.x*z,z);
 })",
@@ -270,7 +271,12 @@ void main(){
     if(shaped)tint.rgb*=shine(place,s);
     float a=tint.a*cover*min(1.,room*light.w);
     float hide=look.x>=10.?0.:min(1.,a*c.a);
-    frag=vec4(tint.rgb*c.rgb*a*sky.w+glow.rgb*hide,hide);
+    vec3 sum=tint.rgb*c.rgb*a;
+    // A share below zero: haze mixed in the colours of the screen. Light without cover only fades.
+    if(sky.w>=0.)sum=sum*sky.w+glow.rgb*hide;
+    else if(hide<1e-4)sum*=pow(-sky.w,2.2);
+    else sum=pow(glow.rgb-sky.w*pow(max(sum,0.)/hide,vec3(1./2.2)),vec3(2.2))*hide;
+    frag=vec4(sum,hide);
 })");
         // Half-size smoke on the whole picture. Of the four nearest samples, those at another
         // distance than this pixel count little, so edges stay sharp.

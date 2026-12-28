@@ -2857,23 +2857,15 @@ namespace Canis
             int _height,
             const Matrix4 &_projection,
             const Matrix4 &_view,
+            int _firstPass,
             RenderTarget *_outputTarget,
             bool _editorOnly=false)
         {
             RenderMetrics::Scope timing(_editorOnly ? "Scene post processing" : "Game post processing",_editorOnly);
-            const PostProcessAsset *postProcess = nullptr;
-            if (_scene != nullptr)
-            {
-                const UUID postProcessUUID = _scene->GetEnvironmentPostProcessUUID();
-                if ((uint64_t)postProcessUUID != 0)
-                {
-                    const std::string postProcessPath = AssetManager::GetPath(postProcessUUID);
-                    if (postProcessPath != "Path was not found in AssetLibrary")
-                        postProcess = AssetManager::GetPostProcess(postProcessPath);
-                }
-            }
-
+            const PostProcessAsset *postProcess = _scene ? ScenePostProcess(*_scene) : nullptr;
             const auto *renderer = _scene ? _scene->GetSystem<MeshRenderer3DSystem>() : nullptr;
+            auto environment = renderer ? renderer->GetPostProcessEnvironment() : PostProcessEnvironment{};
+            environment.firstPass = _firstPass;
             return ApplyPostProcessChain(
                 postProcess,
                 _sourceFramebuffer,
@@ -2884,7 +2876,7 @@ namespace Canis
                 _projection,
                 _outputTarget,
                 _view,
-                renderer ? renderer->GetPostProcessEnvironment() : PostProcessEnvironment{});
+                environment);
         }
 
         constexpr const char* kDefaultImguiIniContents = R"([Window][DockSpaceViewport_11111111]
@@ -6352,6 +6344,15 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
         const bool canvasView = nativeEditor && m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D;
         const bool inspect = nativeEditor && (canvasView || grid.mode != SceneGrid::Mode::Authored);
 
+        // The panels run the post passes later. Returns the first one left to them.
+        const auto renderBeforePost = [&](int width, int height) {
+            auto* renderer = m_scene->GetSystem<MeshRenderer3DSystem>();
+            if (renderer) renderer->SetPostProcess(ScenePostProcess(*m_scene), width, height);
+            m_scene->Render(_deltaTime, true);
+            if (renderer) renderer->SetPostProcess(nullptr);
+            return renderer ? renderer->GetPostProcessEnvironment().firstPass : 0;
+        };
+
         // Pass 1: runtime/game camera (used by Game panel).
         m_scene->ClearEditorCameraOverrides();
         if (m_app->GetVR() == nullptr && m_panelMaximizer.ShouldRender("Game", m_showGamePanel))
@@ -6360,7 +6361,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             grid.scenePass = false;
             grid.requested = inspect && (GraphicsBackend::webGPUOnly || m_mode == EditorMode::EDIT || grid.mode == SceneGrid::Mode::Materials);
             BeginPlayRender(m_window);
-            m_scene->Render(_deltaTime, true);
+            m_playFirstPass = renderBeforePost(m_playTextureWidth, m_playTextureHeight);
             grid.requested = false;
 #ifdef CANIS_WEBGPU_PREVIEW
             // Empty menu scenes may have neither a mesh renderer nor a canvas.
@@ -6398,7 +6399,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             }
             if (!grid.sceneImage)
 #endif
-                m_scene->Render(_deltaTime, true);
+                m_gameFirstPass = renderBeforePost(m_gameTextureWidth, m_gameTextureHeight);
             grid.requested = false;
             m_gameRenderProjection = m_scene->GetLastRenderProjection();
             m_gameRenderView = m_scene->GetLastRenderView();
@@ -8633,6 +8634,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                         m_gameTextureHeight,
                         m_gameRenderProjection,
                         m_gameRenderView,
+                        m_gameFirstPass,
                         &m_gameViewPostProcessTarget,true);
                     if (m_sceneCameraMode == SceneCameraMode::SCENE_CAMERA_2D)
                     {
@@ -9160,6 +9162,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                         m_playTextureHeight,
                         m_playRenderProjection,
                         m_playRenderView,
+                        m_playFirstPass,
                         &m_playViewPostProcessTarget);
                     m_scene->CompositeScreenSpaceUI(renderResult.framebuffer,m_playTextureWidth,m_playTextureHeight);
 #if CANIS_MCP

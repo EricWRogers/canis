@@ -1,4 +1,5 @@
 #pragma once
+#include <Canis/DistanceHaze.hpp>
 #include <Canis/Math.hpp>
 #include <functional>
 #include <memory>
@@ -31,6 +32,7 @@ struct VfxLighting {
     Vector3 sky{-1}, ground{.3f, .28f, .25f}; // light from above, made from `ambient` when negative, and the soil's colour
     struct Haze { float range = 0, height = 0; Vector3 color{0}; }; // metres that hide 63 percent, and where it thins
     Haze haze[2]{};
+    DistanceHaze fog; // of the scene's distance fog pass, when that has already run. It replaces `haze`
 };
 class VfxProgram;
 class VfxSystem {
@@ -44,7 +46,7 @@ class VfxSystem {
     using ParticleVisitor = std::function<void(const std::vector<VfxVertex> &, unsigned,
                                               const std::vector<unsigned char> &)>;
     bool VisitPreview(const Matrix4 &, const SpatialVisitor &, const ParticleVisitor &,
-                      const Matrix4 &model = Matrix4(1)) const;
+                      const Matrix4 &model = Matrix4(1), const VfxLighting &lighting = {}) const;
     bool VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &visitor) const;
   private:
     bool DrawInternal(const Matrix4 &, const Matrix4 &, const Matrix4 &, const VfxLighting &,

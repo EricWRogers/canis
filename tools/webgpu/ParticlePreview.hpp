@@ -110,7 +110,7 @@ class ParticlePreview {
                 gpu.drawParticles(&projection[0][0], vertices.data(), vertices.size(), alpha, atlas.data(),
                                   atlas.size(), true, live || sim.NeedsDepth() ? &stage : nullptr);
             },
-            model);
+            model, light);
     }
 
     uintptr_t render(const VfxSystem &sim, const Matrix4 &projection, const Matrix4 &view, float angle,

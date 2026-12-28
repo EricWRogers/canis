@@ -1958,14 +1958,7 @@ namespace Canis
             int _height,
             RenderTarget *_outputTarget)
         {
-            const PostProcessAsset *postProcess = nullptr;
-            const UUID postProcessUUID = _scene.GetEnvironmentPostProcessUUID();
-            if ((uint64_t)postProcessUUID != 0)
-            {
-                const std::string postProcessPath = AssetManager::GetPath(postProcessUUID);
-                if (postProcessPath != "Path was not found in AssetLibrary")
-                    postProcess = AssetManager::GetPostProcess(postProcessPath);
-            }
+            const PostProcessAsset *postProcess = ScenePostProcess(_scene);
 
             const auto *renderer = _scene.GetSystem<MeshRenderer3DSystem>();
 #ifdef CANIS_WEBGPU_PREVIEW
@@ -2952,7 +2945,9 @@ namespace Canis
                     {
                         if (auto* renderer = scene.GetSystem<MeshRenderer3DSystem>()) {
                             renderer->SetStereoPass(opaqueReady ? 2 : 0);
+                            if (postProcess || opaqueReady) renderer->SetPostProcess(ScenePostProcess(scene), eye.width, eye.height);
                             renderer->Update(scene.GetRegistry(), deltaTime);
+                            renderer->SetPostProcess(nullptr);
                             renderer->SetStereoPass(0);
                         }
                         if (auto* ui = scene.GetSystem<SpriteRenderer2DSystem>())
@@ -3056,7 +3051,10 @@ namespace Canis
             glClearColor(clear.r, clear.g, clear.b, clear.a);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+            auto* renderer = scene.GetSystem<MeshRenderer3DSystem>();
+            if (renderer) renderer->SetPostProcess(ScenePostProcess(scene), runtime.runtimeRenderTarget.width, runtime.runtimeRenderTarget.height);
             scene.Render(deltaTime, true);
+            if (renderer) renderer->SetPostProcess(nullptr);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
             PostProcessResult postProcessResult = ApplyScenePostProcess(

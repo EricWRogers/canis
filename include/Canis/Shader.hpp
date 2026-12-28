@@ -24,6 +24,10 @@ namespace Canis
         // Experimental opaque stereo: one vertex submission, two geometry invocations.
         // Returns null for unsupported shader interfaces; never replaces the mono program.
         Shader* StereoVariant();
+        // The same shader with DistanceHaze over its colour, by the distance of each pixel, for blended materials.
+        // Null when its source has no single vec4 output to change.
+        Shader* HazedVariant();
+        void SetDistanceHaze(const struct DistanceHaze &haze, const Matrix4 &projection, const Matrix4 &view, const Vector4 &viewport) const;
         void AddAttribute(const std::string &_attributeName);
         void Use();
         void UnUse();
@@ -85,7 +89,7 @@ namespace Canis
 
         std::string m_path = "";
         std::string m_vertexSource, m_fragmentSource;
-        bool m_stereoAttempted = false;
+        bool m_stereoAttempted = false, m_hazedAttempted = false;
         bool m_gpuSkinning = false;
         bool m_staticBatching = false;
         bool m_clipDistance0 = false;
@@ -94,7 +98,7 @@ namespace Canis
         unsigned int m_defaultScenarioBuffer = 0;
         unsigned int m_defaultScenarioTexture = 0;
 #endif
-        std::unique_ptr<Shader> m_stereoVariant;
+        std::unique_ptr<Shader> m_stereoVariant, m_hazedVariant;
 
         void CompileShaderSource(std::string source, const std::string &name, unsigned int &id);
         void InitializeSkinning();

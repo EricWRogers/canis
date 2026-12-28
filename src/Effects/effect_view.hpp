@@ -58,8 +58,17 @@ struct Air {
         float range = 0, height = 0;
         FVec color{};
     } layers[2];
+    // A renderer's own distance haze instead: how much of a point it hides, and its colour. It is mixed in the
+    // colours of the screen, as such renderers do to all else, which a share below zero tells the shaders.
+    std::function<float(const FVec &)> hides;
+    FVec veil{};
     // Light that still arrives from a point, and the light the air adds.
     float clear(const FVec &from, const FVec &to, FVec &glow) const {
+        if (hides) {
+            const float k = hides(to);
+            glow = veil * k;
+            return -std::max(1e-4f, 1 - k);
+        }
         const FVec d = to - from;
         const float length = std::sqrt(dot(d, d));
         float left = 1;

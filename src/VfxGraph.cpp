@@ -1187,8 +1187,8 @@ bool VfxSystem::VisitParticleBatch(const Matrix4 &view, const ParticleVisitor &v
     return visitor && !NeedsDepth() && DrawInternal(Matrix4(1), view, Matrix4(1), {}, &visitor);
 }
 bool VfxSystem::VisitPreview(const Matrix4 &view, const SpatialVisitor &stage,
-                             const ParticleVisitor &particles, const Matrix4 &model) const {
-    return stage && particles && DrawInternal(Matrix4(1), view, model, {}, &particles, &stage);
+                             const ParticleVisitor &particles, const Matrix4 &model, const VfxLighting &lighting) const {
+    return stage && particles && DrawInternal(Matrix4(1), view, model, lighting, &particles, &stage);
 }
 bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, const Matrix4 &model,
                              const VfxLighting &lighting, const ParticleVisitor *visitor, const SpatialVisitor *stage) const {
@@ -1209,6 +1209,7 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
             u{b + right, {1, 1}, color, soft}, v{b - right, {-1, 1}, color, soft};
         batch.insert(batch.end(), {l, r, u, l, u, v});
     };
+    const V eye = lighting.fog ? V(glm::inverse(view)[3]) : V(0);
     auto emit = [&](Particle &p) {
         auto &e = data->emitters[p.emitter];
         float t = p.age / p.life;
@@ -1225,6 +1226,12 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
         };
         if (!e.colors.empty())
             c = sample(e.colors);
+        float seen = 1; // through the haze before it, which light without cover does not take the colour of
+        if (lighting.fog) {
+            const float hidden = lighting.fog.at(eye, V(model * C(p.p, 1)));
+            seen -= hidden;
+            c = C(V(c) * seen + (e.alpha ? lighting.fog.color * hidden : V(0)), c.a);
+        }
         if (e.renderer == "decal" || e.renderer == "volume" || e.liquid() || e.renderer == "basalt") {
             float localRadius = r / std::max(1.e-7f, glm::length(V(model[0])));
             if (localRadius <= .0001f || c.a <= 0.f) return;
@@ -1351,7 +1358,7 @@ bool VfxSystem::DrawInternal(const Matrix4 &projection, const Matrix4 &view, con
                 layer(e.fringeWidth, c * C(1, 1, 1, e.fringePower), 2);
             layer(1, c, 4);
             if (e.corePower > 0)
-                layer(e.coreWidth, C(e.corePower, e.corePower, e.corePower, c.a), 6);
+                layer(e.coreWidth, C(V(e.corePower * seen), c.a), 6);
             return;
         }
         if (e.renderer == "bolt") {

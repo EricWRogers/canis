@@ -53,7 +53,7 @@
 namespace Canis
 {
     static std::vector<TrailVertex> GatherTrails(entt::registry &registry, const Matrix4 &view,
-                                                 Vector3 cameraPosition)
+                                                 Vector3 cameraPosition, const DistanceHaze &haze)
     {
         std::vector<TrailVertex> vertices;
         for (auto [handle, trail, transform] : registry.view<TrailRenderer, Transform>().each())
@@ -63,6 +63,8 @@ namespace Canis
             vertices.insert(vertices.end(), mesh.begin(), mesh.end());
         }
         if (vertices.empty()) return {};
+        if (haze)
+            for (auto &v : vertices) v.color = Color(haze.over(Vector3(v.color), cameraPosition, v.position), v.color.a);
         // Sort transparent triangles for this eye without writing to scene depth.
         std::vector<size_t> order(vertices.size()/3);
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -2268,6 +2270,7 @@ void main()
         // Reflection captures describe the stable dry environment. Surface
         // wetting remains a cheap shading change while those captures blend.
         if (m_capturingProbe) wetness.amount = 0.f;
+        DistanceHaze blendedHaze; // once the haze pass has run
         auto useShaderForMaterial = [&](MaterialAsset *_materialAsset) -> Shader*
         {
             Shader *activeShader = m_shader;
@@ -2285,6 +2288,8 @@ void main()
                 activeShader = activeShader->StereoVariant();
                 if (!activeShader) throw std::runtime_error("unsupported opaque shader interface");
             }
+            if (blendedHaze)
+                if (auto *hazed = activeShader->HazedVariant()) activeShader = hazed;
             if (currentShader != activeShader)
             {
                 if (currentShader != nullptr)
@@ -2296,6 +2301,11 @@ void main()
                 currentShader->SetBool("disableBakedLighting", !scene->GetBakingSettings().lightmaps);
                 currentShader->SetMat4("P", projection);
                 currentShader->SetMat4("V", view);
+                if (blendedHaze) {
+                    GLint area[4];
+                    glGetIntegerv(GL_VIEWPORT, area);
+                    currentShader->SetDistanceHaze(blendedHaze, projection, view, Vector4(area[0], area[1], area[2], area[3]));
+                }
                 if (m_stereoPass == 1) {
                     for(int eye=0;eye<2;++eye) {
                         currentShader->SetMat4("stereoView["+std::to_string(eye)+"]",m_stereoViews[eye]);
@@ -3204,6 +3214,14 @@ void main()
             glActiveTexture(GL_TEXTURE0);
             if(currentShader){currentShader->UnUse();currentShader=nullptr;}
         }
+        // Blended things come after the haze, which each of them gets by its own distance.
+        if (m_postProcess && !m_capturingProbe && m_stereoPass != 1 &&
+            (!transparentEntities.empty() || !_registry.view<TrailRenderer>().empty() || !_registry.view<VfxPlayer>().empty()))
+        {
+            if (currentShader) { currentShader->UnUse(); currentShader = nullptr; }
+            m_postProcessEnvironment.firstPass = ApplyPostProcessBeforeBlending(*m_postProcess, projection, view,
+                m_postProcessEnvironment, m_postProcessWidth, m_postProcessHeight, blendedHaze);
+        }
         glDepthMask(GL_FALSE);
         // On macOS the driver can specialize the program again if the framebuffer,
         // shadow maps or reflection samplers differ from those used during loading.
@@ -3267,8 +3285,9 @@ void main()
         }
 
         if (!m_capturingProbe && m_stereoPass != 1) {
-        DrawTrails(_registry, projection, view, cameraPosition);
+        DrawTrails(_registry, projection, view, cameraPosition, blendedHaze);
         VfxLighting vfxLight;
+        vfxLight.fog = blendedHaze;
         vfxLight.depth = softDepthReady ? m_softDepthTexture : 0;
         vfxLight.ambient = Vector3(scene->GetEnvironmentAmbientLight()) * scene->GetEnvironmentAmbientLightIntensity();
         vfxLight.sunDirection = directionalLight.direction;
@@ -3305,10 +3324,10 @@ void main()
         glDisable(GL_DEPTH_TEST);
     }
     void MeshRenderer3DSystem::DrawTrails(entt::registry& registry, const Matrix4& projection,
-                                        const Matrix4& view, Vector3 cameraPosition)
+                                        const Matrix4& view, Vector3 cameraPosition, const DistanceHaze& haze)
     {
         RenderMetrics::Scope timing("Trails");
-        auto sorted = GatherTrails(registry, view, cameraPosition);
+        auto sorted = GatherTrails(registry, view, cameraPosition, haze);
         if (sorted.empty()) return;
         if (!m_trailShader)
         {

@@ -59,9 +59,20 @@ namespace Canis
         }
 
         const PostProcessEnvironment &GetPostProcessEnvironment() const { return m_postProcessEnvironment; }
+        // The passes that follow the next frame on a picture of this size, and null after it. With a distance
+        // fog pass among them, the frame runs those up to it before it draws blended things.
+        void SetPostProcess(const PostProcessAsset *asset, int width = 0, int height = 0)
+        {
+            m_postProcess = asset;
+            m_postProcessWidth = width;
+            m_postProcessHeight = height;
+            if (asset) m_postProcessEnvironment.firstPass = 0;
+        }
 
     private:
         PostProcessEnvironment m_postProcessEnvironment;
+        const PostProcessAsset *m_postProcess = nullptr;
+        int m_postProcessWidth = 0, m_postProcessHeight = 0;
         bool m_capturingProbe=false, m_probesDirty=true, m_forceProbeCapture=false;
         Matrix4 m_probeView{1}, m_probeProjection{1};
         Vector3 m_probePosition{0};
@@ -107,7 +118,7 @@ namespace Canis
         Shader *m_shader = nullptr;
         Shader *m_trailShader = nullptr;
         unsigned int m_trailVao = 0, m_trailVbo = 0;
-        void DrawTrails(entt::registry& registry, const Matrix4& projection, const Matrix4& view, Vector3 cameraPosition);
+        void DrawTrails(entt::registry& registry, const Matrix4& projection, const Matrix4& view, Vector3 cameraPosition, const DistanceHaze& haze);
         Shader *m_skyboxShader = nullptr;
         Shader *m_shadowShader = nullptr;
         Shader *m_colliderDebugShader = nullptr;

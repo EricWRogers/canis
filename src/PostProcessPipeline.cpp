@@ -7,10 +7,14 @@
 #include <Canis/AssetManager.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/OpenGL.hpp>
+#include <Canis/Scene.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Time.hpp>
 
+#include "TextureSamplerBinding.hpp"
+
 #include <algorithm>
+#include <climits>
 
 namespace Canis
 {
@@ -198,7 +202,7 @@ namespace Canis
         _target.height = 0;
     }
 
-    PostProcessResult ApplyPostProcessChain(
+    static PostProcessResult RunPasses(
         const PostProcessAsset *_asset,
         unsigned int _sourceFramebuffer,
         unsigned int _sourceColorTexture,
@@ -208,7 +212,10 @@ namespace Canis
         const Matrix4 &_projection,
         RenderTarget *_outputTarget,
         const Matrix4 &_view,
-        const PostProcessEnvironment &_environment)
+        const PostProcessEnvironment &_environment,
+        int _endPass,
+        int _finalWidth,
+        int _finalHeight)
     {
         PostProcessResult result = {
             .framebuffer = _sourceFramebuffer,
@@ -250,18 +257,19 @@ namespace Canis
                 glDisable(GL_CULL_FACE);
 
                 const Matrix4 inverseProjection = glm::inverse(_projection);
-                const Vector2 resolution(static_cast<float>(_width), static_cast<float>(_height));
+                const Vector2 resolution(static_cast<float>(_finalWidth), static_cast<float>(_finalHeight));
                 const Vector2 texelSize(
-                    _width > 0 ? 1.0f / static_cast<float>(_width) : 0.0f,
-                    _height > 0 ? 1.0f / static_cast<float>(_height) : 0.0f);
+                    _finalWidth > 0 ? 1.0f / static_cast<float>(_finalWidth) : 0.0f,
+                    _finalHeight > 0 ? 1.0f / static_cast<float>(_finalHeight) : 0.0f);
                 const float elapsedTime = static_cast<float>(Time::TimeSinceLaunch()) / 1000.0f;
 
                 unsigned int currentFramebuffer = _sourceFramebuffer;
                 unsigned int currentColorTexture = _sourceColorTexture;
 
                 int renderedPassIndex = 0;
-                for (const PostProcessPass &pass : passes)
+                for (int index = 0; index < std::min(_endPass, int(passes.size())); ++index)
                 {
+                    const PostProcessPass &pass = passes[index];
                     if (!pass.enabled || pass.shaderId < 0)
                         continue;
 
@@ -272,6 +280,12 @@ namespace Canis
                     Shader *shader = shaderAsset->GetShader();
                     if (shader == nullptr || !EnsureLinkedPostProcessShader(shader))
                         continue;
+
+                    if (index < _environment.firstPass)
+                    {
+                        ++renderedPassIndex;
+                        continue;
+                    }
 
                     const std::string passLabel=pass.name.empty() ? "Post-process " + std::to_string(renderedPassIndex+1) : pass.name;
                     RenderMetrics::Scope passTiming(passLabel.c_str());
@@ -404,6 +418,84 @@ namespace Canis
             }
         }
         return result;
+    }
+
+    PostProcessResult ApplyPostProcessChain(
+        const PostProcessAsset *_asset, unsigned int _sourceFramebuffer, unsigned int _sourceColorTexture,
+        unsigned int _sourceDepthTexture, int _width, int _height, const Matrix4 &_projection,
+        RenderTarget *_outputTarget, const Matrix4 &_view, const PostProcessEnvironment &_environment)
+    {
+        return RunPasses(_asset, _sourceFramebuffer, _sourceColorTexture, _sourceDepthTexture, _width, _height,
+                         _projection, _outputTarget, _view, _environment, INT_MAX, _width, _height);
+    }
+
+    const PostProcessAsset *ScenePostProcess(const Scene &_scene)
+    {
+        const UUID uuid = _scene.GetEnvironmentPostProcessUUID();
+        if ((uint64_t)uuid == 0) return nullptr;
+        const std::string path = AssetManager::GetPath(uuid);
+        return path == "Path was not found in AssetLibrary" ? nullptr : AssetManager::GetPostProcess(path);
+    }
+
+    int ApplyPostProcessBeforeBlending(const PostProcessAsset &_asset, const Matrix4 &_projection, const Matrix4 &_view,
+        const PostProcessEnvironment &_environment, int _finalWidth, int _finalHeight, DistanceHaze &_haze)
+    {
+        _haze = {};
+        if (!GetGraphicsSettings().postEffects) return 0;
+        const auto &passes = _asset.GetPasses();
+        int end = 0;
+        for (int i = 0; i < int(passes.size()) && !end; ++i)
+        {
+            const auto &pass = passes[i];
+            if (!pass.enabled || pass.shaderId < 0) continue;
+            if (pass.shaderPath.ends_with("postprocess_bloom")) return 0;
+            if (!pass.shaderPath.ends_with("postprocess_distance_fog")) continue;
+            end = i + 1;
+            _haze = {pass.fogClearDistance, pass.fogDensity, pass.fogHeight, pass.fogHeightFalloff, pass.fogMaxOpacity, pass.fogColor};
+        }
+        if (!end) return 0;
+
+        GLint framebuffer = 0, viewport[4] = {}, samples = 0, textures[2] = {};
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetIntegerv(GL_SAMPLES, &samples);
+        if (!framebuffer || samples > 1 || viewport[0] || viewport[1]) return _haze = {}, 0;
+        const GLenum attachments[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT};
+        for (int i = 0; i < 2; ++i)
+        {
+            GLint kind = GL_NONE;
+            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachments[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind);
+            if (kind != GL_TEXTURE) return _haze = {}, 0;
+            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachments[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &textures[i]);
+        }
+
+        // Models that follow expect their textures and samplers where they left them.
+        GLint active = 0, read = 0, bound[2] = {}, samplers[2] = {};
+        GLfloat clear[4] = {};
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        for (int i = 0; i < 2; ++i)
+        {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound[i]);
+            samplers[i] = TextureSamplerBinding(i);
+            glBindSampler(i, 0);
+        }
+        const auto result = RunPasses(&_asset, framebuffer, textures[0], textures[1], viewport[2], viewport[3],
+                                      _projection, nullptr, _view, _environment, end, _finalWidth, _finalHeight);
+        BlitFramebuffer(result.framebuffer, viewport[2], viewport[3], framebuffer, viewport[2], viewport[3]);
+        for (int i = 0; i < 2; ++i)
+        {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, bound[i]);
+            glBindSampler(i, samplers[i]);
+        }
+        glActiveTexture(active);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+        return end;
     }
 
     void BlitFramebuffer(unsigned int _sourceFramebuffer, int _sourceWidth, int _sourceHeight, unsigned int _destinationFramebuffer, int _destinationWidth, int _destinationHeight)

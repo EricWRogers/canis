@@ -185,13 +185,14 @@ class Renderer
     std::vector<PostStage> postStages;
     std::array<WGPURenderPipeline, 20> postPipelines{};
     size_t activeStages{};
-    WGPUTexture postSource{}; // Owned by the renderer alongside the post-process views.
+    WGPUTexture postSource{}, postTarget{}; // Owned by the renderer alongside the post-process views.
     WGPUTextureView postColors[2]{}, postDepth{};
     WGPUSampler postLinear{}, postNearest{};
     WGPUShaderModule postModule{};
     uint32_t postWidth = width, postHeight = height;
     void composite(WGPUCommandEncoder, const Camera &, const Sprites::Frame *,
-                   const float *inverseProjection = nullptr, const float *inverseView = nullptr);
+                   const float *inverseProjection = nullptr, const float *inverseView = nullptr,
+                   size_t first = 0, size_t end = size_t(-1)); // some of the passes
     WGPUBuffer lighting{};
     WGPUBuffer vertices{}, indices{}, camera{}, nearCamera{}, compact{}, args{};
     WGPUTexture target{};

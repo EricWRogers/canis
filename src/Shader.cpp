@@ -6,6 +6,7 @@
 #include <Canis/ShadowSamplingGLSL.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Debug.hpp>
+#include <Canis/DistanceHaze.hpp>
 #include <Canis/OpenGL.hpp>
 
 //#define GLM_ENABLE_EXPERIMENTAL
@@ -127,6 +128,8 @@ namespace Canis
             m_sparseUniformValues.clear();
             m_stereoVariant.reset();
             m_stereoAttempted = false;
+            m_hazedVariant.reset();
+            m_hazedAttempted = false;
             m_clipDistance0 = candidate.m_clipDistance0;
             m_staticBatching = candidate.m_staticBatching;
             m_gpuSkinning = candidate.m_gpuSkinning;
@@ -140,6 +143,7 @@ namespace Canis
             (!disabledStatic || std::string(disabledStatic) != "1");
         m_vertexSource = vertex; m_fragmentSource = fragment;
         m_stereoVariant.reset(); m_stereoAttempted = false;
+        m_hazedVariant.reset(); m_hazedAttempted = false;
 
         if (m_programId != 0)
         {
@@ -299,6 +303,60 @@ namespace Canis
 #else
         return nullptr;
 #endif
+    }
+
+    Shader* Shader::HazedVariant()
+    {
+        if (m_hazedAttempted) return m_hazedVariant.get();
+        m_hazedAttempted = true;
+        std::string fragment = std::regex_replace(m_fragmentSource, std::regex(R"(/\*[\s\S]*?\*/|//[^\n]*)"), "");
+        const std::regex output(R"(\bout\s+(?:(?:lowp|mediump|highp)\s+)?vec4\s+(\w+)\s*;)"), entry(R"(\bvoid\s+main\s*\(\s*(?:void)?\s*\))");
+        const auto count = [&](const std::regex &r) { return std::distance(std::sregex_iterator(fragment.begin(), fragment.end(), r), std::sregex_iterator()); };
+        std::smatch found;
+        if (count(output) != 1 || count(entry) != 1 || !std::regex_search(fragment, found, output))
+        {
+            Debug::Warning("No distance haze on blended %s: its shader needs one vec4 output", m_path.c_str());
+            return nullptr;
+        }
+        const std::string color = found[1];
+        fragment = std::regex_replace(fragment, entry, "void canisUnhazedMain()") + R"GLSL(
+uniform mat4 canisHazeUnproject;
+uniform vec4 canisHazeViewport, canisHazeFog, canisHazeColor;
+uniform vec3 canisHazeEye;
+void main()
+{
+    canisUnhazedMain();
+    vec4 far = canisHazeUnproject * vec4((gl_FragCoord.xy - canisHazeViewport.xy) / canisHazeViewport.zw * 2.0 - 1.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
+    vec3 at = far.xyz / far.w;
+    float distance = length(at - canisHazeEye);
+    if (distance <= canisHazeFog.x) return;
+    float start = mix(canisHazeEye.y, at.y, min(1.0, canisHazeFog.x / max(distance, 0.001))), thick = 0.0;
+    for (int i = 0; i < 4; ++i)
+        thick += exp(-max(0.0, mix(start, at.y, (float(i) + 0.5) / 4.0) - canisHazeFog.z) * canisHazeFog.w);
+    float hidden = min(canisHazeColor.a, 1.0 - exp(-canisHazeFog.y * (distance - canisHazeFog.x) * thick / 4.0));
+    )GLSL" + color + ".rgb = mix(" + color + ".rgb, canisHazeColor.rgb, hidden);\n}\n";
+        auto variant = std::make_unique<Shader>();
+        variant->m_attributes = m_attributes;
+        try
+        {
+            // Under a graph's name a shader that does not compile throws, and the game goes on.
+            variant->CompileSource(m_vertexSource, fragment, m_path + ":hazed.shadergraph");
+            m_hazedVariant = std::move(variant);
+        }
+        catch (const std::exception &error)
+        {
+            Debug::Warning("No distance haze on blended %s: %s", m_path.c_str(), error.what());
+        }
+        return m_hazedVariant.get();
+    }
+
+    void Shader::SetDistanceHaze(const DistanceHaze &haze, const Matrix4 &projection, const Matrix4 &view, const Vector4 &viewport) const
+    {
+        SetMat4("canisHazeUnproject", glm::inverse(projection * view));
+        SetVec4("canisHazeViewport", viewport);
+        SetVec4("canisHazeFog", Vector4(haze.clear, haze.density, haze.height, haze.falloff));
+        SetVec4("canisHazeColor", Vector4(haze.color, haze.most));
+        SetVec3("canisHazeEye", Vector3(glm::inverse(view)[3]));
     }
 
     void Shader::InitializeSkinning()

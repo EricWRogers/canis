@@ -72,6 +72,7 @@ struct ViewportCamera
     uint32_t history[4]{};
     float inverseProjection[16];
     float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
+    float fog[4]{}, fogColor[4]{}; // on blended things, as in Renderer::PostSettings
 };
 // One immutable vertex/index pair per asset primitive. Pose matrices are
 // streamed separately, so animated copies share the same bind geometry.
@@ -116,6 +117,7 @@ struct ViewportFrame
     const uint8_t *cloudNoise = nullptr; // Shared 64³ RG8 volume.
     float inverseProjection[16]{}, inverseView[16]{};
     std::vector<Renderer::PostPass> effects;
+    size_t effectsBeforeBlending = 0; // how many of them run before blended things are drawn, which `camera.fog` then hazes
     const char *particleShader = nullptr;
     std::function<void(Renderer &)> renderParticles;
     std::vector<ViewportVertex> vertices;

@@ -30,6 +30,7 @@ struct Camera {
     lights:array<LocalLight,32>,
     viewport:vec4f, probeInfo:vec4f, probes:array<Probe,6>,
     weather:vec4f, shadowChanges:array<vec4f,8>, history:vec4u, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
+    fog:vec4f, fogColor:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
@@ -464,10 +465,24 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
     let color = finishLit(v,texel,face,farUV,nearUV,farSlope,nearSlope);
     return Result(vec4f(color.rgb,saturate(color.a)),v.id);
 }
+// The distance fog pass has run before blended things, so they bring their own.
+override canisBlended:bool = false;
+fn hazed(rgb:vec3f,at:vec3f)->vec3f {
+    if (!canisBlended || camera.fog.y<=0.) { return rgb; }
+    let eye=camera.eyeSpacing.xyz;
+    let dist=length(at-eye);
+    if (dist<=camera.fog.x) { return rgb; }
+    let start=mix(eye.y,at.y,min(1.,camera.fog.x/max(dist,.001)));
+    var thick=0.;
+    for (var i=0; i<4; i++) {
+        thick+=exp(-max(0.,mix(start,at.y,(f32(i)+.5)/4.)-camera.fog.z)*camera.fog.w);
+    }
+    return mix(rgb,camera.fogColor.rgb,min(camera.fogColor.w,1.-exp(-camera.fog.y*(dist-camera.fog.x)*thick/4.)));
+}
 @fragment fn materialShade(v:Vertex)->Result {
     let color = surface(v);
     if (color.a<=0.) {discard;}
-    return Result(vec4f(color.rgb,saturate(color.a)),v.id);
+    return Result(vec4f(hazed(color.rgb,v.world),saturate(color.a)),v.id);
 }
 @fragment fn shade(v:Vertex)->Result{
     let normal = normalize(cross(dpdy(v.world),dpdx(v.world)));
@@ -478,7 +493,7 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
     var lit = v.color * camera.ambient.xyz + (v.color * diffuse + spec) * camera.sun.xyz * sunlight(v.world,dot(normal,sun));
     lit += localLighting(v,normal,view,v.color,vec3f(0),false);
     if (v.alpha <= 0.) { discard; }
-    return Result(vec4f(select(lit, normal*0.5+0.5, camera.light.w>0.5),v.alpha),v.id);
+    return Result(vec4f(select(hazed(lit,v.world), normal*0.5+0.5, camera.light.w>0.5),v.alpha),v.id);
 }
 @fragment fn lineColor(v:Vertex)->Result{
     return Result(vec4f(v.color,v.alpha),0u);
@@ -848,6 +863,13 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
         if (pass == SunOnly || pass == SunHistory)
         {
             sun.key = {"canisSunOnly", WGPU_STRLEN};
+            sun.value = 1;
+            frag.constantCount = 1;
+            frag.constants = &sun;
+        }
+        if (pass == Alpha || pass == AlphaDepth || pass == MaterialAlpha || pass == MaterialDepth)
+        {
+            sun.key = {"canisBlended", WGPU_STRLEN};
             sun.value = 1;
             frag.constantCount = 1;
             frag.constants = &sun;
@@ -1227,10 +1249,18 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
            frame.vertices.size() * sizeof(ViewportVertex));
     if (!frame.reuseGeometry && !frame.indices.empty())
         upload(indices, WGPUBufferUsage_Index, frame.indices.data(), frame.indices.size() * sizeof(uint32_t));
+    // Two eyes in one pass blend before any effect. The haze pass then hazes all of it.
+    const size_t before = multiview ? 0 : std::min(frame.effectsBeforeBlending, frame.effects.size());
+    if (!before) camera.fog[1] = 0;
     if (!second)
     {
         wgpuQueueWriteBuffer(queue, uniform, 0, &camera, sizeof(camera));
-        if (multiview) wgpuQueueWriteBuffer(queue, uniform, sizeof(frame.camera), &frame.rightCamera, sizeof(frame.camera));
+        if (multiview)
+        {
+            auto right = frame.rightCamera;
+            right.fog[1] = 0;
+            wgpuQueueWriteBuffer(queue, uniform, sizeof(right), &right, sizeof(right));
+        }
     }
     WGPURenderPassColorAttachment outputs[2] = {WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -1418,6 +1448,41 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         wgpuRenderPassEncoderSetPipeline(p, pipelines[pass]);
         wgpuRenderPassEncoderSetBindGroup(p, 0, groups[pass], 0, nullptr);
     };
+    // Ends the pass of the opaque scene, freezes what materials sample, and runs the effects up to the haze.
+    bool blending = false;
+    auto beginBlended = [&](bool freeze) {
+        if (blending || (!freeze && !before)) return;
+        blending = true;
+        wgpuRenderPassEncoderEnd(p);
+        wgpuRenderPassEncoderRelease(p);
+        auto copy = [&](WGPUTexture src, WGPUTexture dst) {
+            WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture = src;
+            to.texture = dst;
+            WGPUExtent3D extent{w,h,1};
+            wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
+        };
+        if (freeze)
+        {
+            if (recordLight) recordLighting(encoder);
+            if (needsColor) copy(process ? post->postSource : color, sceneColor);
+            if (needsDepth) copy(depth, sceneDepth);
+        }
+        if (before)
+        {
+            post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView, 0, before);
+            outputs[0].view = before == frame.effects.size() ? activeColor : post->postColors[before % 2];
+        }
+        for (auto &output : outputs) output.loadOp = WGPULoadOp_Load;
+        z.depthLoadOp = WGPULoadOp_Load;
+        p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
+        if (!resident)
+        {
+            if (!frame.vertices.empty()) wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
+            if (!frame.indices.empty()) wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+        }
+    };
     // Fill only untouched depth, before transparent objects and editor lines.
     if (frame.materials.empty() && (frame.sky || frame.targetSky || frame.cloudNoise))
         drawSky(p, frame);
@@ -1434,6 +1499,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                 bind(Opaque);
                 wgpuRenderPassEncoderDrawIndexed(p, opaque, 1, 0, 0, 0);
             }
+            beginBlended(false);
             for (const auto &batch : frame.alpha)
             {
                 bind(batch.depthWrite ? AlphaDepth : Alpha);
@@ -1502,35 +1568,13 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             if (frame.sky || frame.targetSky || frame.cloudNoise) drawSky(p, frame);
             // A material must never sample the attachment it writes. Freeze
             // the opaque scene once and resume with color, IDs and depth intact.
-            if (splitPass)
-            {
-                wgpuRenderPassEncoderEnd(p);
-                wgpuRenderPassEncoderRelease(p);
-                auto copy = [&](WGPUTexture src, WGPUTexture dst) {
-                    WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                    from.texture = src;
-                    to.texture = dst;
-                    WGPUExtent3D extent{w,h,1};
-                    wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
-                };
-                if (recordLight) recordLighting(encoder);
-                if (needsColor) copy(process ? post->postSource : color, sceneColor);
-                if (needsDepth) copy(depth, sceneDepth);
-                for (auto &output : outputs) output.loadOp = WGPULoadOp_Load;
-                z.depthLoadOp = WGPULoadOp_Load;
-                p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
-                if (!resident)
-                {
-                    wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderSetIndexBuffer(p, indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-                }
-            }
+            beginBlended(splitPass);
             for (const auto &batch : frame.alpha)
                 drawPart(batch.depthWrite ? MaterialDepth : MaterialAlpha, batch);
             for (const auto &entry : bindings) wgpuBindGroupRelease(entry.second);
         }
     }
+    beginBlended(false);
     if (resident && !frame.vertices.empty())
         wgpuRenderPassEncoderSetVertexBuffer(p, 0, vertices, 0, WGPU_WHOLE_SIZE);
     if (frame.trailVertices)
@@ -1602,14 +1646,14 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             renderer->initializeParticles(frame.particleShader, WGPUBackendType_Undefined, device);
             particles = std::move(renderer);
         }
-        particles->target = process ? post->postSource : color;
+        particles->target = !process || (before && before == frame.effects.size()) ? color : before % 2 ? post->postTarget : post->postSource;
         particles->color = outputs[0].view;
         frame.renderParticles(*particles);
         if (!process) return reinterpret_cast<uintptr_t>(colorView);
         encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     }
     if (process)
-        post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView);
+        post->composite(encoder, Camera{}, nullptr, frame.inverseProjection, frame.inverseView, before);
     if (frame.renderParticles) submit(encoder);
     else if (playerFrame && !xrChild) pending = encoder;
     else submitWorld();

@@ -69,7 +69,9 @@ fn lit(p: vec3f, n: vec3f) -> vec3f {
         let r = reflect(normalize(d), n);
         light = light*(1.-.5*tint.a)+color*(vec3f(.35,.4,.5)*(pow(max(0.,r.y),2.)*.35)+lit(p+r*.2,r)*.4)*tint.a;
     }
-    light = (light+tint.rgb*vec3f(b4.zw,b5.x))*b2.w+b5.yzw;
+    light += tint.rgb*vec3f(b4.zw,b5.x);
+    if b2.w < 0. { light = pow(b5.yzw-b2.w*pow(max(light,vec3f(0)),vec3f(1./2.2)), vec3f(2.2)); }
+    else { light = light*b2.w+b5.yzw; }
     let z = dot(d, view.forward.xyz); let pixels = view.depth.zw;
     let xy = 2.*view.lens.x/pixels*vec2f(dot(d,view.right.xyz),dot(d,view.up.xyz))+vec2f(2.*view.lens.y/pixels.x-1., 1.-2.*view.lens.z/pixels.y)*z;
     let deep = select(view.depth.y-view.depth.x*z, (view.depth.x*(view.lens.w-z)+view.depth.y)*z, view.lens.w > 0.);
@@ -157,7 +159,12 @@ fn read(image: texture_2d_array<f32>, slope: texture_2d_array<f32>, uv: vec2f, a
     }
     let a = tint.a*covered*min(1., room*v.light.w);
     let hide = select(min(1., a*c.a), 0., v.look.x >= 10.);
-    return vec4f(tint.rgb*c.rgb*a*v.sky.w+v.glow.rgb*hide, hide);
+    var sum = tint.rgb*c.rgb*a;
+    // A share below zero: haze mixed in the colours of the screen. Light without cover only fades.
+    if v.sky.w >= 0. { sum = sum*v.sky.w+v.glow.rgb*hide; }
+    else if hide < 1e-4 { sum *= pow(-v.sky.w, 2.2); }
+    else { sum = pow(v.glow.rgb-v.sky.w*pow(max(sum,vec3f(0))/hide,vec3f(1./2.2)), vec3f(2.2))*hide; }
+    return vec4f(sum, hide);
 }
 )WGSL";
 // Half-size smoke on the whole picture. Of the four nearest samples, those at another distance than

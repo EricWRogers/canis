@@ -60,7 +60,8 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
             postSource = texture(postWidth, postHeight, colorFormat, usage | WGPUTextureUsage_CopySrc);
             postColors[0] = view(postSource);
         }
-        postColors[1] = view(texture(postWidth, postHeight, colorFormat, usage));
+        postTarget = texture(postWidth, postHeight, colorFormat, usage | WGPUTextureUsage_CopySrc);
+        postColors[1] = view(postTarget);
         if (!postDepth) postDepth = view(texture(postWidth, postHeight, WGPUTextureFormat_Depth32Float, usage));
         WGPUSamplerDescriptor desc = WGPU_SAMPLER_DESCRIPTOR_INIT;
         postNearest = own(wgpuDeviceCreateSampler(device, &desc), wgpuSamplerRelease);
@@ -117,7 +118,7 @@ void Renderer::setPostProcess(const char *shader, const std::vector<PostPass> &p
 }
 
 void Renderer::composite(WGPUCommandEncoder encoder, const Camera &cameraData, const Sprites::Frame *sprites,
-                         const float *inverseProjection, const float *inverseView)
+                         const float *inverseProjection, const float *inverseView, size_t first, size_t end)
 {
     PostUniforms u{};
     if (inverseProjection && inverseView)
@@ -142,7 +143,7 @@ void Renderer::composite(WGPUCommandEncoder encoder, const Camera &cameraData, c
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &attachment;
-    for (size_t i = 0; i < activeStages; ++i)
+    for (size_t i = first; i < std::min(end, activeStages); ++i)
     {
         const auto &stage = postStages[i];
         u.settings = stage.pass.settings;

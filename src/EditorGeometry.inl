@@ -268,6 +268,21 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     frame.effects.push_back(stage);
                 }
             }
+            // Blended things come after the haze pass, unless bloom would miss them then.
+            DistanceHaze haze;
+            for (size_t i = 0; i < frame.effects.size() && !haze; ++i)
+            {
+                using Effect = WebGPU::Renderer::Effect;
+                const auto &stage = frame.effects[i];
+                if (stage.effect == Effect::Bloom) break;
+                if (stage.effect != Effect::Fog) continue;
+                const auto &s = stage.settings;
+                haze = {s.fog[0], s.fog[1], s.fog[2], s.fog[3], s.colorOpacity[3], {s.colorOpacity[0], s.colorOpacity[1], s.colorOpacity[2]}};
+                frame.effectsBeforeBlending = i + 1;
+                std::copy_n(s.fog, 4, frame.camera.fog);
+                std::copy_n(s.colorOpacity, 4, frame.camera.fogColor);
+                break;
+            }
             // Share only camera-independent data. The second eye still computes
             // its own projection, lighting, fog, trail facing and gaze position.
             auto &shared = m_batchCache->stereoGeometry;
@@ -651,7 +666,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             };
             if (!m_capturingProbe && !request->normals)
             {
-                const auto trails = GatherTrails(_registry, view, cameraPosition);
+                const auto trails = GatherTrails(_registry, view, cameraPosition, haze);
                 if (frame.vertices.size() + trails.size() > 4000000) return 0;
                 frame.trailVertices = uint32_t(trails.size());
                 for (const auto &v : trails) lineVertex(v.position, v.color);
@@ -692,6 +707,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 frame.particleShader = CANIS_PARTICLE_SHADER;
                 frame.renderParticles = [&](WebGPU::Renderer &gpu) {
                     VfxLighting light;
+                    light.fog = haze;
                     light.sunDirection = sun.direction;
                     light.sunColor = sun.enabled ? sun.color * sun.intensity : Vector3(0);
                     light.ambient = Vector3(ambient);
