@@ -184,7 +184,8 @@ if(BUILD_TESTING AND NOT CANIS_PLATFORM_WEB)
     add_test(NAME CanisVfxBeamTests COMMAND CanisVfxBeamTests)
     add_executable(CanisVfxProgramTests tests/VfxProgramTests.cpp)
     target_link_libraries(CanisVfxProgramTests PRIVATE CanisEngine libglew_static)
-    add_test(NAME CanisVfxProgramTests COMMAND CanisVfxProgramTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trailing.vfxgraph")
+    add_test(NAME CanisVfxProgramTests COMMAND CanisVfxProgramTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trailing.vfxgraph"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/field.vfxgraph")
     add_executable(CanisSpriteAnimationTests tests/SpriteAnimationTests.cpp)
     target_link_libraries(CanisSpriteAnimationTests PRIVATE CanisEngine libglew_static SDL3::SDL3)
     add_test(NAME CanisSpriteAnimationTests COMMAND CanisSpriteAnimationTests

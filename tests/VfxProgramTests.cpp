@@ -54,6 +54,18 @@ int main(int count, char **arguments) {
     check(other.Program()->shared() == system.Program()->shared(), "The file was read twice");
     other.Advance(.5f);
     check(sim().tick() != other.Program()->simulation().tick(), "Two effects share their particles");
+    // A saved field: particles born around the axis at x = 0..1 are carried round it at one radian a second.
+    if (count > 2) {
+        std::ifstream more(arguments[2]);
+        VfxSystem turning;
+        turning.Load(std::string(std::istreambuf_iterator<char>(more), {}));
+        check(turning.Program(), "The program with a field was not read");
+        turning.Advance(1.5f);
+        const auto &c = turning.Program()->simulation().clouds()[0];
+        check(c.size() > 50, "The field left no particles");
+        for (size_t i = 0; i < c.size(); ++i)
+            check(c.age[i] < .5f || std::abs(c.vx[i] + c.y[i]) + std::abs(c.vy[i] - c.x[i]) < .25f, "The field does not turn the particles");
+    }
     // Files without a program, and programs from later versions, play their emitters.
     auto old = graph, later = graph;
     old.erase("program");
