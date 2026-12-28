@@ -54,18 +54,18 @@ struct Assets { // the pictures and models of one file
 };
 struct Drawer {
     Renderer::ParticleTarget on;
-    Pipeline shade, solid, sprite, lay, depths;
+    Pipeline shade, solid, sprite, up, lay, depths;
     Sampler soft;
-    Buffer view, instances;
+    Buffer view, halfView, instances;
     size_t room = 0;
-    Texture picture, smoke, depth;
-    TextureView pictureView, smokeView, depthView;
+    Texture picture, thin, smoke, depth;
+    TextureView pictureView, thinView, smokeView, depthView;
     uint32_t width = 0, height = 0;
     std::shared_ptr<Picture> blank;
     std::map<const void *, Assets> assets;
 
     explicit Drawer(const Renderer::ParticleTarget &t) : on(t) {
-        view = buffer(sizeof(View), WGPUBufferUsage_Uniform);
+        view = buffer(sizeof(View), WGPUBufferUsage_Uniform), halfView = buffer(sizeof(View), WGPUBufferUsage_Uniform);
         WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
         s.minFilter = s.magFilter = WGPUFilterMode_Linear;
         soft = Sampler(wgpuDeviceCreateSampler(on.device, &s));
@@ -76,6 +76,7 @@ struct Drawer {
         shade = pipeline((common + effectShade).c_str(), "cover", "shade", linear, nullptr, {});
         solid = pipeline((common + effectSolid).c_str(), "solidVertex", "solidFragment", linear, nullptr, {40, sizeof(EffectGl::Placed)});
         sprite = pipeline((common + effectSprite).c_str(), "spriteVertex", "spriteFragment", linear, &over, {sizeof(EffectGl::Sprite)});
+        up = pipeline((common + effectUp).c_str(), "cover", "up", linear, &over, {});
         lay = pipeline(effectLay, "whole", "lay", on.format, &over, {});
         depths = pipeline(effectDepth, "whole", "copy", WGPUTextureFormat_Undefined, nullptr, {});
         blank = std::make_shared<Picture>();
@@ -245,6 +246,7 @@ struct Drawer {
             picture = Texture(wgpuDeviceCreateTexture(on.device, &d)), pictureView = TextureView(wgpuTextureCreateView(picture, nullptr));
             d.format = WGPUTextureFormat_Depth32Float;
             depth = Texture(wgpuDeviceCreateTexture(on.device, &d)), depthView = TextureView(wgpuTextureCreateView(depth, nullptr));
+            thin = {}, thinView = {};
             width = on.width, height = on.height;
         }
         const auto &e = f.eye;
@@ -258,7 +260,18 @@ struct Drawer {
         v.counts[0] = float(lit);
         for (size_t i = 0; i < lit; ++i) put(v.lamp[i], f.lights[i].p, f.lights[i].range), put(v.lampColor[i], f.lights[i].color);
         if (!f.hazes.empty()) grid(f, v);
+        v.counts[2] = 1;
         wgpuQueueWriteBuffer(on.queue, view, 0, &v, sizeof v);
+        const bool half = EffectGl::heavy(f, int(width), int(height));
+        if (half) {
+            v.counts[2] = 2;
+            wgpuQueueWriteBuffer(on.queue, halfView, 0, &v, sizeof v);
+            if (!thin) {
+                WGPUTextureDescriptor d = WGPU_TEXTURE_DESCRIPTOR_INIT;
+                d.size = {(width + 1) / 2, (height + 1) / 2, 1}, d.format = WGPUTextureFormat_RGBA16Float, d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
+                thin = Texture(wgpuDeviceCreateTexture(on.device, &d)), thinView = TextureView(wgpuTextureCreateView(thin, nullptr));
+            }
+        }
 
         std::vector<const Painter::Body *> order;
         for (const auto &b : f.bodies) order.push_back(&b);
@@ -270,22 +283,24 @@ struct Drawer {
             uint32_t first, count;
             std::vector<const Picture *> pictures;
         };
-        std::vector<EffectGl::Sprite> sprites;
-        std::vector<Call> calls{{0, 0, {}}};
-        for (const auto &it : f.items) {
-            auto one = EffectGl::spriteOf(painter, it);
-            if (!one) continue;
-            if (int(one->kind) % 10 == 1) {
-                const auto *p = a.looks[size_t(it.look)].get();
-                auto *c = &calls.back();
-                auto at = std::find(c->pictures.begin(), c->pictures.end(), p);
-                if (at == c->pictures.end() && c->pictures.size() == pictures) calls.push_back({uint32_t(sprites.size()), 0, {}}), c = &calls.back(), at = c->pictures.end();
-                const auto &level = painter.allTextures()[size_t(it.look)]->levels[0];
-                one->tail = float(level.h) / float(level.w); // the shader cannot ask in its first stage
-                one->picture = float(at - c->pictures.begin());
-                if (at == c->pictures.end()) c->pictures.push_back(p);
+        auto [sprites, pictureOf, runs] = EffectGl::arrange(painter, f, half);
+        std::vector<std::vector<Call>> calls;
+        for (const auto &run : runs) {
+            auto &list = calls.emplace_back();
+            list.push_back({uint32_t(run.first), 0, {}});
+            for (size_t i = run.first; i < run.first + run.count; ++i) {
+                if (pictureOf[i] >= 0) {
+                    const auto *p = a.looks[size_t(pictureOf[i])].get();
+                    auto *c = &list.back();
+                    auto at = std::find(c->pictures.begin(), c->pictures.end(), p);
+                    if (at == c->pictures.end() && c->pictures.size() == pictures) list.push_back({uint32_t(i), 0, {}}), c = &list.back(), at = c->pictures.end();
+                    const auto &level = painter.allTextures()[size_t(pictureOf[i])]->levels[0];
+                    sprites[i].tail = float(level.h) / float(level.w); // the shader cannot ask in its first stage
+                    sprites[i].picture = float(at - c->pictures.begin());
+                    if (at == c->pictures.end()) c->pictures.push_back(p);
+                }
+                ++list.back().count;
             }
-            sprites.push_back(*one), ++calls.back().count;
         }
         const size_t bodies = placed.size() * sizeof(EffectGl::Placed), bytes = bodies + sprites.size() * sizeof(EffectGl::Sprite);
         if (bytes > room) room = bytes * 3 / 2, instances = buffer((room + 3) / 4 * 4, WGPUBufferUsage_Vertex);
@@ -333,11 +348,12 @@ struct Drawer {
                 }
             });
         }
-        if (!sprites.empty())
-            pass(pictureView, false, false, [&](WGPURenderPassEncoder p) {
-                for (const auto &c : calls) {
+        for (size_t r = 0; r < runs.size(); ++r) {
+            const bool small = runs[r].half;
+            pass(small ? thinView : pictureView, small, false, [&](WGPURenderPassEncoder p) {
+                for (const auto &c : calls[r]) {
                     if (!c.count) continue;
-                    std::vector<WGPUBindGroupEntry> entries{entry(0, view, sizeof v), entry(1, seen), entry(2, soft)};
+                    std::vector<WGPUBindGroupEntry> entries{entry(0, small ? halfView : view, sizeof v), entry(1, seen), entry(2, soft)};
                     for (size_t i = 0; i < pictures; ++i) {
                         const Picture &q = i < c.pictures.size() ? *c.pictures[i] : *blank;
                         entries.push_back(entry(uint32_t(4 + 2 * i), q.colorView)), entries.push_back(entry(uint32_t(5 + 2 * i), q.slopeView));
@@ -347,6 +363,12 @@ struct Drawer {
                     wgpuRenderPassEncoderDraw(p, 4, c.count, 0, c.first);
                 }
             });
+            if (small)
+                pass(pictureView, false, false, [&](WGPURenderPassEncoder p) {
+                    use(p, up, {entry(0, view, sizeof v), entry(1, seen), entry(2, thinView)});
+                    wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);
+                });
+        }
         pass(on.color, false, false, [&](WGPURenderPassEncoder p) {
             use(p, lay, {entry(0, pictureView)});
             wgpuRenderPassEncoderDraw(p, 3, 1, 0, 0);

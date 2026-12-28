@@ -9,7 +9,7 @@
 #include <type_traits>
 
 namespace canis::graph {
-inline constexpr uint32_t archiveVersion = 2; // 2 adds particles that stay in the world. Effects without them are written as 1
+inline constexpr uint32_t archiveVersion = 3; // 2 adds particles that stay in the world, 3 fields. Effects are written as the oldest that holds them
 inline constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 inline std::string encode(const std::vector<uint8_t> &b) {
     std::string out;
@@ -42,6 +42,45 @@ inline std::vector<uint8_t> decode(const std::string &s) {
     }
     return out;
 }
+// A field read on a regular grid, as saved effects hold it. Between the samples it is linear, and
+// outside it keeps the value of its edge.
+struct FieldGrid {
+    DVec low{};
+    double cell = 1;
+    std::array<int, 3> n{2, 2, 2};
+    int width = 1; // 1 or 3
+    std::vector<float> data;
+    size_t size() const { return size_t(n[0]) * size_t(n[1]) * size_t(n[2]); }
+    bool valid() const {
+        for (const double v : low)
+            if (!std::isfinite(v)) return false;
+        for (const int k : n)
+            if (k < 2 || k > 256) return false;
+        return cell > 0 && std::isfinite(cell) && (width == 1 || width == 3) && data.size() == size() * size_t(width);
+    }
+    Samples operator()(const Sites &sites) const {
+        const auto &points = sites.points;
+        Samples out;
+        out.width = width;
+        out.data.resize(points.size() * size_t(width));
+        for (size_t i = 0; i < points.size(); ++i) {
+            size_t at[3];
+            double part[3];
+            for (size_t k = 0; k < 3; ++k) {
+                double q = (points[i][k] - low[k]) / cell;
+                q = q > 0 ? std::min(q, double(n[k] - 1)) : 0; // also when it is not a number
+                at[k] = std::min(size_t(q), size_t(n[k] - 2)), part[k] = q - double(at[k]);
+            }
+            for (size_t c = 0; c < 8; ++c) {
+                const size_t dx = c & 1, dy = c >> 1 & 1, dz = c >> 2;
+                const double w = (dx ? part[0] : 1 - part[0]) * (dy ? part[1] : 1 - part[1]) * (dz ? part[2] : 1 - part[2]);
+                const size_t from = (((at[2] + dz) * size_t(n[1]) + at[1] + dy) * size_t(n[0]) + at[0] + dx) * size_t(width);
+                for (size_t j = 0; j < size_t(width); ++j) out.data[i * size_t(width) + j] += w * double(data[from + j]);
+            }
+        }
+        return out;
+    }
+};
 using PictureFile = std::pair<std::string, std::string>; // name and base64
 // One description of the bytes for both ways.
 struct Archive {
@@ -152,8 +191,26 @@ struct Archive {
         p = made;
     }
     void io(Force &f) {
-        if (writing && f.samples) throw std::invalid_argument("effect: FieldForce does not work in a scene yet. Use Wind, Vortex or CurlNoise");
         all(f.kind, f.p, f.impact, f.collider);
+        if (version < 3) return;
+        FieldGrid g;
+        const auto *own = writing && f.samples ? f.samples->target<FieldGrid>() : nullptr; // packEffect puts them there
+        if (writing && f.samples && !own) throw std::invalid_argument("effect: a field was not read before it was saved");
+        bool there = own != nullptr;
+        io(there);
+        if (!there) return;
+        if (writing) g = *own;
+        float peak = 0; // the largest number. The others are shares of it in 16 bits
+        std::vector<int16_t> share;
+        if (writing) {
+            for (const float v : g.data) peak = std::max(peak, std::abs(v));
+            for (const float v : g.data) share.push_back(int16_t(std::lround(peak > 0 ? v / peak * 32767 : 0)));
+        }
+        all(g.low, g.cell, g.n, g.width, peak, share);
+        if (writing) return;
+        for (const int16_t v : share) g.data.push_back(float(v) / 32767 * peak);
+        if (!g.valid()) throw std::invalid_argument("Damaged field in an effect");
+        f.samples = std::make_shared<const Field>(std::move(g));
     }
     void io(Drive &d) { all(d.signal, d.level, d.rate, d.speed, d.size, d.light, d.life); }
     void io(Look &l) {
@@ -181,6 +238,9 @@ inline Effect readEffect(const std::string &text, std::map<std::string, std::str
     if (v < 1 || v > archiveVersion) throw std::invalid_argument("This effect was saved by another version. Open its graph instead");
     a.version = v;
     a.io(e);
+    for (const auto &l : e.layers)
+        for (const auto &f : l.forces)
+            if (f.kind == Force::field && !f.samples) throw std::invalid_argument("A field of the effect is missing");
     return e;
 }
 } // namespace canis::graph

@@ -309,6 +309,62 @@ void main(){
         for (GLuint *t : {&color, &thin, &volume}) glDeleteTextures(1, t);
         for (auto &p : loaded) glDeleteTextures(1, &p.color), glDeleteTextures(1, &p.slope); // a second delete does nothing
     }
+    struct Run {
+        size_t first, count;
+        bool half;
+    };
+    struct Drawing {
+        std::vector<Sprite> order;
+        std::vector<int> pictureOf; // the look with the picture, or -1
+        std::vector<Run> runs;
+    };
+    // What a renderer draws one after the other. `half` puts thick smoke in runs at half size.
+    static Drawing arrange(const Painter &painter, const Painter::Frame &f, bool half) {
+        std::vector<Sprite> all;
+        std::vector<int> looks;
+        std::vector<bool> thick;
+        all.reserve(f.items.size()), looks.reserve(f.items.size()), thick.reserve(f.items.size());
+        double area = 0;
+        for (const auto &it : f.items) {
+            const auto made = spriteOf(painter, it);
+            if (!made) continue;
+            const Sprite &s = *made;
+            const Look &k = *painter.allLooks()[size_t(it.look)];
+            const auto *t = painter.allTextures()[size_t(it.look)].get();
+            const bool line = k.kind == Look::trail || k.stretch > 0;
+            all.push_back(s), looks.push_back(t && !line ? it.look : -1);
+            thick.push_back(half && !line && it.radius > 20);
+            if (thick.back()) area += double(it.radius) * it.radius;
+        }
+        // Thick smoke at half size and small things at full size go down in turns, so that each
+        // still covers what is well behind it.
+        constexpr int turns = 6;
+        Drawing out;
+        auto &[order, pictureOf, runs] = out;
+        order.reserve(all.size()), pictureOf.reserve(all.size());
+        for (size_t first = 0; first < all.size();) {
+            size_t last = first;
+            for (double sum = 0; last < all.size() && (!half || sum <= area / turns); ++last)
+                if (thick[last]) sum += double(all[last].radius) * all[last].radius;
+            for (const bool big : {true, false}) {
+                Run run{order.size(), 0, big};
+                for (size_t i = first; i < last; ++i)
+                    if (thick[i] == big) order.push_back(all[i]), pictureOf.push_back(looks[i]), ++run.count;
+                if (run.count) runs.push_back(run);
+            }
+            first = last;
+        }
+        return out;
+    }
+    // Whether smoke covers the picture so many times that half size takes a quarter of the time.
+    static bool heavy(const Painter::Frame &f, int w, int h) {
+        double thick = 0;
+        for (const auto &it : f.items)
+            if (it.radius > 20)
+                thick += .785 * std::max(0.f, std::min(float(w), it.x + it.radius) - std::max(0.f, it.x - it.radius)) *
+                         std::max(0.f, std::min(float(h), it.y + it.radius) - std::max(0.f, it.y - it.radius));
+        return thick > 40. * w * h;
+    }
     // Light times cover in linear light, then cover, with the first row at the bottom. `depth` is
     // the scene's depth texture of this size, and `a` and `b` turn its values into metres:
     // b / (2 z - 1 + a). Particle models are added to it. `half` draws thick smoke at half size.
@@ -375,45 +431,7 @@ void main(){
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
         glEnable(GL_BLEND), glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-        std::vector<Sprite> all;
-        std::vector<int> looks;
-        std::vector<bool> thick;
-        all.reserve(f.items.size()), looks.reserve(f.items.size()), thick.reserve(f.items.size());
-        double area = 0;
-        for (const auto &it : f.items) {
-            const auto made = spriteOf(painter, it);
-            if (!made) continue;
-            const Sprite &s = *made;
-            const Look &k = *painter.allLooks()[size_t(it.look)];
-            const auto *t = painter.allTextures()[size_t(it.look)].get();
-            const bool line = k.kind == Look::trail || k.stretch > 0;
-            all.push_back(s), looks.push_back(t && !line ? it.look : -1);
-            thick.push_back(half && !line && it.radius > 20);
-            if (thick.back()) area += double(it.radius) * it.radius;
-        }
-        // Thick smoke at half size and small things at full size go down in turns, so that each
-        // still covers what is well behind it.
-        constexpr int turns = 6;
-        std::vector<Sprite> order;
-        std::vector<int> pictureOf;
-        order.reserve(all.size()), pictureOf.reserve(all.size());
-        struct Run {
-            size_t first, count;
-            bool half;
-        };
-        std::vector<Run> runs;
-        for (size_t first = 0; first < all.size();) {
-            size_t last = first;
-            for (double sum = 0; last < all.size() && (!half || sum <= area / turns); ++last)
-                if (thick[last]) sum += double(all[last].radius) * all[last].radius;
-            for (const bool big : {true, false}) {
-                Run run{order.size(), 0, big};
-                for (size_t i = first; i < last; ++i)
-                    if (thick[i] == big) order.push_back(all[i]), pictureOf.push_back(looks[i]), ++run.count;
-                if (run.count) runs.push_back(run);
-            }
-            first = last;
-        }
+        auto [order, pictureOf, runs] = arrange(painter, f, half);
         // Each draw reaches a few flipbooks; another one begins when it needs more.
         struct Call {
             size_t first, count;

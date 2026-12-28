@@ -119,7 +119,8 @@ fn read(image: texture_2d_array<f32>, slope: texture_2d_array<f32>, uv: vec2f, a
     return out;
 }
 @fragment fn spriteFragment(v: Sprite) -> @location(0) vec4f {
-    let room = far(textureLoad(depth, vec2i(v.position.xy), 0))-v.mid.z;
+    let scale = i32(view.counts.z); // 2 at half size
+    let room = far(textureLoad(depth, min(vec2i(v.position.xy)*scale+scale/2, vec2i(textureDimensions(depth))-1), 0))-v.mid.z;
     if room <= 0. { discard; }
     let kind = i32(v.look.x)%10; let shaped = v.more.y > 0.;
     var c = vec4f(1); var tint = v.start; var covered = 1.; var s = vec2f(0); var place = vec2f(0);
@@ -157,6 +158,24 @@ fn read(image: texture_2d_array<f32>, slope: texture_2d_array<f32>, uv: vec2f, a
     let a = tint.a*covered*min(1., room*v.light.w);
     let hide = select(min(1., a*c.a), 0., v.look.x >= 10.);
     return vec4f(tint.rgb*c.rgb*a*v.sky.w+v.glow.rgb*hide, hide);
+}
+)WGSL";
+// Half-size smoke on the whole picture. Of the four nearest samples, those at another distance than
+// this pixel count little, so edges stay sharp.
+constexpr char effectUp[] = R"WGSL(
+@group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var thin: texture_2d<f32>;
+@fragment fn up(v: Cover) -> @location(0) vec4f {
+    let at = v.position.xy*.5-.5; let f = fract(at); let base = vec2i(floor(at)); let last = vec2i(textureDimensions(thin))-1;
+    let z = far(textureLoad(depth, vec2i(v.position.xy), 0)); var sum = 0.; var c = vec4f(0);
+    for (var i = 0; i < 4; i++) {
+        let o = vec2i(i&1, i>>1u); let p = clamp(base+o, vec2i(0), last);
+        let d = far(textureLoad(depth, min(p*2+1, vec2i(textureDimensions(depth))-1), 0));
+        var w = select(1.-f.x, f.x, o.x == 1)*select(1.-f.y, f.y, o.y == 1);
+        w = w*(1./(1e-3+min(abs(1./d-1./z)*z, 1e3)))+1e-6;
+        c += textureLoad(thin, p, 0)*w; sum += w;
+    }
+    return c/sum;
 }
 )WGSL";
 constexpr char effectLay[] = R"WGSL(

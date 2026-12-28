@@ -301,13 +301,7 @@ void VfxProgram::draw(const Matrix4 &projection, const Matrix4 &view, const Matr
         glDisable(GL_DEPTH_TEST);
         depth = to, a = na, b = nb;
     }
-    // Thick smoke that covers the picture many times is drawn at half size, which takes a quarter of the time.
-    double thick = 0;
-    for (const auto &it : s.frame.items)
-        if (it.radius > 20)
-            thick += .785 * std::max(0.f, std::min(float(w), it.x + it.radius) - std::max(0.f, it.x - it.radius)) *
-                     std::max(0.f, std::min(float(h), it.y + it.radius) - std::max(0.f, it.y - it.radius));
-    const GLuint shown = gpu->draw(common->painter, s.frame, s.day, w, h, depth, a, b, thick > 40. * w * h);
+    const GLuint shown = gpu->draw(common->painter, s.frame, s.day, w, h, depth, a, b, EffectGl::heavy(s.frame, w, h));
     lay.init(R"(#version 330
 in vec2 uv;uniform sampler2D picture;layout(location=0) out vec4 frag;
 void main(){
