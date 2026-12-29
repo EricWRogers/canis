@@ -1157,7 +1157,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     {
         xrActive = false;
         // Refraction and soft particles sample a single-eye color/depth copy.
-        const bool snapshot = !frame.alpha.empty() && std::any_of(frame.surfaces.begin(), frame.surfaces.end(),
+        const bool snapshot = !frame.alpha.empty() && (frame.surfaceUsed.empty() || frame.readsScene) && std::any_of(frame.surfaces.begin(), frame.surfaces.end(),
             [](const auto &program) {
                 return program.find("sgSceneColor(") != std::string::npos ||
                        program.find("sgSceneDepthDifference(") != std::string::npos;
@@ -1365,7 +1365,9 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                            !std::getenv("CANIS_SEPARATE_HUD");
     // After the final in-pass world label no player draw reads camera depth.
     // Preserve it across a pass break for a lighting snapshot or refraction.
-    const bool splitPass = recordLight || ((needsColor || needsDepth) && !frame.alpha.empty());
+    // A kept surface that nothing wears in this frame does not need the scene's copies.
+    const bool readsScene = frame.surfaceUsed.empty() || frame.readsScene;
+    const bool splitPass = recordLight || (readsScene && (needsColor || needsDepth) && !frame.alpha.empty());
     z.depthStoreOp = inlineHUD && !splitPass ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     WGPURenderPassDescriptor pass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     pass.colorAttachmentCount = 2;
@@ -1469,8 +1471,8 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         if (freeze)
         {
             if (recordLight) recordLighting(encoder);
-            if (needsColor) copy(process ? post->postSource : color, sceneColor);
-            if (needsDepth) copy(depth, sceneDepth);
+            if (readsScene && needsColor) copy(process ? post->postSource : color, sceneColor);
+            if (readsScene && needsDepth) copy(depth, sceneDepth);
         }
         if (before)
         {

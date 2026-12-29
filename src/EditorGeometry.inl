@@ -304,8 +304,12 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 to.alpha = std::move(from.alpha);
                 to.materials = std::move(from.materials);
                 to.surfaces = std::move(from.surfaces);
+                to.surfaceUsed = std::move(from.surfaceUsed);
+                to.readsScene = from.readsScene;
             };
-            if (share && m_stereoShadowReady && m_batchCache->stereoGeometryReady)
+            const bool reuse = share && m_stereoShadowReady && m_batchCache->stereoGeometryReady;
+            if (!request->probeFrame && !reuse) m_batchCache->surfaces.begin(frame);
+            if (reuse)
             {
                 moveGeometry(frame, shared);
                 frame.reuseGeometry = true;
@@ -481,6 +485,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                         program = WebGPU::registerSurface(frame,code.body);
                                         blend = code.body.find("sgSceneColor(") != std::string::npos ||
                                                 code.body.find("sgSceneDepthDifference(") != std::string::npos;
+                                        frame.readsScene |= blend;
                                         const auto *shader = AssetManager::Get<ShaderAsset>(surface->shaderId);
                                         if (shader && shader->IsShaderGraph())
                                         {
@@ -738,6 +743,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                                           transform.GetModelMatrix(), light, true);
                 };
             }
+            if (!request->probeFrame && !frame.reuseGeometry) m_batchCache->surfaces.end(frame);
             programCount = unsigned(frame.surfaces.size());
             probeCount = unsigned(frame.camera.probeInfo[0]);
             effectCount = frame.effects.size();

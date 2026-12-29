@@ -128,12 +128,44 @@ inline const std::string &postBody(const std::string &path)
     return entry.body;
 }
 
+// Every change of a view's surfaces, also of their order, compiles all its pipelines again, which stops the game for
+// several frames. So a scene keeps the ones it has seen, in the order it met them.
+class KeptSurfaces
+{
+public:
+    void begin(ViewportFrame &frame)
+    {
+        ++now;
+        // Without any custom material in sight for a while, the plain pipelines with their shortcuts come back.
+        if (!list.empty() && std::all_of(list.begin(),list.end(),[&](const auto &s){return stale(s);})) list.clear();
+        for (const auto &s : list) frame.surfaces.push_back(s.body);
+        frame.surfaceUsed.assign(list.size(),0);
+    }
+    void end(const ViewportFrame &frame)
+    {
+        const bool grown = frame.surfaces.size() > list.size() && frame.surfaces.size() > 24;
+        for (size_t i = 0; i < frame.surfaces.size(); ++i)
+        {
+            if (i == list.size()) list.push_back({frame.surfaces[i],now});
+            if (i < frame.surfaceUsed.size() && frame.surfaceUsed[i]) list[i].seen = now;
+        }
+        // Old text of an edited shader is never worn again. Now and then it leaves, at the price of one more compile.
+        if (grown) std::erase_if(list,[&](const auto &s){return stale(s);});
+    }
+private:
+    struct Kept { std::string body; uint64_t seen = 0; };
+    bool stale(const Kept &s) const { return s.seen+1800 < now; }
+    std::vector<Kept> list;
+    uint64_t now = 0;
+};
+
 inline float registerSurface(ViewportFrame &frame, const std::string &body)
 {
-    auto it = std::find(frame.surfaces.begin(),frame.surfaces.end(),body);
-    if (it != frame.surfaces.end()) return float(it-frame.surfaces.begin()+1);
-    frame.surfaces.push_back(body);
-    return float(frame.surfaces.size());
+    const size_t index = std::find(frame.surfaces.begin(),frame.surfaces.end(),body)-frame.surfaces.begin();
+    if (index == frame.surfaces.size()) frame.surfaces.push_back(body);
+    if (frame.surfaceUsed.size() < frame.surfaces.size()) frame.surfaceUsed.resize(frame.surfaces.size());
+    frame.surfaceUsed[index] = 1;
+    return float(index+1);
 }
 }
 }

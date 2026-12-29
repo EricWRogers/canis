@@ -222,8 +222,12 @@ static bool checkMaterials(ViewportFrame frame)
     if (!render() || at(32,1)<250 || at(32,0)>2) return false;
     frame.opaqueParts = {{0,3,true,0}};
     frame.clear = oldClear;
-    frame.surfaces.pop_back();
+    // Kept from an earlier frame but worn by nothing, the scene reader must leave the picture alone.
     for (auto &v : frame.vertices) v.object[3] = 1;
+    frame.surfaceUsed = {1, 0};
+    if (!render() || at(32,0)<250 || at(32,1)>2) return false;
+    frame.surfaceUsed.clear();
+    frame.surfaces.pop_back();
 
     // Fill both probe layers and all mips with contrasting half-float colors.
     std::vector<uint16_t> radiance;

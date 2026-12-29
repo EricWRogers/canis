@@ -127,6 +127,9 @@ struct ViewportFrame
     std::vector<uint32_t> shadowIndices;
     std::vector<Maps> materials;
     std::vector<std::string> surfaces;
+    // Which of them this frame draws with. Empty when the list was not kept from earlier frames, so all count as used.
+    std::vector<uint8_t> surfaceUsed;
+    bool readsScene = false; // one of the used ones samples the scene's colour or depth
     std::shared_ptr<MaterialImage> probes;
     enum class Cull : uint8_t { None, Back, Front }; // read for blended materials
     struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; Cull cull = Cull::None; };

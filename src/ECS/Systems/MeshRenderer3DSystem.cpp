@@ -678,6 +678,7 @@ namespace Canis
 #ifdef CANIS_WEBGPU_PREVIEW
         WebGPU::ViewportFrame stereoGeometry;
         bool stereoGeometryReady = false;
+        WebGPU::KeptSurfaces surfaces;
 #endif
         std::vector<std::tuple<int, int, MeshRenderer3DSystem::MaterialPass>> materialWarmups;
         std::unique_ptr<Shader> sceneGridShader;
