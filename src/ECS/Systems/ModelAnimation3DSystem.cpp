@@ -97,6 +97,18 @@ namespace Canis
                 modelAnimation.lastEvaluatedRootMotionMask = Vector3(0.0f);
             }
 
+            auto keepBase = [&] {
+                modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
+                modelAnimation.baseShapeWeights = modelAnimation.pose.shapeWeights;
+            };
+            // The game's own shape keys come last, so a transition or layer never undoes them.
+            auto applyShapeKeys = [&] {
+                modelAnimation.shapeKeysChanged = false;
+                for (const auto &[name, weight] : modelAnimation.shapeKeys)
+                    model->SetShapeKey(modelAnimation.pose, name, weight);
+            };
+            const bool shapeKeysChanged = modelAnimation.shapeKeysChanged;
+
             if (!modelAnimation.externalLocalNodeMatrices.empty())
             {
                 if (!modelAnimation.poseInitialized) model->ResetPose(modelAnimation.pose);
@@ -104,6 +116,7 @@ namespace Canis
                 {
                     modelAnimation.poseInitialized = true;
                     modelAnimation.baseLocalNodeMatrices.clear();
+                    applyShapeKeys();
                     // Force resampling the clip when external tracking ends,
                     // even when its animation time has not changed.
                     modelAnimation.lastEvaluatedAnimationIndex = -1;
@@ -116,9 +129,10 @@ namespace Canis
             const i32 animationCount = source->GetAnimationCount();
             if (animationCount <= 0)
             {
-                if (!modelAnimation.poseInitialized)
+                if (!modelAnimation.poseInitialized || shapeKeysChanged)
                 {
                     model->ResetPose(modelAnimation.pose);
+                    applyShapeKeys();
                     modelAnimation.poseInitialized = true;
                 }
                 continue;
@@ -181,7 +195,7 @@ namespace Canis
                 }
             const bool becameVisible = modelAnimation.wasOffscreen && !offscreen;
             modelAnimation.wasOffscreen = offscreen;
-            const bool forceEvaluation = sourceChanged || !modelAnimation.poseInitialized || becameVisible ||
+            const bool forceEvaluation = sourceChanged || shapeKeysChanged || !modelAnimation.poseInitialized || becameVisible ||
                 (!offscreen && (modelAnimation.lastEvaluatedAnimationIndex != modelAnimation.animationIndex ||
                     glm::length(modelAnimation.lastEvaluatedRootMotionMask - modelAnimation.rootMotionMask) > 1e-6f)) ||
                 deltaTime <= 0.0f;
@@ -202,7 +216,7 @@ namespace Canis
                 modelAnimation.poseUpdateAccumulator = 0.0;
 
             auto* feet = _registry.try_get<FootPlacement>(entityHandle);
-            if (!modelAnimation.poseInitialized || animationChanged || (feet && feet->weight > 0) ||
+            if (!modelAnimation.poseInitialized || animationChanged || shapeKeysChanged || (feet && feet->weight > 0) ||
                 (animatorOwnsPlayback && !modelAnimation.blendMotions.empty()) || transitionActive || !modelAnimation.layers.empty() || !modelAnimation.footContacts.anchors.empty() ||
                 !modelAnimation.baseLocalNodeMatrices.empty())
             {
@@ -230,7 +244,7 @@ namespace Canis
                     if (!model->BlendPoseFromLocalMatrices(
                             modelAnimation.pose,
                             modelAnimation.transitionLocalNodeMatrices,
-                            targetWeight) ||
+                            targetWeight, &modelAnimation.transitionShapeWeights) ||
                         targetWeight >= 1.0f)
                     {
                         modelAnimation.transitionLocalNodeMatrices.clear();
@@ -271,11 +285,11 @@ namespace Canis
                             model->BlendPoseFromLocalMatrices(
                                 layerPose,
                                 previousPose.localNodeMatrices,
-                                layer.transitionTargetWeight);
+                                layer.transitionTargetWeight, &previousPose.shapeWeights);
                         }
                     }
                     if (modelAnimation.baseLocalNodeMatrices.empty())
-                        modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
+                        keepBase();
                     model->BlendPoseLayer(
                         modelAnimation.pose,
                         layerPose.localNodeMatrices,
@@ -283,8 +297,9 @@ namespace Canis
                         layer.maskRoots,
                         layer.maskBones,
                         layer.maskWeights,
-                        layer.additive);
+                        layer.additive, &layerPose.shapeWeights);
                 }
+                applyShapeKeys();
 
                 auto &contacts=modelAnimation.footContacts;
                 bool terrainApplied=false;
@@ -298,7 +313,7 @@ namespace Canis
                     if (surface && terrainTransform && transform)
                     {
                         if (modelAnimation.baseLocalNodeMatrices.empty())
-                            modelAnimation.baseLocalNodeMatrices = modelAnimation.pose.localNodeMatrices;
+                            keepBase();
                         terrainApplied=feet->Apply(*model, modelRenderer.modelId, modelAnimation.pose,
                             transform->GetModelMatrix(), *surface, terrainTransform->GetModelMatrix());
                     }

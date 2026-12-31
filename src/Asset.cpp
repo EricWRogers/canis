@@ -1898,16 +1898,52 @@ namespace Canis
             }
         }
 
+        bool ReadAccessorFloats(const tinygltf::Model &_model, const tinygltf::Accessor &_accessor, std::vector<float> &_values);
+
+        // Zeros or a full base, with some elements replaced. Shape keys are usually written like this.
+        bool ReadSparseAccessorFloats(const tinygltf::Model &_model, const tinygltf::Accessor &_accessor, std::vector<float> &_values)
+        {
+            const int components = tinygltf::GetNumComponentsInType(_accessor.type);
+            if (components <= 0 || _accessor.count > (size_t(1) << 28) / size_t(components))
+                return false;
+            if (_accessor.bufferView >= 0)
+            {
+                tinygltf::Accessor base = _accessor;
+                base.sparse.isSparse = false;
+                if (!ReadAccessorFloats(_model, base, _values)) return false;
+            }
+            else
+                _values.assign(_accessor.count * size_t(components), 0.0f);
+            if (!_accessor.sparse.isSparse) return true;
+            tinygltf::Accessor ids, values;
+            ids.count = values.count = size_t(std::max(_accessor.sparse.count, 0));
+            ids.type = TINYGLTF_TYPE_SCALAR;
+            ids.componentType = _accessor.sparse.indices.componentType;
+            ids.bufferView = _accessor.sparse.indices.bufferView;
+            ids.byteOffset = _accessor.sparse.indices.byteOffset;
+            values.type = _accessor.type;
+            values.componentType = _accessor.componentType;
+            values.normalized = _accessor.normalized;
+            values.bufferView = _accessor.sparse.values.bufferView;
+            values.byteOffset = _accessor.sparse.values.byteOffset;
+            std::vector<float> at, with;
+            if (ids.bufferView < 0 || values.bufferView < 0 || !ReadAccessorFloats(_model, ids, at) ||
+                !ReadAccessorFloats(_model, values, with))
+                return false;
+            for (size_t i = 0; i < at.size(); ++i)
+            {
+                if (at[i] < 0 || size_t(at[i]) >= _accessor.count) return false;
+                std::copy_n(with.begin() + i * components, components, _values.begin() + size_t(at[i]) * components);
+            }
+            return true;
+        }
+
         bool ReadAccessorFloats(const tinygltf::Model &_model, const tinygltf::Accessor &_accessor, std::vector<float> &_values)
         {
-            if (_accessor.bufferView < 0 || _accessor.bufferView >= (int)_model.bufferViews.size())
+            if (_accessor.sparse.isSparse || _accessor.bufferView < 0)
+                return ReadSparseAccessorFloats(_model, _accessor, _values);
+            if (_accessor.bufferView >= (int)_model.bufferViews.size())
                 return false;
-
-            if (_accessor.sparse.isSparse)
-            {
-                Debug::Warning("Sparse accessors are not supported yet.");
-                return false;
-            }
 
             const tinygltf::BufferView &bufferView = _model.bufferViews[_accessor.bufferView];
             if (bufferView.buffer < 0 || bufferView.buffer >= (int)_model.buffers.size())
@@ -1927,6 +1963,9 @@ namespace Canis
             if (byteOffset >= buffer.data.size())
                 return false;
 
+            if (_accessor.count && byteOffset + (_accessor.count - 1) * size_t(stride) +
+                    size_t(componentsPerElement * componentSize) > buffer.data.size())
+                return false;
             const unsigned char *base = buffer.data.data() + byteOffset;
             _values.resize(static_cast<size_t>(_accessor.count) * static_cast<size_t>(componentsPerElement));
 
@@ -2250,6 +2289,39 @@ namespace Canis
 
             return v0 + ((v1 - v0) * t);
         }
+
+        // glTF writes all weights of the first key time, then of the second. Cubic curves have
+        // the in-tangents, the values and the out-tangents of each.
+        void SampleShapeWeights(const ModelAsset::AnimationSampler3D &_sampler, float _time, size_t _count, float *_weights)
+        {
+            const size_t keys = _sampler.inputs.size();
+            const size_t block = _sampler.cubicSpline ? 3 : 1;
+            if (!keys || !_count) return;
+            // A mesh with more keys than the engine keeps still has them all in its curves.
+            const size_t stride = _sampler.weights.size() / (keys * block);
+            if (stride < _count) return;
+            auto row = [&](size_t key, size_t part) { return &_sampler.weights[(key * block + part) * stride]; };
+            const size_t value = _sampler.cubicSpline ? 1 : 0;
+            const size_t right = std::upper_bound(_sampler.inputs.begin(), _sampler.inputs.end(), _time) - _sampler.inputs.begin();
+            if (right == 0 || right == keys || _sampler.interpolation == "STEP")
+            {
+                std::copy_n(row(right ? right - 1 : 0, value), _count, _weights);
+                return;
+            }
+            const float start = _sampler.inputs[right - 1], length = _sampler.inputs[right] - start;
+            const float t = length > 0 ? (_time - start) / length : 0.0f;
+            const float *a = row(right - 1, value), *b = row(right, value);
+            if (!_sampler.cubicSpline)
+            {
+                for (size_t k = 0; k < _count; ++k) _weights[k] = a[k] + (b[k] - a[k]) * t;
+                return;
+            }
+            const float *out = row(right - 1, 2), *in = row(right, 0);
+            const float t2 = t * t, t3 = t2 * t;
+            for (size_t k = 0; k < _count; ++k)
+                _weights[k] = a[k] * (2 * t3 - 3 * t2 + 1) + out[k] * length * (t3 - 2 * t2 + t) +
+                              b[k] * (3 * t2 - 2 * t3) + in[k] * length * (t3 - t2);
+        }
     } // namespace
 
     bool ModelAsset::Load(std::string _path)
@@ -2260,6 +2332,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
+        m_shapeKeys.clear();
         m_animations.clear();
         m_materialSlotNames.clear();
         m_bindTranslations.clear();
@@ -2360,6 +2433,38 @@ namespace Canis
             m_bindRotations[i] = node.rotation;
             m_bindScales[i] = node.scale;
             m_bindLocalMatrices[i] = node.localMatrix;
+            if (node.mesh >= 0 && node.mesh < (int)gltfModel.meshes.size())
+            {
+                const auto &mesh = gltfModel.meshes[node.mesh];
+                size_t count = 0;
+                for (const auto &primitive : mesh.primitives) count = std::max(count, primitive.targets.size());
+                if (count > MaxShapeKeys)
+                {
+                    Debug::Warning("%s: mesh %s has %d shape keys. The first %d are used.", _path.c_str(),
+                                   mesh.name.c_str(), int(count), int(MaxShapeKeys));
+                    count = MaxShapeKeys;
+                }
+                if (count)
+                {
+                    node.firstShapeKey = static_cast<i32>(m_shapeKeys.size());
+                    node.shapeKeyCount = static_cast<i32>(count);
+                    const auto &weights = gltfNode.weights.empty() ? mesh.weights : gltfNode.weights;
+                    const bool named = mesh.extras.IsObject() && mesh.extras.Has("targetNames") &&
+                                       mesh.extras.Get("targetNames").IsArray();
+                    for (size_t k = 0; k < count; ++k)
+                    {
+                        ShapeKey3D key;
+                        key.node = static_cast<i32>(i);
+                        if (named && k < mesh.extras.Get("targetNames").ArrayLen() &&
+                            mesh.extras.Get("targetNames").Get(int(k)).IsString())
+                            key.name = mesh.extras.Get("targetNames").Get(int(k)).Get<std::string>();
+                        else
+                            key.name = "Key " + std::to_string(k);
+                        if (k < weights.size() && std::isfinite(weights[k])) key.weight = float(weights[k]);
+                        m_shapeKeys.push_back(std::move(key));
+                    }
+                }
+            }
             m_nodes[i] = node;
         }
 
@@ -2429,6 +2534,10 @@ namespace Canis
             clip.name = gltfAnimation.name;
             clip.duration = 0.0f;
             clip.samplers.resize(gltfAnimation.samplers.size());
+            std::vector<bool> weightSampler(gltfAnimation.samplers.size());
+            for (const auto &channel : gltfAnimation.channels)
+                if (channel.target_path == "weights" && channel.sampler >= 0 && channel.sampler < (int)weightSampler.size())
+                    weightSampler[channel.sampler] = true;
 
             for (size_t samplerIndex = 0; samplerIndex < gltfAnimation.samplers.size(); ++samplerIndex)
             {
@@ -2452,7 +2561,8 @@ namespace Canis
                     if (ReadAccessorFloats(gltfModel, outputAccessor, outputFloats))
                     {
                         const int componentCount = tinygltf::GetNumComponentsInType(outputAccessor.type);
-                        sampler.outputs = ConvertToVec4(outputFloats, componentCount);
+                        if (weightSampler[samplerIndex]) sampler.weights = std::move(outputFloats);
+                        else sampler.outputs = ConvertToVec4(outputFloats, componentCount);
                     }
                 }
 
@@ -2471,6 +2581,8 @@ namespace Canis
                     channel.path = AnimationPath3D::ROTATION;
                 else if (gltfChannel.target_path == "scale")
                     channel.path = AnimationPath3D::SCALE;
+                else if (gltfChannel.target_path == "weights")
+                    channel.path = AnimationPath3D::WEIGHTS;
                 else
                     continue;
 
@@ -2668,6 +2780,57 @@ namespace Canis
                     }
                 }
 
+                if (node.shapeKeyCount && !primitive.targets.empty())
+                {
+                    auto shapes = std::make_shared<PrimitiveShapes3D>();
+                    shapes->firstKey = node.firstShapeKey;
+                    u32 low = std::numeric_limits<u32>::max(), high = 0;
+                    std::vector<float> moves, turns;
+                    for (size_t k = 0; k < std::min(primitive.targets.size(), size_t(node.shapeKeyCount)); ++k)
+                    {
+                        auto read = [&](const char *name, std::vector<float> &values)
+                        {
+                            values.clear();
+                            const auto it = primitive.targets[k].find(name);
+                            if (it == primitive.targets[k].end() || it->second < 0 ||
+                                it->second >= (int)gltfModel.accessors.size()) return;
+                            const auto &accessor = gltfModel.accessors[it->second];
+                            // An accessor without any data is all zero. Do not write it out for every key.
+                            if (accessor.bufferView < 0 && !accessor.sparse.isSparse) return;
+                            if (accessor.count != vertexCount || accessor.type != TINYGLTF_TYPE_VEC3 ||
+                                !ReadAccessorFloats(gltfModel, accessor, values)) values.clear();
+                        };
+                        read("POSITION", moves);
+                        read("NORMAL", turns);
+                        auto &key = shapes->keys.emplace_back();
+                        bool moved = false;
+                        for (size_t v = 0; v < vertexCount && (!moves.empty() || !turns.empty()); ++v)
+                        {
+                            Vector3 move(0.0f), turn(0.0f);
+                            if (!moves.empty()) move = {moves[v*3], moves[v*3+1], moves[v*3+2]};
+                            if (!turns.empty()) turn = {turns[v*3], turns[v*3+1], turns[v*3+2]};
+                            const float length = glm::length(move);
+                            if (!std::isfinite(length) || !std::isfinite(glm::length(turn))) continue;
+                            if (length < 1e-6f && glm::length(turn) < 1e-4f) continue;
+                            moved |= length > 0;
+                            key.reach = std::max(key.reach, length);
+                            key.vertices.push_back(u32(v));
+                            key.positions.push_back(move);
+                            key.normals.push_back(turn);
+                            low = std::min(low, u32(v));
+                            high = std::max(high, u32(v));
+                        }
+                        if (!moved) key.positions = {};
+                        key.vertices.shrink_to_fit(); key.positions.shrink_to_fit(); key.normals.shrink_to_fit();
+                    }
+                    if (low <= high)
+                    {
+                        shapes->first = low;
+                        shapes->count = high - low + 1;
+                        outputPrimitive.shapes = std::move(shapes);
+                    }
+                }
+
                 if (!outputPrimitive.hasSkinning &&
                     jointsIt != primitive.attributes.end() &&
                     weightsIt != primitive.attributes.end() &&
@@ -2748,6 +2911,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
+        m_shapeKeys.clear();
         m_animations.clear();
         m_materialSlotNames = _materialSlotNames;
         m_bindTranslations.clear();
@@ -2831,7 +2995,8 @@ namespace Canis
                 pose->skinnedVertices[index].size() != source.bindVertices.size()))
                 return false;
             PrimitiveBuild3D primitive;
-            primitive.vertices = source.hasSkinning ? pose->skinnedVertices[index] : source.bindVertices;
+            const bool shaped = source.shapes && pose && pose->skinnedVertices[index].size() == source.bindVertices.size();
+            primitive.vertices = source.hasSkinning || shaped ? pose->skinnedVertices[index] : source.bindVertices;
             primitive.indices = source.indices;
             primitive.materialSlot = source.materialSlot;
             primitive.textureId = source.textureId;
@@ -2942,7 +3107,10 @@ namespace Canis
 
     struct ModelAsset::PoseGPUCache
     {
-        struct Entry { unsigned int vao=0, vbo=0; u64 revision=0; bool uploaded=false; };
+        struct Entry {
+            unsigned int vao=0, vbo=0; u64 revision=0; bool uploaded=false;
+            unsigned int shapeVao=0, shapeVbo=0; u64 shapeId=0;
+        };
         struct Palette { unsigned int buffer=0; u64 revision=0; bool uploaded=false; };
         const ModelAsset* model=nullptr;
         u64 geometryRevision=0;
@@ -2956,6 +3124,8 @@ namespace Canis
                 for (auto& entry : entries) {
                     if (entry.vao) glDeleteVertexArrays(1,&entry.vao);
                     if (entry.vbo) glDeleteBuffers(1,&entry.vbo);
+                    if (entry.shapeVao) glDeleteVertexArrays(1,&entry.shapeVao);
+                    if (entry.shapeVbo) glDeleteBuffers(1,&entry.shapeVbo);
                 }
                 for (auto& palette : palettes)
                     if (palette.buffer) glDeleteBuffers(1, &palette.buffer);
@@ -3011,6 +3181,58 @@ namespace Canis
         glBindBufferBase(GL_UNIFORM_BUFFER, SkinningBufferBinding, palette.buffer);
         shader.SetInt("canisSkinJointCount", static_cast<int>(matrices.size()));
         return true;
+    }
+
+    static void BindVertexLayout(const ModelAsset::Primitive3D& primitive)
+    {
+        using Vertex = ModelAsset::RenderVertex3D;
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,position)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,normal)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,uv)));
+        // Locations 3-6 are reserved for the instanced model matrix.
+        glEnableVertexAttribArray(7);
+        glVertexAttribPointer(7,4,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,color)));
+        if (!primitive.skinVbo) return;
+        using Skin = ModelAsset::SkinVertex3D;
+        glBindBuffer(GL_ARRAY_BUFFER,primitive.skinVbo);
+        glEnableVertexAttribArray(8);
+        glVertexAttribPointer(8,4,GL_FLOAT,GL_FALSE,sizeof(Skin),reinterpret_cast<void*>(offsetof(Skin,joints)));
+        glEnableVertexAttribArray(9);
+        glVertexAttribPointer(9,4,GL_FLOAT,GL_FALSE,sizeof(Skin),reinterpret_cast<void*>(offsetof(Skin,weights)));
+    }
+
+    // The shared bind geometry plus this pose's own offsets. A mesh at rest is drawn with its plain
+    // vertex array instead, where the two offset attributes read as the constant zero.
+    unsigned int ModelAsset::ShapeVertexArray(const Pose3D& pose, size_t primitiveIndex, const ShapeBlock3D& block)
+    {
+        const auto& primitive=m_primitives[primitiveIndex];
+        auto& entry=GetPoseGpuCache(pose).entries[primitiveIndex];
+        using Offset=ShapeBlock3D::Offset;
+        const size_t start=block.first*sizeof(Offset), bytes=block.offsets.size()*sizeof(Offset);
+        if (!entry.shapeVao) {
+            glGenVertexArrays(1,&entry.shapeVao);glGenBuffers(1,&entry.shapeVbo);
+            glBindVertexArray(entry.shapeVao);
+            glBindBuffer(GL_ARRAY_BUFFER,primitive.vbo);
+            BindVertexLayout(primitive);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,primitive.ebo);
+            glBindBuffer(GL_ARRAY_BUFFER,entry.shapeVbo);
+            const std::vector<Offset> zeros(primitive.bindVertices.size());
+            glBufferData(GL_ARRAY_BUFFER,zeros.size()*sizeof(Offset),zeros.data(),GL_DYNAMIC_DRAW);
+            glEnableVertexAttribArray(ShapePositionLocation);
+            glVertexAttribPointer(ShapePositionLocation,3,GL_FLOAT,GL_FALSE,sizeof(Offset),reinterpret_cast<void*>(offsetof(Offset,position)));
+            glEnableVertexAttribArray(ShapeNormalLocation);
+            glVertexAttribPointer(ShapeNormalLocation,3,GL_FLOAT,GL_FALSE,sizeof(Offset),reinterpret_cast<void*>(offsetof(Offset,normal)));
+        }
+        if (entry.shapeId!=block.id) {
+            glBindBuffer(GL_ARRAY_BUFFER,entry.shapeVbo);
+            glBufferSubData(GL_ARRAY_BUFFER,start,bytes,block.offsets.data());
+            entry.shapeId=block.id;
+            RenderMetrics::SkinUpload(bytes);
+        } else RenderMetrics::SkinCacheHit();
+        return entry.shapeVao;
     }
 
     unsigned int ModelAsset::PoseVertexArray(const Pose3D& pose, size_t primitiveIndex)
@@ -3204,6 +3426,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
+        m_shapeKeys.clear();
         m_animations.clear();
         m_materialSlotNames.clear();
         m_bindTranslations.clear();
@@ -3220,6 +3443,8 @@ namespace Canis
         m_sharedPose.scalesScratch.clear();
         m_sharedPose.trsChangedScratch.clear();
         m_sharedPose.visitedScratch.clear();
+        m_sharedPose.shapeWeights.clear();
+        m_sharedPose.shapeCache.reset();
 
         return true;
     }
@@ -3289,6 +3514,10 @@ namespace Canis
             }
         }
 
+        if (!m_shapeKeys.empty())
+            for (size_t key = 0; key < m_shapeKeys.size(); ++key)
+                _pose.shapeWeights[key] = m_shapeKeys[key].weight;
+
         for (const AnimationChannel3D &channel : clip.channels)
         {
             if (channel.targetNode < 0 || channel.targetNode >= (i32)m_nodes.size())
@@ -3298,6 +3527,13 @@ namespace Canis
                 continue;
 
             const AnimationSampler3D &sampler = clip.samplers[channel.sampler];
+            if (channel.path == AnimationPath3D::WEIGHTS)
+            {
+                const Node3D &node = m_nodes[channel.targetNode];
+                if (node.shapeKeyCount)
+                    SampleShapeWeights(sampler, _timeSeconds, size_t(node.shapeKeyCount), &_pose.shapeWeights[node.firstShapeKey]);
+                continue;
+            }
             const bool isRotation = (channel.path == AnimationPath3D::ROTATION);
             const Vector4 sampled = EvaluateAnimationSampler(sampler, _timeSeconds, isRotation);
 
@@ -3330,6 +3566,8 @@ namespace Canis
                     scales[channel.targetNode] = Vector3(sampled.x, sampled.y, sampled.z);
                     trsChanged[channel.targetNode] = true;
                     break;
+                case AnimationPath3D::WEIGHTS: // sampled above
+                    break;
             }
         }
 
@@ -3360,7 +3598,8 @@ namespace Canis
     bool ModelAsset::BlendPoseFromLocalMatrices(
         Pose3D &_pose,
         const std::vector<Matrix4> &_sourceLocalMatrices,
-        float _targetWeight) const
+        float _targetWeight,
+        const std::vector<float> *_sourceShapeWeights) const
     {
         if (_sourceLocalMatrices.size() != m_nodes.size() ||
             _pose.localNodeMatrices.size() != m_nodes.size())
@@ -3370,12 +3609,18 @@ namespace Canis
         // Full pose replacement must preserve affine matrices exactly. Inverse-parent
         // transforms can contain shear beneath nonuniform import scale; decomposing
         // these as TRS changes bone scale and compounds on subsequent pose updates.
+        const bool blendShapes = _sourceShapeWeights && !m_shapeKeys.empty() &&
+            _sourceShapeWeights->size() == m_shapeKeys.size() && _pose.shapeWeights.size() == m_shapeKeys.size();
+        const bool sameShapes = !blendShapes || *_sourceShapeWeights == _pose.shapeWeights;
+        if (blendShapes)
+            for (size_t key = 0; key < m_shapeKeys.size(); ++key)
+                _pose.shapeWeights[key] = glm::mix((*_sourceShapeWeights)[key], _pose.shapeWeights[key], weight);
         if (weight == 0.0f)
         {
             // Tracking/ragdoll poses may be supplied again between physics ticks.
             // A rendered pose with unchanged matrices and geometry already has
             // valid CPU skin data; keep its GPU revision instead of reskinning it.
-            if (_pose.gpuCache && _pose.gpuCache->model==this &&
+            if (sameShapes && _pose.gpuCache && _pose.gpuCache->model==this &&
                 _pose.gpuCache->geometryRevision==m_geometryRevision &&
                 _pose.localNodeMatrices==_sourceLocalMatrices)
                 return true;
@@ -3472,7 +3717,8 @@ namespace Canis
         const std::vector<std::string> &_maskRoots,
         const std::vector<std::string> &_maskBones,
         const std::vector<AnimatorMaskBoneWeight> &_maskWeights,
-        bool _additive) const
+        bool _additive,
+        const std::vector<float> *_layerShapeWeights) const
     {
         if (_layerLocalMatrices.size() != m_nodes.size() ||
             _pose.localNodeMatrices.size() != m_nodes.size())
@@ -3556,6 +3802,16 @@ namespace Canis
             _pose.localNodeMatrices[index] = glm::translate(Matrix4(1.0f), translation) *
                 glm::mat4_cast(rotation) * glm::scale(Matrix4(1.0f), scale);
         }
+        // Shape keys belong to the node of their mesh. A masked layer leaves them alone unless its mask names that node.
+        if (_layerShapeWeights && _layerShapeWeights->size() == m_shapeKeys.size() &&
+            _pose.shapeWeights.size() == m_shapeKeys.size())
+            for (size_t key = 0; key < m_shapeKeys.size(); ++key)
+            {
+                const float amount = weight * nodeWeights[m_shapeKeys[key].node];
+                float &current = _pose.shapeWeights[key];
+                const float layer = (*_layerShapeWeights)[key];
+                current += amount * (layer - (_additive ? m_shapeKeys[key].weight : current));
+            }
 
         UpdateGlobalMatrices(_pose);
         UpdateSkinning(_pose);
@@ -3573,6 +3829,7 @@ namespace Canis
             return;
 
         EnsurePose(_pose);
+        ResetShapeWeights(_pose);
 
         for (size_t nodeIndex = 0; nodeIndex < m_nodes.size(); ++nodeIndex)
         {
@@ -3861,7 +4118,10 @@ namespace Canis
                 (boundSkin == primitive.skinIndex || BindSkinPalette(_shader, *pose, primitive.skinIndex));
             if (gpuSkinned) boundSkin = primitive.skinIndex;
             _shader.SetBool("canisUseSkinning", gpuSkinned);
-            if (hasSkinnedPose && !gpuSkinned) {
+            const auto* shape = primitive.shapes && pose ? PoseShapes(*pose,primitiveIndex).get() : nullptr;
+            if (shape && (primitive.hasSkinning ? gpuSkinned : _shader.SupportsGpuSkinning()))
+                vertexArray=ShapeVertexArray(*pose,primitiveIndex,*shape);
+            else if ((hasSkinnedPose && !gpuSkinned) || shape) {
                 // Custom shaders use private pose buffers too; never overwrite
                 // the bind geometry subsequently consumed by a GPU-skinned pass.
                 vertexArray=PoseVertexArray(*pose,primitiveIndex);
@@ -4124,6 +4384,9 @@ namespace Canis
 
         if (_pose.skinMatricesScratch.size() != m_skins.size())
             _pose.skinMatricesScratch.resize(m_skins.size());
+
+        if (_pose.shapeWeights.size() != m_shapeKeys.size())
+            ResetShapeWeights(_pose);
     }
 
     void ModelAsset::VisitNodeRecursive(i32 _nodeIndex, const Matrix4 &_parentMatrix, Pose3D &_pose, std::vector<bool> &_visited) const
@@ -4193,8 +4456,36 @@ namespace Canis
         for (size_t primitiveIndex = 0; primitiveIndex < m_primitives.size(); ++primitiveIndex)
         {
             const auto& primitive = m_primitives[primitiveIndex];
-            if (!primitive.hasSkinning) continue;
+            const auto* shape = primitive.shapes ? PoseShapes(_pose, primitiveIndex).get() : nullptr;
+            if (!primitive.hasSkinning && !primitive.shapes) continue;
             auto& poseVertices = _pose.skinnedVertices[primitiveIndex];
+            auto shaped = [&](size_t index)
+            {
+                auto vertex = primitive.bindVertices[index];
+                if (shape && index - shape->first < shape->offsets.size())
+                {
+                    const auto& offset = shape->offsets[index - shape->first];
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        vertex.position[axis] += offset.position[axis];
+                        vertex.normal[axis] += offset.normal[axis];
+                    }
+                }
+                return vertex;
+            };
+            if (!primitive.hasSkinning)
+            {
+                // Still in the space of its node, unlike skinned vertices.
+                poseVertices.clear();
+                if (shape)
+                    for (size_t index = 0; index < primitive.bindVertices.size(); ++index)
+                    {
+                        poseVertices.push_back(shaped(index));
+                        auto& normal = poseVertices.back().normal;
+                        if (glm::dot(normal, normal) > 1e-12f) normal = glm::normalize(normal);
+                    }
+                continue;
+            }
             if (poseVertices.size() != primitive.bindVertices.size()) poseVertices = primitive.bindVertices;
             if (primitive.skinVertices.size() != primitive.bindVertices.size() || primitive.skinIndex < 0 ||
                 primitive.skinIndex >= static_cast<i32>(_pose.skinMatricesScratch.size())) continue;
@@ -4202,7 +4493,7 @@ namespace Canis
             if (skinMatrices.empty()) continue;
             for (size_t vertexIndex = 0; vertexIndex < primitive.bindVertices.size(); ++vertexIndex)
             {
-                const RenderVertex3D &bindVertex = primitive.bindVertices[vertexIndex];
+                const RenderVertex3D bindVertex = shaped(vertexIndex);
                 const SkinVertex3D &skinVertex = primitive.skinVertices[vertexIndex];
                 RenderVertex3D &skinnedVertex = poseVertices[vertexIndex];
                 skinnedVertex = bindVertex;
@@ -4361,6 +4652,14 @@ namespace Canis
         return true;
     }
 
+    // How much a matrix can lengthen a direction, never too little.
+    static float MatrixReach(const Matrix4 &matrix)
+    {
+        float sum = 0;
+        for (int axis = 0; axis < 3; ++axis) sum += glm::dot(Vector3(matrix[axis]), Vector3(matrix[axis]));
+        return std::sqrt(sum);
+    }
+
     bool ModelAsset::GetAnimationBounds(Vector3 &_min, Vector3 &_max, i32 _nodeIndex, bool _applyNodeTransform) const
     {
         const auto key = std::make_pair(_nodeIndex, _applyNodeTransform);
@@ -4406,7 +4705,7 @@ namespace Canis
                     channel.sampler < 0 || channel.sampler >= int(clip.samplers.size()))
                     continue;
                 const auto &sampler = clip.samplers[channel.sampler];
-                if (channel.path == AnimationPath3D::ROTATION) continue;
+                if (channel.path == AnimationPath3D::ROTATION || channel.path == AnimationPath3D::WEIGHTS) continue;
                 // Hermite curves can overshoot their keys. Keep the old fail-open
                 // behavior until a conservative tangent envelope is available.
                 if (sampler.cubicSpline) return false;
@@ -4441,18 +4740,52 @@ namespace Canis
         for (int index = 0; index < int(m_nodes.size()); ++index)
             if (!resolve(resolve, index)) return false;
 
+        // The largest weight every shape key gets, at rest and in any clip.
+        std::vector<float> shapeWeights(m_shapeKeys.size());
+        for (size_t key = 0; key < m_shapeKeys.size(); ++key) shapeWeights[key] = std::abs(m_shapeKeys[key].weight);
+        for (const auto &clip : m_animations)
+            for (const auto &channel : clip.channels)
+            {
+                if (channel.path != AnimationPath3D::WEIGHTS || channel.targetNode < 0 || channel.targetNode >= int(m_nodes.size()) ||
+                    channel.sampler < 0 || channel.sampler >= int(clip.samplers.size())) continue;
+                const auto &sampler = clip.samplers[channel.sampler];
+                const auto &node = m_nodes[channel.targetNode];
+                if (!node.shapeKeyCount || sampler.inputs.empty()) continue;
+                const size_t keys = sampler.inputs.size(), block = sampler.cubicSpline ? 3 : 1;
+                const size_t stride = sampler.weights.size() / (keys * block);
+                if (stride < size_t(node.shapeKeyCount)) continue;
+                for (size_t key = 0; key < keys; ++key)
+                    for (int k = 0; k < node.shapeKeyCount; ++k)
+                    {
+                        auto &weight = shapeWeights[node.firstShapeKey + k];
+                        const float *value = &sampler.weights[key * block * stride + k];
+                        const float here = value[sampler.cubicSpline ? stride : 0];
+                        weight = std::max(weight, std::abs(here));
+                        if (!sampler.cubicSpline) continue;
+                        // A Hermite curve stays between the control points of the same curve in Bezier form.
+                        if (key > 0)
+                            weight = std::max(weight, std::abs(here - value[0] * (sampler.inputs[key] - sampler.inputs[key - 1]) / 3));
+                        if (key + 1 < keys)
+                            weight = std::max(weight, std::abs(here + value[2 * stride] * (sampler.inputs[key + 1] - sampler.inputs[key]) / 3));
+                    }
+            }
+
         float radius = 0.0f;
         bool hasBounds = false;
         for (const auto &primitive : m_primitives)
         {
             if (!PrimitiveMatchesNodeFilter(primitive, _nodeIndex)) continue;
             if (primitive.dynamicVertices && !primitive.hasSkinning) return false;
+            float reach = 0.0f;
+            if (primitive.shapes)
+                for (size_t key = 0; key < primitive.shapes->keys.size(); ++key)
+                    reach += shapeWeights[primitive.shapes->firstKey + key] * primitive.shapes->keys[key].reach;
             const bool skinned = primitive.hasSkinning && primitive.skinIndex >= 0 &&
                 primitive.skinIndex < int(m_skins.size()) && primitive.skinVertices.size() == primitive.bindVertices.size();
             for (size_t index = 0; index < primitive.bindVertices.size(); ++index)
             {
                 const auto position = primitive.bindVertices[index].position;
-                float vertexRadius = glm::length(position);
+                float vertexRadius = glm::length(position) + reach;
                 if (skinned)
                 {
                     const auto &skin = m_skins[primitive.skinIndex];
@@ -4465,7 +4798,8 @@ namespace Canis
                         const int node = skin.joints[joint];
                         if (node < 0 || node >= int(m_nodes.size())) continue;
                         const float jointRadius = glm::length(Vector3(skin.inverseBindMatrices[joint] * Vector4(position, 1)));
-                        vertexRadius = std::max(vertexRadius, globalTranslations[node] + globalScales[node] * jointRadius);
+                        vertexRadius = std::max(vertexRadius, globalTranslations[node] + globalScales[node] *
+                            (jointRadius + (reach > 0 ? reach * MatrixReach(skin.inverseBindMatrices[joint]) : 0.0f)));
                     }
                     // Normalized nonnegative skin weights form a convex combination
                     // of joint-transformed positions, contained by the largest radius.
@@ -4503,6 +4837,7 @@ namespace Canis
                 size_t(part.skinIndex) >= pose.skinMatricesScratch.size() ||
                 part.skinVertices.size() != part.bindVertices.size()) return exact();
             const auto &palette = pose.skinMatricesScratch[part.skinIndex];
+            const float reach = ShapeReach(pose, part);
             auto &boxes = m_jointBounds[i];
             if (boxes.empty())
             {
@@ -4535,7 +4870,7 @@ namespace Canis
                 if (!box.used) continue;
                 const auto &matrix = palette[j];
                 const Vector3 center(matrix * Vector4((box.low + box.high) * .5f, 1));
-                const Vector3 half = (box.high - box.low) * .5f;
+                const Vector3 half = (box.high - box.low) * .5f + Vector3(reach);
                 const Vector3 extent = glm::abs(Vector3(matrix[0])) * half.x +
                                        glm::abs(Vector3(matrix[1])) * half.y +
                                        glm::abs(Vector3(matrix[2])) * half.z;
@@ -4579,7 +4914,9 @@ namespace Canis
                 if (primitive.nodeIndex >= int(_pose.globalNodeMatrices.size())) return false;
                 matrix = _pose.globalNodeMatrices[primitive.nodeIndex];
             }
-            for (const auto &vertex : skinned ? _pose.skinnedVertices[index] : primitive.bindVertices)
+            const bool shaped = primitive.shapes && index < _pose.skinnedVertices.size() &&
+                _pose.skinnedVertices[index].size() == primitive.bindVertices.size();
+            for (const auto &vertex : skinned || shaped ? _pose.skinnedVertices[index] : primitive.bindVertices)
             {
                 const Vector3 point(matrix * Vector4(vertex.position, 1));
                 if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return false;
@@ -4594,7 +4931,7 @@ namespace Canis
 
     bool ModelAsset::HasDeformingGeometry() const
     {
-        return !m_animations.empty() || std::any_of(m_primitives.begin(),m_primitives.end(),[](const auto& p){return p.hasSkinning || p.dynamicVertices;});
+        return !m_animations.empty() || std::any_of(m_primitives.begin(),m_primitives.end(),[](const auto& p){return p.hasSkinning || p.dynamicVertices || p.shapes;});
     }
 
     bool SpriteAnimationAsset::Load(std::string _path)

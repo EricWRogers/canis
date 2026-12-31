@@ -1003,6 +1003,11 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
             joints.binding = 5;
             joints.buffer = jointData;
             joints.size = wgpuBufferGetSize(jointData);
+            auto &shapes = entries[group.entryCount++];
+            shapes = WGPU_BIND_GROUP_ENTRY_INIT;
+            shapes.binding = 7;
+            shapes.buffer = shapeData;
+            shapes.size = wgpuBufferGetSize(shapeData);
         }
         if ((pass == Albedo || pass == SunHistory) && resident)
         {
@@ -1059,7 +1064,7 @@ EditorViewport::~EditorViewport()
     for (auto p : pipelines)
         if (p)
             wgpuRenderPipelineRelease(p);
-    for (auto b : {uniform, vertices, indices, casters, instanceData, jointData, quadIndices})
+    for (auto b : {uniform, vertices, indices, casters, instanceData, jointData, shapeData, quadIndices})
         if (b)
             wgpuBufferRelease(b);
     if (queue)

@@ -622,6 +622,41 @@ namespace Canis
             Vector4 weights = Vector4(0.0f);
         };
 
+        // Shape keys (glTF morph targets). Loading keeps at most this many per mesh.
+        static constexpr size_t MaxShapeKeys = 128;
+
+        // One key on one primitive. Only the points that move are kept, and a key
+        // that only bends normals stores no positions.
+        struct ShapeDelta3D
+        {
+            std::vector<u32> vertices = {};
+            std::vector<Vector3> positions = {}, normals = {};
+            float reach = 0.0f; // the furthest any point moves at weight one
+        };
+        struct PrimitiveShapes3D
+        {
+            i32 firstKey = 0;                 // of the model's shape key list
+            std::vector<ShapeDelta3D> keys;
+            u32 first = 0, count = 0;         // vertex range that any key moves
+        };
+        // The active keys of one pose added up for one primitive: a position and a normal
+        // offset for every vertex of its range. Never edited once it is made, so the
+        // renderers can tell by the id whether their copy is still good.
+        struct ShapeBlock3D
+        {
+            struct Offset { float position[3], normal[3]; };
+            u64 id = 0;
+            u32 first = 0;
+            float reach = 0.0f;
+            std::vector<Offset> offsets;
+        };
+        struct ShapeKey3D
+        {
+            std::string name = "";
+            i32 node = -1;
+            float weight = 0.0f; // without animation
+        };
+
         struct PrimitiveBuild3D
         {
             std::vector<RenderVertex3D> vertices = {};
@@ -680,6 +715,7 @@ namespace Canis
             std::vector<RenderVertex3D> bindVertices = {};
             std::vector<RenderVertex3D> skinnedVertices = {};
             std::vector<SkinVertex3D> skinVertices = {};
+            std::shared_ptr<const PrimitiveShapes3D> shapes; // empty when no key moves it
             std::vector<unsigned int> indices = {};
             i32 nodeIndex = -1;
             i32 skinIndex = -1;
@@ -707,6 +743,7 @@ namespace Canis
             Matrix4 localMatrix = Matrix4(1.0f);
             Matrix4 globalMatrix = Matrix4(1.0f);
             bool hasMatrix = false;
+            i32 firstShapeKey = -1, shapeKeyCount = 0;
         };
 
         struct Skin3D
@@ -720,12 +757,14 @@ namespace Canis
             TRANSLATION = 0,
             ROTATION = 1,
             SCALE = 2,
+            WEIGHTS = 3,
         };
 
         struct AnimationSampler3D
         {
             std::vector<float> inputs = {};
             std::vector<Vector4> outputs = {};
+            std::vector<float> weights = {}; // instead of outputs, for shape keys
             std::string interpolation = "LINEAR";
             bool cubicSpline = false;
         };
@@ -754,6 +793,16 @@ namespace Canis
             mutable std::shared_ptr<PoseGPUCache> gpuCache;
             std::vector<Matrix4> localNodeMatrices = {};
             std::vector<Matrix4> globalNodeMatrices = {};
+            // One weight per shape key of the model. Empty for models without any.
+            std::vector<float> shapeWeights = {};
+            struct ShapeCache
+            {
+                const ModelAsset* model = nullptr;
+                u64 geometryRevision = 0;
+                std::vector<float> weights;
+                std::vector<std::shared_ptr<const ShapeBlock3D>> blocks; // one per primitive, empty at rest
+            };
+            mutable std::shared_ptr<const ShapeCache> shapeCache;
             mutable std::vector<std::vector<RenderVertex3D>> skinnedVertices = {};
             mutable u64 cpuSkinRevision = ~u64(0);
             std::vector<std::vector<Matrix4>> skinMatricesScratch = {};
@@ -791,7 +840,9 @@ namespace Canis
         bool BlendPoseFromLocalMatrices(
             Pose3D &_pose,
             const std::vector<Matrix4> &_sourceLocalMatrices,
-            float _targetWeight) const;
+            float _targetWeight,
+            // Without shape weights the pose keeps its own, as for ragdolls and foot placement.
+            const std::vector<float> *_sourceShapeWeights = nullptr) const;
         bool BlendPoseLayer(
             Pose3D &_pose,
             const std::vector<Matrix4> &_layerLocalMatrices,
@@ -799,7 +850,15 @@ namespace Canis
             const std::vector<std::string> &_maskRoots,
             const std::vector<std::string> &_maskBones,
             const std::vector<AnimatorMaskBoneWeight> &_maskWeights,
-            bool _additive) const;
+            bool _additive,
+            const std::vector<float> *_layerShapeWeights = nullptr) const;
+        i32 GetShapeKeyCount() const { return static_cast<i32>(m_shapeKeys.size()); }
+        const std::vector<ShapeKey3D>& GetShapeKeys() const { return m_shapeKeys; }
+        i32 FindShapeKey(const std::string &_name) const; // the first of that name, or -1
+        // Every key of that name, so a body and its clothes follow one call. False when there is none.
+        bool SetShapeKey(Pose3D &_pose, const std::string &_name, float _weight) const;
+        // The sum of the active keys, made again only when a weight has changed. Null at rest.
+        const std::shared_ptr<const ShapeBlock3D>& PoseShapes(const Pose3D &_pose, size_t _primitive) const;
         // Render thread only. Prepare a linked static transparent shader before play.
         bool WarmTransparentShader(Shader &shader) const;
         void ResetPose();
@@ -863,6 +922,7 @@ namespace Canis
         std::vector<Node3D> m_nodes = {};
         std::vector<i32> m_sceneRoots = {};
         std::vector<Skin3D> m_skins = {};
+        std::vector<ShapeKey3D> m_shapeKeys = {};
         std::vector<AnimationClip3D> m_animations = {};
         std::vector<Primitive3D> m_primitives = {};
         std::vector<std::string> m_materialSlotNames = {};
@@ -890,6 +950,9 @@ namespace Canis
         void UpdateGlobalMatrices(Pose3D &_pose) const;
         void UpdateSkinning(Pose3D &_pose) const;
         void EnsureCpuSkinning(const Pose3D &_pose) const;
+        void ResetShapeWeights(Pose3D &_pose) const;
+        float ShapeReach(const Pose3D &_pose, const Primitive3D &_primitive) const;
+        unsigned int ShapeVertexArray(const Pose3D& pose, size_t primitiveIndex, const ShapeBlock3D& block);
         void FreePrimitives();
         bool UploadPrimitive(Primitive3D &_primitive) const;
         unsigned int PoseVertexArray(const Pose3D& pose, size_t primitiveIndex);

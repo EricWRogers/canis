@@ -29,7 +29,7 @@ namespace Canis
         const auto *animation = registry.try_get<ModelAnimation>(handle);
         const auto *ragdoll = registry.try_get<Ragdoll>(handle);
         if (animation &&
-            (!animation->externalLocalNodeMatrices.empty() ||
+            (!animation->externalLocalNodeMatrices.empty() || !animation->shapeKeys.empty() ||
                 (ragdoll && (ragdoll->active || ragdoll->freezePoseOnDisable))))
         {
             if (!animation->poseInitialized || animation->poseModelId != model.modelId ||

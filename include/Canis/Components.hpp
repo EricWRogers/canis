@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <map>
 #include <string>
 #include <vector>
 #include <Canis/AudioComponents.hpp>
@@ -1132,7 +1133,9 @@ namespace Canis
         // skeleton pose into the current animation.
         // Capture the base before overlays so transitions never apply a layer twice.
         std::vector<Matrix4> baseLocalNodeMatrices = {};
+        std::vector<float> baseShapeWeights = {}; // kept with the matrices above
         std::vector<Matrix4> transitionLocalNodeMatrices = {};
+        std::vector<float> transitionShapeWeights = {};
         float transitionDuration = 0.0f;
         float transitionElapsed = 0.0f;
         std::vector<AnimatorMotionSample> blendMotions;
@@ -1150,6 +1153,16 @@ namespace Canis
         // Runtime-only full local pose supplied by tracking/procedural animation.
         // Empty restores normal clip playback. Each entity owns its own data.
         std::vector<Matrix4> externalLocalNodeMatrices = {};
+        // Shape keys the game sets itself, over whatever the clips say. Runtime only.
+        void SetShapeKey(const std::string& _name, float _weight)
+        {
+            auto [it, fresh] = shapeKeys.try_emplace(_name, _weight);
+            shapeKeysChanged |= fresh || it->second != _weight;
+            it->second = _weight;
+        }
+        void ClearShapeKeys() { shapeKeysChanged |= !shapeKeys.empty(); shapeKeys.clear(); }
+        std::map<std::string, float> shapeKeys = {};
+        bool shapeKeysChanged = false;
         // Immutable sampled base for procedural edits. Never derive scale from last frame's output.
         std::vector<Matrix4> proceduralBaseLocalNodeMatrices = {};
         i32 proceduralBaseModelId = -1;

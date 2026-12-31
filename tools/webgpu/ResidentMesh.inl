@@ -99,6 +99,37 @@ void EditorViewport::updateInstances(const ViewportFrame &frame, const std::vect
     static_assert(sizeof(MeshInstance) == 304);
     write(instanceData, draws);
     write(jointData, frame.joints);
+    const size_t bytes = frame.shapeWords * sizeof(float);
+    if (!shapeData || wgpuBufferGetSize(shapeData) < bytes)
+    {
+        mapSize = 0;
+        shapesHeld.clear();
+        if (shapeData)
+            wgpuBufferRelease(shapeData);
+        WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+        desc.size = 16;
+        while (desc.size < bytes)
+            desc.size *= 2;
+        desc.size = std::min<uint64_t>(desc.size, std::max<uint64_t>(bytes, uint64_t(128) << 20));
+        desc.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+        shapeData = wgpuDeviceCreateBuffer(device, &desc);
+    }
+    std::vector<std::pair<uint64_t, uint32_t>> now;
+    for (const auto &shape : frame.shapes)
+    {
+        const std::pair<uint64_t, uint32_t> key{shape.id, shape.at};
+        const size_t i = now.size();
+        now.push_back(key);
+        // An earlier block that moved or grew may have written over this one, so its place in the row counts too.
+        const bool held = i < shapesHeld.size() && shapesHeld[i] == key;
+        if (held)
+            continue;
+        const uint32_t range[]{shape.first, shape.count};
+        wgpuQueueWriteBuffer(queue, shapeData, shape.at * sizeof(float), range, sizeof(range));
+        wgpuQueueWriteBuffer(queue, shapeData, (shape.at + 2) * sizeof(float), shape.offsets.get(),
+                             size_t(shape.count) * ShapeWords * sizeof(float));
+    }
+    shapesHeld = std::move(now);
 }
 
 static void useResidentShaders(std::string &code)
@@ -109,14 +140,30 @@ struct MeshInstance {
     world:mat4x4f, normal:mat3x3f, node:mat4x4f, nodeNormal:mat3x3f,
     tint:vec4f, surface:vec4f, glow:vec4f,
     id:u32, palette:u32, jointCount:u32, flags:u32,
-    program:f32, weather:f32, padding:vec2f,
+    program:f32, weather:f32, shape:u32, reach:f32,
 }
 @group(0) @binding(4) var<storage,read> objects:array<MeshInstance>;
 @group(0) @binding(5) var<storage,read> bones:array<mat4x4f>;
+@group(0) @binding(7) var<storage,read> shapeOffsets:array<u32>;
 struct BindVertex {
     @location(0) position:vec3f, @location(1) normal:vec3f,
     @location(2) uv:vec2f, @location(3) color:vec4f,
     @location(4) joints:vec4f, @location(5) weights:vec4f,
+    @builtin(vertex_index) index:u32,
+}
+// The sum of the active shape keys, added before the bones bend the result.
+fn shaped(rest:BindVertex, i:u32) -> BindVertex {
+    var v = rest;
+    let at = objects[i].shape;
+    if (at != 0u) {
+        let k = v.index-shapeOffsets[at];
+        if (k < shapeOffsets[at+1u]) {
+            let o = at+2u+6u*k;
+            v.position += bitcast<vec3f>(vec3u(shapeOffsets[o],shapeOffsets[o+1u],shapeOffsets[o+2u]));
+            v.normal += bitcast<vec3f>(vec3u(shapeOffsets[o+3u],shapeOffsets[o+4u],shapeOffsets[o+5u]));
+        }
+    }
+    return v;
 }
 fn influence(v:BindVertex, i:u32, k:u32, sum:f32) -> Pose {
     let j = u32(v.joints[k]);
@@ -127,7 +174,8 @@ fn influence(v:BindVertex, i:u32, k:u32, sum:f32) -> Pose {
     let weight = v.weights[k]/sum;
     return Pose((joint*vec4f(v.position,1)).xyz*weight,(joint*vec4f(v.normal,0)).xyz*weight);
 }
-fn localPose(v:BindVertex, i:u32)->Pose {
+fn localPose(rest:BindVertex, i:u32)->Pose {
+    let v = shaped(rest,i);
     let count = objects[i].jointCount;
     if (count != 0u) {
         let sum = dot(v.weights,vec4f(1));

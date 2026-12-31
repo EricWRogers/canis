@@ -100,13 +100,26 @@ struct MeshInstance
     float world[16], normal[12], node[16], nodeNormal[12];
     float tint[4], surface[4], glow[4];
     uint32_t id, palette, jointCount, flags;
-    float program, weather, padding[2]{};
+    float program, weather;
+    uint32_t shape = 0; // where its shape key offsets start, 0 for none
+    float reach = 0;    // how far they move any point
+};
+// Shape key offsets of one mesh of one pose: first vertex, vertex count, then six floats a vertex. Blocks with the
+// same id at the same place are uploaded once, so only shapes that change are sent.
+inline constexpr uint32_t ShapeWords = 6;
+struct ShapeUpload
+{
+    std::shared_ptr<const void> offsets;
+    uint64_t id;
+    uint32_t at, first, count;
 };
 struct ViewportFrame
 {
     std::vector<std::shared_ptr<ResidentMesh>> meshes;
     std::vector<MeshInstance> instances;
     std::vector<std::array<float,16>> joints;
+    std::vector<ShapeUpload> shapes;
+    size_t shapeWords = 1; // the first word is never used, as 0 means none
     bool useRates = false, reuseStereoShadows = false, reuseGeometry = false;
     bool paired = false, rateCapable = false;
     float rateX = .5f, rateY = .5f, otherX = .5f, otherY = .5f;
@@ -192,7 +205,8 @@ class EditorViewport
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
     WGPUBuffer uniform{}, vertices{}, indices{}, casters{};
-    WGPUBuffer instanceData{}, jointData{};
+    WGPUBuffer instanceData{}, jointData{}, shapeData{};
+    std::vector<std::pair<uint64_t, uint32_t>> shapesHeld; // id and place of what is in shapeData
     bool resident = false;
     struct LightingHistory;
     std::shared_ptr<LightingHistory> history;

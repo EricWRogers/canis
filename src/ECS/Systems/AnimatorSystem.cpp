@@ -160,6 +160,8 @@ namespace Canis
                     animation.baseLocalNodeMatrices.empty()
                         ? animation.pose.localNodeMatrices
                         : animation.baseLocalNodeMatrices;
+                animation.transitionShapeWeights = animation.baseLocalNodeMatrices.empty()
+                    ? animation.pose.shapeWeights : animation.baseShapeWeights;
                 animation.transitionDuration = transitionDuration;
                 animation.transitionElapsed = 0.0f;
             }

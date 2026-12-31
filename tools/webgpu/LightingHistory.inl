@@ -50,7 +50,7 @@ struct EditorViewport::LightingHistory
                     float lo = r[3], hi = r[3];
                     for (int k = 0; k < 3; ++k)
                     {
-                        const float x = r[k] * box.low[k], y = r[k] * box.high[k];
+                        const float x = r[k] * (box.low[k] - obj.reach), y = r[k] * (box.high[k] + obj.reach);
                         lo += std::min(x, y);
                         hi += std::max(x, y);
                     }
@@ -154,7 +154,7 @@ struct EditorViewport::LightingHistory
         for (auto &part : frame.opaqueParts)
         {
             const auto i = part.first;
-            if (frame.instances[i].jointCount)
+            if (frame.instances[i].jointCount || frame.instances[i].shape)
                 continue;
             const auto range = lookup.equal_range(frame.instances[i].id);
             for (auto it = range.first; it != range.second; ++it)

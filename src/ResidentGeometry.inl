@@ -79,6 +79,28 @@ static bool AppendInstance(WebGPU::ViewportFrame &frame, const ModelAsset &asset
         nodeNormal = glm::transpose(glm::inverse(glm::mat3(node)));
         instance.flags = 1;
     }
+    if (part.shapes && pose)
+        if (const auto &shape = asset.PoseShapes(*pose, size_t(&part - asset.BindPrimitives().data())))
+        {
+            // Two people in the same held pose do not share one, but both passes of one person do.
+            constexpr size_t limit = size_t(120) << 20; // WebGPU promises 128 MB for one binding
+            static_assert(sizeof(ModelAsset::ShapeBlock3D::Offset) == WebGPU::ShapeWords * sizeof(float));
+            const size_t words = 2 + shape->offsets.size() * WebGPU::ShapeWords;
+            if ((frame.shapeWords + words) * sizeof(float) <= limit)
+            {
+                instance.shape = uint32_t(frame.shapeWords);
+                instance.reach = shape->reach;
+                frame.shapes.push_back({std::shared_ptr<const void>(shape, shape->offsets.data()), shape->id, instance.shape,
+                                        shape->first, uint32_t(shape->offsets.size())});
+                frame.shapeWords += words;
+            }
+            else
+            {
+                static bool warned = false;
+                if (!warned) Debug::Warning("Too many shape keys in view. Some figures are drawn without them.");
+                warned = true;
+            }
+        }
     std::memcpy(instance.world, &matrix[0][0], sizeof(instance.world));
     std::memcpy(instance.node, &node[0][0], sizeof(instance.node));
     for (int c = 0; c < 3; ++c)

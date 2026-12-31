@@ -297,6 +297,8 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 to.meshes = std::move(from.meshes);
                 to.instances = std::move(from.instances);
                 to.joints = std::move(from.joints);
+                to.shapes = std::move(from.shapes);
+                to.shapeWords = from.shapeWords;
                 to.indices = std::move(from.indices);
                 to.shadowIndices = std::move(from.shadowIndices);
                 to.shadowParts = std::move(from.shadowParts);

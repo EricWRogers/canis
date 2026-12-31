@@ -524,7 +524,16 @@ bool Transfer(const ModelAsset &target, ModelAsset::Pose3D &output, const ModelA
     }
     if (output.localNodeMatrices.size() != local.size() || output.globalNodeMatrices.size() != local.size())
         target.ResetPose(output);
-    return target.BlendPoseFromLocalMatrices(output, local, 0.f);
+    // Shape keys travel by name, so a clip still talks or sits on another body that has them.
+    std::vector<float> shapes;
+    if (target.GetShapeKeyCount() && source.GetShapeKeyCount() &&
+        input.shapeWeights.size() == size_t(source.GetShapeKeyCount()))
+        for (const auto &key : target.GetShapeKeys())
+        {
+            const int from = source.FindShapeKey(key.name);
+            shapes.push_back(from < 0 ? key.weight : input.shapeWeights[from]);
+        }
+    return target.BlendPoseFromLocalMatrices(output, local, 0.f, shapes.empty() ? nullptr : &shapes);
 }
 
 bool SampleOnRig(const ModelAsset &target, ModelAsset::Pose3D &output, const ModelAsset &source, int index, float time,

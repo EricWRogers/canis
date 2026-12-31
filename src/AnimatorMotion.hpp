@@ -176,7 +176,8 @@ inline bool Sample(const ModelAsset &target, ModelAsset::Pose3D &pose, int index
             continue;
         if (!total)
             target.ResetPose(pose);
-        if (target.BlendPoseFromLocalMatrices(pose, scratch.localNodeMatrices, total / (total + sample.weight)))
+        if (target.BlendPoseFromLocalMatrices(pose, scratch.localNodeMatrices, total / (total + sample.weight),
+                                              &scratch.shapeWeights))
             total += sample.weight;
     }
     return total > 0 || target.UpdateAnimation(pose, index, time, mask);
