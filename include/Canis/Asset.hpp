@@ -882,7 +882,7 @@ namespace Canis
         bool HasDetails() const { return m_hasDetails; }
         void UseDetail(const Pose3D &_pose, float _error) const;
         // A shadow falls on a map with coarse texels and shows no shading, so its triangles may be further off.
-        static constexpr float ShadowDetail = 6.0f;
+        static constexpr float ShadowDetail = 3.0f;
         static const Primitive3D::Detail3D *PoseDetail(const Pose3D *_pose, const Primitive3D &_primitive, float _scale = 1.0f);
         // Render thread only. Prepare a linked static transparent shader before play.
         bool WarmTransparentShader(Shader &shader) const;
