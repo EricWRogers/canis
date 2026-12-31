@@ -72,13 +72,15 @@ fn contactShade(uv: vec2f, center: vec3f, p: vec4f) -> f32 {
     let pixel = abs(viewAt(uv+vec2f(t.x,0.),depthAt(uv),.00001).x-center.x);
     let reach = min(p.w/max(pixel,.00001),96.);
     if (reach < 1.5) { return 1.; }
-    // Each pixel turns the pattern a little, or outlines nearby would show as ghosts. Rows count from below, as in OpenGL.
-    let at = floor(vec2f(uv.x,1.-uv.y)/t);
-    let turn = fract(52.9829189*fract(dot(at,vec2f(.06711056,.00583715))));
+    // Four pixels share the work, each with its own turn of the pattern. blockMean joins them. Rows count from below, as in OpenGL.
+    let row = floor((1.-uv.y)/t.y);
+    let column = floor(uv.x/t.x);
+    let turn = (column-2.*floor(column*.5)+2.*(row-2.*floor(row*.5))+.5)/4.;
     var sum = 0.;
     for(var i=0u; i<28u; i++) {
         let angle = f32(i)*2.3999632+turn*6.2831853;
-        let q = uv+vec2f(cos(angle),-sin(angle))*sqrt((f32(i)+turn)/28.)*reach*t;
+        var q = uv+vec2f(cos(angle),-sin(angle))*sqrt((f32(i)+turn)/28.)*reach*t;
+        q = (floor(q/t)+.5)*t; // where the depth was measured, or flat ground shades itself
         let v = viewAt(q,depthAt(q),.00001)-center;
         let d = length(v);
         sum += max(0.,dot(v,normal)/max(d,.0001)-.12)*saturate(1.-d*d/(p.w*p.w));
@@ -86,11 +88,20 @@ fn contactShade(uv: vec2f, center: vec3f, p: vec4f) -> f32 {
     return saturate(1.-sum*p.z/14.);
 }
 
+// The mean over a block of 2x2 pixels, without another pass. Blocks across an outline keep their own values.
+fn blockMean(uv: vec2f, value: f32, depth: f32) -> f32 {
+    let at = floor(uv/texel());
+    let side = .5-(at-2.*floor(at*.5));
+    let row = value+side.x*dpdxFine(value);
+    let mean = row+side.y*dpdyFine(row);
+    return select(value,mean,max(abs(dpdxFine(depth)),abs(dpdyFine(depth)))<.04*abs(depth));
+}
+
 @fragment fn ssao(@location(0) uv: vec2f) -> @location(0) vec4f {
     let src = sampleAt(uv);
     let p = settings.occlusion;
     let center = viewAt(uv,depthAt(uv),.00001);
-    if (p.w > 0.) { return vec4f(src.rgb*contactShade(uv,center,p),src.a); }
+    if (p.w > 0.) { return vec4f(src.rgb*blockMean(uv,contactShade(uv,center,p),center.z),src.a); }
     var sum = 0.;
     for(var i=0u; i<8u; i++) {
         let q = uv + offsets[i]*texel()*p.x;

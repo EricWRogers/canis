@@ -74,7 +74,13 @@
      litColor += CanisProbeLighting(fragmentWorldPos,n,viewDir,albedoLinear,roughness,
 --- a/project/assets/shaders/postprocess_ssao.fs
 +++ b/project/assets/shaders/postprocess_ssao.fs
-@@ -9,6 +9,7 @@
+@@ -1,4 +1,5 @@
+ [OPENGL VERSION]
++#extension GL_ARB_derivative_control : enable
+ 
+ in vec2 fragmentUV;
+ 
+@@ -9,6 +10,7 @@
  uniform float ssaoRadius;
  uniform float ssaoBias;
  uniform float ssaoStrength;
@@ -82,7 +88,7 @@
  
  out vec4 color;
  
-@@ -19,11 +20,48 @@
+@@ -19,11 +21,62 @@
      return view.xyz / max(view.w, 0.00001);
  }
  
@@ -103,19 +109,33 @@
 +    float reach = min(ssaoDistance / max(pixel, 0.00001), 96.0);
 +    if (reach < 1.5)
 +        return 1.0;
-+    // Each pixel turns the pattern a little, or outlines nearby would show as ghosts.
-+    vec2 at = floor(uv / texelSize);
-+    float turn = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
++    // Four pixels share the work, each with its own turn of the pattern. BlockMean joins them.
++    vec2 at = mod(floor(uv / texelSize), 2.0);
++    float turn = (at.x + 2.0 * at.y + 0.5) / 4.0;
 +    float sum = 0.0;
 +    for (int i = 0; i < 28; ++i)
 +    {
 +        float angle = float(i) * 2.3999632 + turn * 6.2831853;
 +        vec2 q = uv + vec2(cos(angle), sin(angle)) * sqrt((float(i) + turn) / 28.0) * reach * texelSize;
++        q = (floor(q / texelSize) + 0.5) * texelSize; // where the depth was measured, or flat ground shades itself
 +        vec3 v = ReconstructViewPosition(q, texture(sceneDepthTexture, q).r) - center;
 +        float d = length(v);
 +        sum += max(0.0, dot(v, normal) / max(d, 0.0001) - 0.12) * clamp(1.0 - d * d / (ssaoDistance * ssaoDistance), 0.0, 1.0);
 +    }
 +    return clamp(1.0 - sum * ssaoStrength / 14.0, 0.0, 1.0);
++}
++
++// The mean over a block of 2x2 pixels, without another pass. Blocks across an outline keep their own values.
++float BlockMean(float value, float depth)
++{
++#ifdef GL_ARB_derivative_control
++    vec2 side = 0.5 - mod(floor(fragmentUV / texelSize), 2.0);
++    float row = value + side.x * dFdxFine(value);
++    float mean = row + side.y * dFdyFine(row);
++    return max(abs(dFdxFine(depth)), abs(dFdyFine(depth))) < 0.04 * abs(depth) ? mean : value;
++#else
++    return value;
++#endif
 +}
 +
  void main()
@@ -125,7 +145,7 @@
      vec3 centerPosition = ReconstructViewPosition(fragmentUV, centerDepth);
 +    if (ssaoDistance > 0.0)
 +    {
-+        color = vec4(source.rgb * ContactShade(fragmentUV, centerDepth, centerPosition), source.a);
++        color = vec4(source.rgb * BlockMean(ContactShade(fragmentUV, centerDepth, centerPosition), centerPosition.z), source.a);
 +        return;
 +    }
      float occlusion = 0.0;
