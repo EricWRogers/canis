@@ -5891,6 +5891,7 @@ namespace Canis
                     Material& material = _entity.GetComponent<Material>();
                     YAML::Node comp;
                     comp["color"] = material.color;
+                    if (material.skin != Vector4(0.0f)) comp["skin"] = material.skin;
 
                     if (material.materialId > -1)
                     {
@@ -5950,6 +5951,7 @@ namespace Canis
                 {
                     auto &material = *_entity.AddComponent<Material>();
                     material.color = comp["color"].as<Vector4>(Color(1.0f));
+                    material.skin = glm::clamp(comp["skin"].as<Vector4>(Vector4(0.0f)), Vector4(0.0f), Vector4(1.0f));
 
                     std::string path = "";
                     if (auto materialAsset = comp["MaterialAsset"])

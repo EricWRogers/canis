@@ -329,7 +329,11 @@ fn mappedNormal(v:Vertex,uvOverride:vec2f)->vec3f {
     let bit = cross(n,tangent)*select(1.,-1.,dot(cross(n,tangent),bitangent)<0.);
     return normalize(mat3x3f(tangent,bit,n)*vec3f(sampled.xy*v.glow.w,sampled.z));
 }
+)WGSL"
+#include "Tissue.wgsl.inl"
+R"WGSL(
 fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f {
+    if (skin.x > 0.) { return skinContribution(n,view,dir,base); }
     let diffuse = max(dot(n,dir),0.)*(1.-.4*params.x);
     let shine = pow(max(dot(n,normalize(view+dir)),0.),32.);
     return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
@@ -348,7 +352,14 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,uvOverride).rgb,vec3f(2.2));
     // Painted terrain uses the six material slots for weights and four
     // independently filtered layer textures. The fourth weight is not opacity.
-    if (v.object.w < -.5) {
+    if (v.object.w < -10.) {
+        let packed = u32(round(-v.object.w))-16u;
+        skin = vec4f(f32(packed&15u),f32((packed>>4u)&15u),f32((packed>>8u)&15u),f32((packed>>12u)&15u))/15.;
+        skinFilm = select(n,normalize(v.normal),dot(v.normal,v.normal)>.000001);
+        // The factor and the paint on the points are linear in glTF, and skin shows any error in them.
+        base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
+        base = pow(base,vec3f(1.+.22*skin.w));
+    } else if (v.object.w < -.5) {
         let uv = uvOverride;
         let a = textureSample(normalMap,normalSampler,uv).rgb;
         let b = textureSample(specularMap,specularSampler,uv).rgb;
@@ -400,14 +411,16 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
         // Test both lobes. A surface facing away from the sun can still have a highlight.
         let direct = contribution(n,view,sun,params,base)*camera.sun.xyz;
         if (any(direct != vec3f(0))) {
-            lit += direct*filteredSun(v.world,dot(n,sun),farUV,nearUV,farSlope,nearSlope);
+            let seen = filteredSun(v.world,dot(n,sun),farUV,nearUV,farSlope,nearSlope);
+            if (skin.x > 0.) { lit += direct*tissueShadow(seen,tissueReach(base,skin.x)); }
+            else { lit += direct*seen; }
         }
     }
     if (!canisSunOnly) {
         lit += localLighting(v,n,view,base,params,true);
         lit += CanisProbeLighting(v.world,n,view,base,params.x,mix(vec3f(.04*params.y),base,params.z),1.-params.z)*ao;
     }
-    let alpha = v.alpha*select(texel.a,1.,v.object.w < -.5);
+    let alpha = v.alpha*select(texel.a,1.,v.object.w < -.5 && v.object.w > -10.);
 
     if (camera.viewport.w > 0.) { return vec4f(lit,alpha); }
     let mapped = saturate((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14));

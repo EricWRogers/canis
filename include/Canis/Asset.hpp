@@ -670,6 +670,7 @@ namespace Canis
             bool dynamicVertices = false;
             bool bakedLighting = false;
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
+            bool skin = false; // living skin, by the name of its material
             i32 normalTextureId = -1, emissionTextureId = -1;
             Vector3 emissionFactor{0};
         };
@@ -726,6 +727,7 @@ namespace Canis
             bool dynamicVertices = false;
             bool bakedLighting = false;
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
+            bool skin = false; // living skin, by the name of its material
             i32 normalTextureId = -1, emissionTextureId = -1;
             Vector3 emissionFactor{0};
         };

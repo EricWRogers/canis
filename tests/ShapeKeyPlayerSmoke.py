@@ -36,7 +36,7 @@ Entities:
     Tag: ""
     Active: true
     Canis::Transform: {{active: true, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], parent: 0, children: []}}
-    Canis::Material: {{color: [1, 1, 1, 1]}}
+    Canis::Material: {{color: [1, 1, 1, 1], skin: {skin}}}
     Canis::Model: {{color: [1, 1, 1, 1], castShadow: true, ModelAsset: {{path: "{model}"}}}}
     Canis::ModelAnimation: {{playAnimation: true, loop: true, animationSpeed: 1, animationTime: 0, animationIndex: 0}}
 """
@@ -105,6 +105,7 @@ def main():
     parser.add_argument("models", type=Path, nargs="+")
     parser.add_argument("--eye", default="[0.15, 0.95, 2.6]")
     parser.add_argument("--turn", default="[0, 0, 0]")
+    parser.add_argument("--skin", default="[0, 0, 0, 0]", help="Depth, pores, oil and water of the skin, 0 to 1")
     parser.add_argument("--captures", type=int, default=4)
     parser.add_argument("--step", type=int, default=25, help="Frames between pictures")
     parser.add_argument("--limit", type=float, default=2, help="Percent of the figure's pixels that may differ")
@@ -120,7 +121,7 @@ def main():
         scene = project / "assets/scenes" / (name + ".scene")
         made = [model, scene, Path(str(model) + ".meta"), Path(str(scene) + ".meta")]
         model.write_bytes(prepared(source.read_bytes()))
-        scene.write_text(SCENE.format(eye=args.eye, turn=args.turn, model="assets/" + model.name))
+        scene.write_text(SCENE.format(skin=args.skin, eye=args.eye, turn=args.turn, model="assets/" + model.name))
         try:
             shots = {}
             for renderer in ("opengl", "webgpu"):

@@ -520,6 +520,18 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                     program = -1;
                                     ++painted;
                                 }
+                                const int slot = part.materialSlot;
+                                const bool replaced = material && slot >= 0 && size_t(slot) < material->materialIds.size() &&
+                                                      material->materialIds[slot] >= 0;
+                                if (!program && part.skin && !replaced && material && material->skin.x > 0)
+                                {
+                                    // Four settings of four bits, below every other meaning of a program.
+                                    int packed = 0;
+                                    for (int k = 0; k < 4; ++k)
+                                        packed |= int(std::clamp(material->skin[k], 0.f, 1.f) * 15 + .5f) << (4 * k);
+                                    program = -float(16 + packed);
+                                    if (images[1]) normalScale = surface ? surface->normalScale : 1.f;
+                                }
                                 blend |= !program && images[0] && images[0]->translucent;
                                 if (!program && images[1]) normalScale = surface ? surface->normalScale : 1.f;
                                 emission = part.emissionFactor;

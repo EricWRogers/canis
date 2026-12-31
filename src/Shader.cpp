@@ -4,6 +4,7 @@
 #include <Canis/SkinningGLSL.hpp>
 #include <Canis/DirectLightingGLSL.hpp>
 #include <Canis/ShadowSamplingGLSL.hpp>
+#include <Canis/TissueLighting.hpp>
 #include <Canis/Shader.hpp>
 #include <Canis/Debug.hpp>
 #include <Canis/DistanceHaze.hpp>
@@ -204,6 +205,9 @@ namespace Canis
         const std::string directMarker="[CANIS DIRECT LIGHTING]";
         if(auto at=expandedFragment.find(directMarker);at!=std::string::npos)
             expandedFragment.replace(at,directMarker.size(),DirectLightingGLSL);
+        const std::string skinLight = "[CANIS SKIN LIGHTING]";
+        if (const auto at = expandedFragment.find(skinLight); at != std::string::npos)
+            expandedFragment.replace(at, skinLight.size(), std::string(TissueLightingGLSL) + TissueSurfaceGLSL);
         const std::string shadowMarker = "[CANIS SHADOW SAMPLING]";
         if (const auto at = expandedFragment.find(shadowMarker); at != std::string::npos)
             expandedFragment.replace(at, shadowMarker.size(), ShadowSamplingGLSL);

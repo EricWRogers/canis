@@ -1099,6 +1099,9 @@ namespace Canis
         i32 materialId = -1;
         std::vector<i32> materialIds = {};
         Color color = Color(1.0f);
+        // Light in living skin: depth, pores, oil and water, each 0 to 1. A depth of 0 keeps the plain material.
+        // Only surfaces that the model names human_skin, human_face or human_lips use it. A game can wet a swimmer.
+        Vector4 skin = Vector4(0.0f);
         MaterialFields materialFields = {};
     };
 

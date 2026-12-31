@@ -2643,6 +2643,11 @@ namespace Canis
                 outputPrimitive.nodeIndex = static_cast<i32>(nodeIndex);
                 outputPrimitive.skinIndex = node.skin;
                 outputPrimitive.materialSlot = getMaterialSlot(primitive.material);
+                if (outputPrimitive.materialSlot >= 0)
+                {
+                    const auto &surface = m_materialSlotNames[size_t(outputPrimitive.materialSlot)];
+                    outputPrimitive.skin = surface == "human_skin" || surface == "human_lips" || surface.starts_with("human_face");
+                }
                 if (primitive.material >= 0 && primitive.material < static_cast<int>(gltfModel.materials.size()))
                 {
                     const std::vector<double>& factor =
@@ -2939,6 +2944,7 @@ namespace Canis
             primitive.bakedLighting = buildPrimitive.bakedLighting;
             primitive.lightingScenarios = buildPrimitive.lightingScenarios;
             std::erase_if(primitive.lightingScenarios,[&](const auto& channel) { return channel.second.size()!=primitive.bindVertices.size(); });
+            primitive.skin = buildPrimitive.skin;
             primitive.normalTextureId = buildPrimitive.normalTextureId;
             primitive.emissionTextureId = buildPrimitive.emissionTextureId;
             primitive.emissionFactor = buildPrimitive.emissionFactor;
@@ -3003,6 +3009,7 @@ namespace Canis
             primitive.baseColor = source.baseColor;
             primitive.bakedLighting = source.bakedLighting;
             primitive.lightingScenarios = source.lightingScenarios;
+            primitive.skin = source.skin;
             primitive.normalTextureId = source.normalTextureId;
             primitive.emissionTextureId = source.emissionTextureId;
             primitive.emissionFactor = source.emissionFactor;
@@ -4118,6 +4125,7 @@ namespace Canis
                 (boundSkin == primitive.skinIndex || BindSkinPalette(_shader, *pose, primitive.skinIndex));
             if (gpuSkinned) boundSkin = primitive.skinIndex;
             _shader.SetBool("canisUseSkinning", gpuSkinned);
+            _shader.SetBool("canisSkinSurface", primitive.skin && !slotMaterial);
             const auto* shape = primitive.shapes && pose ? PoseShapes(*pose,primitiveIndex).get() : nullptr;
             if (shape && (primitive.hasSkinning ? gpuSkinned : _shader.SupportsGpuSkinning()))
                 vertexArray=ShapeVertexArray(*pose,primitiveIndex,*shape);

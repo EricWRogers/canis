@@ -2479,7 +2479,7 @@ void main()
                 !AssetManager::GetModel(RenderModelId(entry.entityHandle,modelRenderer))->HasDeformingGeometry() &&
                 usesInstancedModelShader &&
                 _registry.try_get<ModelAnimation>(entry.entityHandle) == nullptr &&
-                (material == nullptr || (material->materialIds.empty() && !HasMaterialFields(material->materialFields))) &&
+                (material == nullptr || (material->skin.x <= 0.0f && material->materialIds.empty() && !HasMaterialFields(material->materialFields))) &&
                 (materialAsset == nullptr || graph || !HasMaterialFields(materialAsset->materialFields));
 
             if (!canBatch)
@@ -2882,6 +2882,8 @@ void main()
             currentShader->SetFloat("roughnessValue", roughnessValue);
             currentShader->SetFloat("metallicValue", metallicValue);
             currentShader->SetBool("weatherSurface", modelRenderer.weatherSurface);
+            // In steps of a fifteenth, as WebGPU packs it.
+            currentShader->SetVec4("canisSkin", material ? glm::round(glm::clamp(material->skin, 0.0f, 1.0f) * 15.0f) / 15.0f : Vector4(0.0f));
             currentShader->SetVec4("emissionColor", emissionColor);
             currentShader->SetFloat("emissionIntensity", emissionIntensity);
 
@@ -3053,6 +3055,7 @@ void main()
             currentShader->SetFloat("metallicValue", metallicValue);
             currentShader->SetBool("canisTerrain", false);
             currentShader->SetBool("weatherSurface", _batch.key.weatherSurface);
+            currentShader->SetVec4("canisSkin", Vector4(0.0f));
             currentShader->SetVec4("emissionColor", emissionColor);
             currentShader->SetFloat("emissionIntensity", emissionIntensity);
 
