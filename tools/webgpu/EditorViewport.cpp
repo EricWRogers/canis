@@ -408,10 +408,12 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
         let wet = saturate(camera.weather.x)*exposure;
         n = normalize(mix(n,up,wet*.65));
         params.x = mix(max(params.x,camera.weather.y),camera.weather.z,wet);
+        if (partRough > 0.) { partRough = mix(max(partRough,camera.weather.y),camera.weather.z,wet); }
         base *= 1.-camera.weather.w*wet;
     }
     let below = select(camera.ground.xyz*(.5-.5*n.y), vec3f(0), baked);
     var lit = base*(indirect+below)*ao + emission;
+    if (skin.x > 0.) { lit += (indirect+below)*ao*skinSheen(skinFilm,view); }
     if (directVisible(camera.sun.w, baked)) {
         // Test both lobes. A surface facing away from the sun can still have a highlight.
         let direct = contribution(n,view,sun,params,base)*camera.sun.xyz;

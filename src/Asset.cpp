@@ -1296,6 +1296,7 @@ namespace Canis
             pass.ssaoRadius = settingsNode["ssaoRadius"].as<float>(pass.ssaoRadius);
             pass.ssaoBias = settingsNode["ssaoBias"].as<float>(pass.ssaoBias);
             pass.ssaoStrength = settingsNode["ssaoStrength"].as<float>(pass.ssaoStrength);
+            pass.ssaoDistance = settingsNode["ssaoDistance"].as<float>(pass.ssaoDistance);
             pass.fogClearDistance = std::max(0.0f, settingsNode["fogClearDistance"].as<float>(pass.fogClearDistance));
             pass.fogDensity = std::max(0.0f, settingsNode["fogDensity"].as<float>(pass.fogDensity));
             pass.fogHeight = settingsNode["fogHeight"].as<float>(pass.fogHeight);

@@ -57,10 +57,40 @@ const offsets = array<vec2f,8>(vec2f(1,0),vec2f(-1,0),vec2f(0,1),vec2f(0,-1),
     return vec4f(saturate(sampleAt(uv).rgb + sum/total*settings.bloom.y),1.);
 }
 
+// Soft shade where surfaces meet, with a reach in metres. The twin of ContactShade in postprocess_ssao.fs.
+fn slopeAt(uv: vec2f, center: vec3f, step: vec2f) -> vec3f {
+    let a = viewAt(uv+step,depthAt(uv+step),.00001)-center;
+    let b = center-viewAt(uv-step,depthAt(uv-step),.00001);
+    return select(b,a,abs(a.z)<abs(b.z));
+}
+fn contactShade(uv: vec2f, center: vec3f, p: vec4f) -> f32 {
+    if (depthAt(uv) >= .99999) { return 1.; }
+    let t = texel();
+    let dx = slopeAt(uv,center,vec2f(t.x,0.));
+    let dy = slopeAt(uv,center,vec2f(0.,-t.y));
+    let normal = normalize(cross(dx,dy));
+    let pixel = abs(viewAt(uv+vec2f(t.x,0.),depthAt(uv),.00001).x-center.x);
+    let reach = min(p.w/max(pixel,.00001),96.);
+    if (reach < 1.5) { return 1.; }
+    // Each pixel turns the pattern a little, or outlines nearby would show as ghosts. Rows count from below, as in OpenGL.
+    let at = floor(vec2f(uv.x,1.-uv.y)/t);
+    let turn = fract(52.9829189*fract(dot(at,vec2f(.06711056,.00583715))));
+    var sum = 0.;
+    for(var i=0u; i<28u; i++) {
+        let angle = f32(i)*2.3999632+turn*6.2831853;
+        let q = uv+vec2f(cos(angle),-sin(angle))*sqrt((f32(i)+turn)/28.)*reach*t;
+        let v = viewAt(q,depthAt(q),.00001)-center;
+        let d = length(v);
+        sum += max(0.,dot(v,normal)/max(d,.0001)-.12)*saturate(1.-d*d/(p.w*p.w));
+    }
+    return saturate(1.-sum*p.z/14.);
+}
+
 @fragment fn ssao(@location(0) uv: vec2f) -> @location(0) vec4f {
     let src = sampleAt(uv);
     let p = settings.occlusion;
     let center = viewAt(uv,depthAt(uv),.00001);
+    if (p.w > 0.) { return vec4f(src.rgb*contactShade(uv,center,p),src.a); }
     var sum = 0.;
     for(var i=0u; i<8u; i++) {
         let q = uv + offsets[i]*texel()*p.x;

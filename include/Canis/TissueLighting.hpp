@@ -56,6 +56,10 @@ vec3 CanisSkinContribution(vec3 n,vec3 film,vec3 view,vec3 dir,vec3 base){
     return base*.8*CanisTissueOnset(x,CanisTissueReach(base,canisSkin.x))+
         vec3(CanisTissueShine(n,film,dir,view,.55,.012*canisSkin.y*canisSkin.y,canisSkin.yzw));
 }
+// Sky and ground mirrored softly in skin. Without it the shaded side shows nothing but pigment and turns orange.
+vec3 CanisSkinSheen(vec3 n,vec3 view){
+    return vec3(.045+(.10+.14*canisSkin.z+.2*canisSkin.w)*pow(1.-clamp(dot(n,view),0.,1.),4.));
+}
 uniform bool canisPersonPart;  // cloth, hair or eyes: the green of roughnessMap is the model's own roughness
 vec3 CanisPartContribution(vec3 n,vec3 view,vec3 dir,vec3 base,float rough){
     vec3 h=normalize(dir+view);

@@ -13782,6 +13782,7 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
                 drawPassFloat("radius", "ssaoRadius", 0.85f, 0.01f, 0.0f, 8.0f, "%.2f");
                 drawPassFloat("bias", "ssaoBias", 0.025f, 0.001f, 0.0f, 1.0f, "%.4f");
                 drawPassFloat("strength", "ssaoStrength", 1.25f, 0.01f, 0.0f, 8.0f, "%.2f");
+                drawPassFloat("distance (m)", "ssaoDistance", 0.0f, 0.01f, 0.0f, 4.0f, "%.2f");
             }
 
             if (ImGui::BeginPopupContextItem("postprocess_pass_ctx"))

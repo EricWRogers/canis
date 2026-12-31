@@ -86,6 +86,7 @@ namespace Canis
         float ssaoRadius = 0.85f;
         float ssaoBias = 0.025f;
         float ssaoStrength = 1.25f;
+        float ssaoDistance = 0.0f; // metres. Above 0, soft shade where things meet, in place of the radius in pixels
         float fogClearDistance = 72.0f;
         float fogDensity = 0.009f;
         float fogHeight = 12.0f;

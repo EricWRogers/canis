@@ -430,8 +430,10 @@ roughness map of the model. All zero is the plain material. In OpenGL the projec
 change in `model3d-skin.patch`.
 
 `GroundLight: [r, g, b]` in a scene's `Environment` is the light that sunlit sand, water or paving throws back up. It reaches
-surfaces that face down, and needs the same patch in OpenGL. The SSAO pass of the post process chain gives the contact shadow
-where a body rests on something.
+surfaces that face down, and needs the same patch in OpenGL. For the contact shadow where a body rests on something, set
+`ssaoDistance` in the settings of the SSAO pass: its reach in metres, about 0.16 for people. At 0 the pass keeps its older look,
+with `ssaoRadius` in pixels. In OpenGL this needs the change to `postprocess_ssao.fs` in the same patch. A skin depth below
+0.034 counts as none.
 
 ### Animated Ragdolls
 

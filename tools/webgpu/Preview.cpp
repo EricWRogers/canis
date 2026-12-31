@@ -194,7 +194,7 @@ void Preview::postProcess(const PostProcessAsset *asset)
                     {effect,
                      {{pass.exposure, pass.contrast, pass.saturation},
                       {pass.bloomThreshold, pass.bloomIntensity},
-                      {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength},
+                      {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength, pass.ssaoDistance},
                       {pass.fogClearDistance, pass.fogDensity, pass.fogHeight, pass.fogHeightFalloff},
                       {pass.fogColor.r, pass.fogColor.g, pass.fogColor.b, pass.fogMaxOpacity},
                       {pass.blurStartDistance, pass.blurEndDistance, pass.distanceBlurRadius,

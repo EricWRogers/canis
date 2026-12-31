@@ -37,12 +37,15 @@
  
      if (weatherSurface && weatherWetnessEnabled)
      {
-@@ -175,14 +191,17 @@
+@@ -175,14 +191,20 @@
  
      vec3 ambientLinear = clamp(ambientLightColor, vec3(0.0), vec3(1.0)) * max(ambientLightIntensity, 0.0);
      bool baked = useBakedVertexLighting && !disableBakedLighting;
 -    vec3 litColor = albedoLinear * (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear);
 +    vec3 litColor = albedoLinear * (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear + CanisGroundLight(n));
++
++    if (skin)
++        litColor += (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear + CanisGroundLight(n)) * CanisSkinSheen(film, viewDir);
  
      if (useDirectionalLight && CanisDirectLightVisible(directionalLightMode, baked))
      {
@@ -58,7 +61,7 @@
      }
  
      for (int i = 0; i < pointLightCount && i < CANIS_MAX_POINT_LIGHTS; ++i)
-@@ -201,7 +220,9 @@
+@@ -201,7 +223,9 @@
          if (attenuation <= 0.0) continue;
          attenuation *= CanisLightAttenuation(i, toLight, baked);
          vec3 lightColor = pointLightColors[i] * pointLightIntensities[i];
@@ -69,3 +72,62 @@
      }
  
      litColor += CanisProbeLighting(fragmentWorldPos,n,viewDir,albedoLinear,roughness,
+--- a/project/assets/shaders/postprocess_ssao.fs
++++ b/project/assets/shaders/postprocess_ssao.fs
+@@ -9,6 +9,7 @@
+ uniform float ssaoRadius;
+ uniform float ssaoBias;
+ uniform float ssaoStrength;
++uniform float ssaoDistance;
+ 
+ out vec4 color;
+ 
+@@ -19,11 +20,48 @@
+     return view.xyz / max(view.w, 0.00001);
+ }
+ 
++// Soft shade where surfaces meet, with a reach in metres. The twin of contactShade in the engine's PostProcess.wgsl.
++vec3 SlopeAt(vec2 uv, vec3 center, vec2 move)
++{
++    vec3 a = ReconstructViewPosition(uv + move, texture(sceneDepthTexture, uv + move).r) - center;
++    vec3 b = center - ReconstructViewPosition(uv - move, texture(sceneDepthTexture, uv - move).r);
++    return abs(a.z) < abs(b.z) ? a : b;
++}
++
++float ContactShade(vec2 uv, float depth, vec3 center)
++{
++    if (depth >= 0.99999)
++        return 1.0;
++    vec3 normal = normalize(cross(SlopeAt(uv, center, vec2(texelSize.x, 0.0)), SlopeAt(uv, center, vec2(0.0, texelSize.y))));
++    float pixel = abs(ReconstructViewPosition(uv + vec2(texelSize.x, 0.0), depth).x - center.x);
++    float reach = min(ssaoDistance / max(pixel, 0.00001), 96.0);
++    if (reach < 1.5)
++        return 1.0;
++    // Each pixel turns the pattern a little, or outlines nearby would show as ghosts.
++    vec2 at = floor(uv / texelSize);
++    float turn = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
++    float sum = 0.0;
++    for (int i = 0; i < 28; ++i)
++    {
++        float angle = float(i) * 2.3999632 + turn * 6.2831853;
++        vec2 q = uv + vec2(cos(angle), sin(angle)) * sqrt((float(i) + turn) / 28.0) * reach * texelSize;
++        vec3 v = ReconstructViewPosition(q, texture(sceneDepthTexture, q).r) - center;
++        float d = length(v);
++        sum += max(0.0, dot(v, normal) / max(d, 0.0001) - 0.12) * clamp(1.0 - d * d / (ssaoDistance * ssaoDistance), 0.0, 1.0);
++    }
++    return clamp(1.0 - sum * ssaoStrength / 14.0, 0.0, 1.0);
++}
++
+ void main()
+ {
+     vec4 source = texture(inputTexture, fragmentUV);
+     float centerDepth = texture(sceneDepthTexture, fragmentUV).r;
+     vec3 centerPosition = ReconstructViewPosition(fragmentUV, centerDepth);
++    if (ssaoDistance > 0.0)
++    {
++        color = vec4(source.rgb * ContactShade(fragmentUV, centerDepth, centerPosition), source.a);
++        return;
++    }
+     float occlusion = 0.0;
+     int sampleCount = 0;
+ 

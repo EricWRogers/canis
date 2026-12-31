@@ -317,6 +317,7 @@ namespace Canis
                     shader->SetFloat("ssaoRadius", pass.ssaoRadius);
                     shader->SetFloat("ssaoBias", pass.ssaoBias);
                     shader->SetFloat("ssaoStrength", pass.ssaoStrength);
+                    shader->SetFloat("ssaoDistance", pass.ssaoDistance);
                     shader->SetFloat("fogClearDistance", pass.fogClearDistance);
                     shader->SetFloat("fogDensity", pass.fogDensity);
                     shader->SetFloat("fogHeight", pass.fogHeight);

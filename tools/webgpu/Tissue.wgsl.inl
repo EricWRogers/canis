@@ -36,6 +36,9 @@ fn skinContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
     return base*.8*tissueOnset(x,tissueReach(base,skin.x))+
         vec3f(tissueShine(n,skinFilm,dir,view,.55,.012*skin.y*skin.y,skin.yzw));
 }
+fn skinSheen(n:vec3f,view:vec3f)->vec3f {
+    return vec3f(.045+(.10+.14*skin.z+.2*skin.w)*pow(1.-saturate(dot(n,view)),4.));
+}
 // Set for the cloth, hair and eyes of a person: the model's own roughness.
 var<private> partRough:f32;
 fn partContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {

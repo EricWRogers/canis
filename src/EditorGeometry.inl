@@ -263,7 +263,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     }
                     stage.settings = {{pass.exposure, pass.contrast, pass.saturation},
                                       {pass.bloomThreshold, pass.bloomIntensity},
-                                      {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength},
+                                      {pass.ssaoRadius, pass.ssaoBias, pass.ssaoStrength, pass.ssaoDistance},
                                       {pass.fogClearDistance, pass.fogDensity, pass.fogHeight, pass.fogHeightFalloff},
                                       {pass.fogColor.r, pass.fogColor.g, pass.fogColor.b, pass.fogMaxOpacity},
                                       {pass.blurStartDistance, pass.blurEndDistance, pass.distanceBlurRadius, pass.distanceBlurStrength}};
@@ -475,11 +475,13 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             Vector3 emission(0);
                             if (materials)
                             {
+                                // Depth is kept in sixteenths, as in OpenGL. Below half a step it is plain in both.
+                                const bool living = material && int(std::clamp(material->skin.x, 0.f, 1.f) * 15 + .5f) > 0;
                                 int maps[] = {
                                     surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
                                     surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
                                     surface ? surface->specularId : -1,
-                                    surface ? surface->roughnessId : material && material->skin.x > 0 ? part.roughnessTextureId : -1,
+                                    surface ? surface->roughnessId : living ? part.roughnessTextureId : -1,
                                     surface ? surface->metallicId : -1,
                                     surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
                                 };
@@ -528,7 +530,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                 const int slot = part.materialSlot;
                                 const bool replaced = material && slot >= 0 && size_t(slot) < material->materialIds.size() &&
                                                       material->materialIds[slot] >= 0;
-                                if (!program && part.skin && !replaced && material && material->skin.x > 0)
+                                if (!program && part.skin && !replaced && living)
                                 {
                                     // Four settings of four bits, below every other meaning of a program.
                                     int packed = 0;
