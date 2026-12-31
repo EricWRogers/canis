@@ -36,4 +36,10 @@ fn skinContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
     return base*.8*tissueOnset(x,tissueReach(base,skin.x))+
         vec3f(tissueShine(n,skinFilm,dir,view,.55,.012*skin.y*skin.y,skin.yzw));
 }
+// Set for the cloth, hair and eyes of a person: the model's own roughness.
+var<private> partRough:f32;
+fn partContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
+    let h=normalize(dir+view); let nl=max(dot(n,dir),0.);
+    return base*.8*nl+vec3f(tissueLobe(nl,max(dot(n,view),.001),max(dot(n,h),0.),dot(h,view),max(partRough,.2),.04));
+}
 )WGSL"

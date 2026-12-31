@@ -953,6 +953,24 @@ namespace Canis
             record.lodLevel=0;
             auto* group=registry.try_get<LODGroup>(handle);
             if(group){group->activeLevel=0;group->projectedHeight=0;}
+            if (candidate.asset->HasDetails())
+                if (const auto* pose=RenderPose(registry.try_get<ModelAnimation>(handle),model,*candidate.asset))
+                {
+                    // A figure keeps its model, pose and shape. Only its triangle lists get shorter.
+                    float error=0;
+                    Vector3 low,high;
+                    if (enabled && !m_capturingProbe && (!group || (group->enabled && group->forcedLevel!=0)) &&
+                        candidate.asset->GetLocalBounds(low,high,model.nodeIndex,model.applyNodeTransform))
+                    {
+                        const auto& matrix=RenderMatrix(handle,registry.get<Transform>(handle));
+                        const float pixels=float(window->GetScreenHeight());
+                        error=ProjectedDetailError(low,high,matrix,view,projection,pixels);
+                        if(m_stereoFrame)for(int eye=0;eye<2;++eye)
+                            error=std::min(error,ProjectedDetailError(low,high,matrix,m_stereoViews[eye],m_stereoProjections[eye],pixels));
+                        if(group)error/=std::clamp(group->bias,.01f,100.f);
+                    }
+                    candidate.asset->UseDetail(*pose,error);
+                }
             if (!group || !group->enabled || !enabled || m_capturingProbe || model.nodeIndex>=0 || candidate.asset->HasDeformingGeometry() || registry.try_get<ModelAnimation>(handle)) continue;
             if(auto* material=registry.try_get<Material>(handle)) {
                 if(!material->materialIds.empty())continue;
@@ -1594,7 +1612,11 @@ void main()
                 Color(1.0f),
                 nullptr,
                 modelRenderer.nodeIndex,
-                modelRenderer.applyNodeTransform);
+                modelRenderer.applyNodeTransform,
+                nullptr,
+                nullptr,
+                nullptr,
+                ModelAsset::ShadowDetail);
         }
 
         for (const auto& [key,matrices]:shadowBatches)
@@ -2342,6 +2364,7 @@ void main()
                 currentShader->SetVec3("ambientLightColor", ambientLight.r, ambientLight.g, ambientLight.b);
                 currentShader->SetFloat("ambientLightIntensity", lighting.from && lighting.to ?
                     1.f : scene->GetEnvironmentAmbientLightIntensity());
+                currentShader->SetVec3("canisGroundLight", scene->GetEnvironmentGroundLight());
 
                 currentShader->SetBool("canisDirectCapture", m_capturingProbe);
                 currentShader->SetInt("directionalLightMode", directionalLight.mode);

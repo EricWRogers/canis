@@ -95,6 +95,14 @@ static void WriteFixture(const std::filesystem::path &path, bool keys)
     const int joint = f.Floats(joints, "VEC4", 4), weight = f.Floats(weights, "VEC4", 4);
     const int index = f.Accessor("{\"bufferView\":" + std::to_string(f.View(indices.data(), indices.size() * 4)) +
                                  ",\"componentType\":5125,\"count\":" + std::to_string(indices.size()) + ",\"type\":\"SCALAR\"}");
+    // Seen from further away: two triangles, then one in a corner, then nothing.
+    const auto list = [&](const std::vector<uint32_t> &v) {
+        return std::to_string(f.Accessor("{\"bufferView\":" + std::to_string(f.View(v.data(), v.size() * 4)) +
+                                         ",\"componentType\":5125,\"count\":" + std::to_string(v.size()) + ",\"type\":\"SCALAR\"}"));
+    };
+    const std::string details = ",\"extras\":{\"canisDetails\":[{\"error\":0.01,\"indices\":" +
+        list({0, Side - 1, Points - Side, Side - 1, Points - 1, Points - Side}) + "},{\"error\":0.05,\"indices\":" + list({0, 1, Side}) +
+        "},{\"error\":0.2}]}";
     std::string targets, weightText, names;
     if (keys)
     {
@@ -127,7 +135,7 @@ static void WriteFixture(const std::filesystem::path &path, bool keys)
     clip("bend", "\"output\":" + std::to_string(bend), 1, "rotation");
     const std::string mesh = "{\"primitives\":[{\"attributes\":{\"POSITION\":" + std::to_string(position) + ",\"NORMAL\":" + std::to_string(normal) +
         ",\"TEXCOORD_0\":" + std::to_string(uv);
-    const std::string rest = "},\"indices\":" + std::to_string(index) + targets + "}]" + weightText + names + "}";
+    const std::string rest = "},\"indices\":" + std::to_string(index) + targets + (keys ? details : "") + "}]" + weightText + names + "}";
     std::ofstream file(path);
     file << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,2,3]}],"
          << "\"nodes\":[{\"name\":\"Root\",\"children\":[1]},{\"name\":\"Tip\"},{\"name\":\"Sheet\",\"mesh\":0,\"skin\":0},"
@@ -308,6 +316,78 @@ static void Pictures(ModelAsset &model, ModelAsset &plain)
     Check(glGetError() == GL_NO_ERROR, "Shape keys caused an OpenGL error");
 }
 
+static void Details(ModelAsset &model, ModelAsset &plain)
+{
+    const auto &part = model.BindPrimitives()[0];
+    Check(model.HasDetails() && part.details.size() == 3 && !plain.HasDetails(), "Lists for a distance");
+    Check(part.indices.size() == (Side - 1) * (Side - 1) * 6 && part.detailIndices.size() == 9, "They stay apart from the full list");
+    Check(part.details[1].first == part.indices.size() + 6 && part.details[1].vertices == Side + 1, "Their place in the buffer");
+    ModelAsset::Pose3D pose;
+    model.UpdateAnimation(pose, 0, 1);
+    Check(!ModelAsset::PoseDetail(&pose, part) && !ModelAsset::PoseDetail(nullptr, part), "A new pose has full detail");
+    const auto full = model.PoseShapes(pose, 0);
+    model.UseDetail(pose, .02f);
+    Check(ModelAsset::PoseDetail(&pose, part) == &part.details[0], "The coarsest list within the error");
+    Check(ModelAsset::PoseDetail(&pose, part, 3) == &part.details[1], "A shadow may use a coarser one");
+    model.UseDetail(pose, .021f);
+    Near(pose.detailError, .02f, "A small step away changes nothing");
+    model.UseDetail(pose, .019f);
+    Near(pose.detailError, .019f, "A step closer counts at once");
+    Check(model.PoseShapes(pose, 0) == full, "Held keys were added up again for another distance");
+    // The middle is .3 high, so .001 of the weight moves it by a third of a millimetre. .1 is a change to see.
+    model.SetShapeKey(pose, "lift", .999f);
+    Check(model.PoseShapes(pose, 0) == full, "A change far below a pixel was sent");
+    model.SetShapeKey(pose, "lift", .9f);
+    const auto moved = model.PoseShapes(pose, 0);
+    Check(moved != full, "A change that shows was dropped");
+    model.UseDetail(pose, .06f);
+    model.SetShapeKey(pose, "lift", .3f);
+    const auto few = model.PoseShapes(pose, 0);
+    Check(!few || few->first + few->offsets.size() <= Side + 1, "Points of no triangle were added up");
+    std::vector<ModelAsset::PrimitiveBuild3D> parts;
+    ModelAsset::Pose3D near;
+    model.UpdateAnimation(near, 0, 1);
+    model.SetShapeKey(near, "lift", .3f);
+    Check(model.ExportInspectionPrimitives(parts, &pose), "Picking geometry");
+    std::vector<ModelAsset::PrimitiveBuild3D> exact;
+    Check(model.ExportInspectionPrimitives(exact, &near), "Picking geometry");
+    Near(parts[0].vertices[Points / 2].position.z, exact[0].vertices[Points / 2].position.z, "Picking does not go by the view");
+    model.UseDetail(pose, 0);
+    const auto back = model.PoseShapes(pose, 0), reference = model.PoseShapes(near, 0);
+    Check(back->offsets.size() == reference->offsets.size() &&
+          !std::memcmp(back->offsets.data(), reference->offsets.data(), back->offsets.size() * sizeof(back->offsets[0])),
+          "Up close the shape is exact again");
+
+    // What is drawn. The sheet at rest is flat, so two triangles look the same.
+    glUseProgram(0); // the last shader is gone by now, and linking puts back whatever was in use
+    Shader shader;
+    shader.CompileSource("[OPENGL VERSION]\n[CANIS SKINNING]\nlayout(location=0)in vec3 p;layout(location=1)in vec3 normal;uniform mat4 M;"
+                         "void main(){vec3 v=p,n=normal;CanisSkin(v,n);gl_Position=vec4((M*vec4(v,1)).xy*1.5,0,1);}",
+                         "[OPENGL VERSION]\nout vec4 color;void main(){color=vec4(1);}", "detail");
+    shader.Link();
+    auto lit = [&](float error) {
+        ModelAsset::Pose3D rest;
+        model.ResetPose(rest);
+        model.SetShapeKey(rest, "wide", 0);
+        model.UseDetail(rest, error);
+        shader.Use();
+        glViewport(0, 0, 320, 240);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        model.Draw(shader, Matrix4(1), &rest, -1, Color(1), nullptr, 2);
+        std::vector<unsigned char> pixels(320 * 240 * 4);
+        glReadPixels(0, 0, 320, 240, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        size_t count = 0;
+        for (size_t i = 0; i < pixels.size(); i += 4) count += pixels[i] > 0;
+        return count;
+    };
+    const auto all = lit(0);
+    Check(all > 10000 && lit(.01f) == all, "Two triangles do not cover the sheet");
+    Check(lit(.05f) > 0 && lit(.05f) < all / 100, "The corner alone");
+    Check(lit(.3f) == 0, "Too small to see, and still drawn");
+    Check(glGetError() == GL_NO_ERROR, "Details caused an OpenGL error");
+}
+
 static void Component(const std::filesystem::path &path)
 {
     Scene scene;
@@ -357,12 +437,13 @@ try
     Storage(model);
     Bounds(model);
     Pictures(model, plain);
+    Details(model, plain);
     Component(root / "shapes.gltf");
     model.Free();
     plain.Free();
     for (const char *name : {"shapes.gltf", "shapes.bin", "plain.gltf", "plain.bin"}) std::filesystem::remove(root / name);
     std::filesystem::remove(root);
-    std::cout << "Shape keys passed: storage, curves, blending, bounds, picking, GPU and CPU pictures\n";
+    std::cout << "Shape keys passed: storage, curves, blending, bounds, picking, GPU and CPU pictures, distance detail\n";
     return 0;
 }
 catch (const std::exception &e)

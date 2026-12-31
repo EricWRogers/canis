@@ -401,6 +401,38 @@ Render metrics expose `skin_upload_bytes` and `skin_cache_hits`. Set
 Native GPU tests check separate-character pixel isolation, frozen reuse, copy edits,
 changed-pose uploads and model reload cleanup.
 
+### Shape keys
+
+A glTF model's morph targets are its shape keys. Clips animate them, and blends and layers mix them like bones. A script
+sets one with `animation.SetShapeKey("smile", .4f)` on `Canis::ModelAnimation`, for every mesh with a key of that name, and gives
+them back to the clip with `ClearShapeKeys()`. The active keys are added up once on the CPU when a weight changes, so a held
+shape costs nothing per frame. Models may have up to 128 keys.
+
+### Detail by distance for figures
+
+A skinned primitive may list shorter triangle lists over its own vertices in its extras:
+
+```json
+"canisDetails": [{"error": 0.001, "indices": 41}, {"error": 0.006, "indices": 42}, {"error": 0.04}]
+```
+
+`error` is how far the surface may be off, in metres, growing from entry to entry. An entry without indices draws nothing. The
+renderer takes the shortest list that stays within one pixel for this view, and within three for shadows. Skin weights, shape
+keys and pose stay the same, so one model serves every distance. From further away, a change of a shape key is only sent when
+it could show. A `Canis::LODGroup` changes the choice with its bias, and turns it off with level 0. `CANIS_DISABLE_LOD=1` turns
+it off everywhere. Canis Assets writes these lists.
+
+### Living skin
+
+`skin: [depth, pores, oil, water]` in `Canis::Material`, each 0 to 1, lights the parts of a model whose material is named
+`human_skin`, `human_lips` or `human_face...`. The other `human_...` parts, such as cloth, hair and eyes, then shine by the
+roughness map of the model. All zero is the plain material. In OpenGL the project's `model3d.fs` needs the
+change in `model3d-skin.patch`.
+
+`GroundLight: [r, g, b]` in a scene's `Environment` is the light that sunlit sand, water or paving throws back up. It reaches
+surfaces that face down, and needs the same patch in OpenGL. The SSAO pass of the post process chain gives the contact shadow
+where a body rests on something.
+
 ### Animated Ragdolls
 
 `Canis::Ragdoll` requires Transform, Model and ModelAnimation. Its `definitionPath`

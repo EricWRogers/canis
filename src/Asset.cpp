@@ -2332,7 +2332,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
-        m_shapeKeys.clear();
+        m_shapeKeys.clear(); m_hasDetails = false;
         m_animations.clear();
         m_materialSlotNames.clear();
         m_bindTranslations.clear();
@@ -2849,6 +2849,35 @@ namespace Canis
                 {
                     const tinygltf::Accessor &indexAccessor = gltfModel.accessors[primitive.indices];
                     ReadAccessorIndices(gltfModel, indexAccessor, outputPrimitive.indices);
+                    if (primitive.extras.IsObject() && primitive.extras.Has("canisDetails") && primitive.extras.Get("canisDetails").IsArray())
+                    {
+                        const auto &details = primitive.extras.Get("canisDetails");
+                        for (int k = 0; k < int(details.ArrayLen()); ++k)
+                        {
+                            const auto &source = details.Get(k);
+                            if (!source.IsObject() || !source.Get("error").IsNumber()) break;
+                            Primitive3D::Detail3D detail;
+                            detail.error = float(source.Get("error").GetNumberAsDouble());
+                            detail.first = u32(outputPrimitive.indices.size() + outputPrimitive.detailIndices.size());
+                            std::vector<unsigned int> list;
+                            // Without indices, the primitive is too small to see from there.
+                            if (source.Has("indices"))
+                            {
+                                const int at = source.Get("indices").IsInt() ? source.Get("indices").Get<int>() : -1;
+                                if (at < 0 || at >= int(gltfModel.accessors.size())) break;
+                                ReadAccessorIndices(gltfModel, gltfModel.accessors[at], list);
+                                if (list.empty() || list.size() % 3) break;
+                                detail.vertices = *std::max_element(list.begin(), list.end()) + 1;
+                                if (detail.vertices > vertexCount) break;
+                            }
+                            // Each must be coarser than the last, or picking one by its error would go wrong.
+                            if (!(detail.error > (outputPrimitive.details.empty() ? 0.f : outputPrimitive.details.back().error))) break;
+                            detail.count = u32(list.size());
+                            outputPrimitive.details.push_back(detail);
+                            outputPrimitive.detailIndices.insert(outputPrimitive.detailIndices.end(), list.begin(), list.end());
+                        }
+                        m_hasDetails |= !outputPrimitive.details.empty();
+                    }
                 }
                 else
                 {
@@ -2875,6 +2904,8 @@ namespace Canis
                     };
                     outputPrimitive.normalTextureId=loadMap(material.normalTexture.index);
                     outputPrimitive.emissionTextureId=loadMap(material.emissiveTexture.index);
+                    if (!outputPrimitive.skin && material.name.starts_with("human_"))
+                        outputPrimitive.roughnessTextureId = loadMap(material.pbrMetallicRoughness.metallicRoughnessTexture.index);
                     if(material.emissiveFactor.size()>=3)outputPrimitive.emissionFactor={material.emissiveFactor[0],material.emissiveFactor[1],material.emissiveFactor[2]};
                 }
                 if (!UploadPrimitive(outputPrimitive))
@@ -2916,7 +2947,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
-        m_shapeKeys.clear();
+        m_shapeKeys.clear(); m_hasDetails = false;
         m_animations.clear();
         m_materialSlotNames = _materialSlotNames;
         m_bindTranslations.clear();
@@ -2947,6 +2978,7 @@ namespace Canis
             primitive.skin = buildPrimitive.skin;
             primitive.normalTextureId = buildPrimitive.normalTextureId;
             primitive.emissionTextureId = buildPrimitive.emissionTextureId;
+            primitive.roughnessTextureId = buildPrimitive.roughnessTextureId;
             primitive.emissionFactor = buildPrimitive.emissionFactor;
 
             if (!UploadPrimitive(primitive))
@@ -3012,6 +3044,7 @@ namespace Canis
             primitive.skin = source.skin;
             primitive.normalTextureId = source.normalTextureId;
             primitive.emissionTextureId = source.emissionTextureId;
+            primitive.roughnessTextureId = source.roughnessTextureId;
             primitive.emissionFactor = source.emissionFactor;
             // Joint palettes include the mesh transform. Only rigid parts need
             // a node transform, including rigid attachments on an animated rig.
@@ -3337,11 +3370,14 @@ namespace Canis
             _primitive.dynamicVertices ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _primitive.ebo);
-        glBufferData(
-            GL_ELEMENT_ARRAY_BUFFER,
-            _primitive.indices.size() * sizeof(unsigned int),
-            _primitive.indices.data(),
-            GL_STATIC_DRAW);
+        const size_t base = _primitive.indices.size() * sizeof(unsigned int);
+        const size_t extra = _primitive.detailIndices.size() * sizeof(unsigned int);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, base + extra, extra ? nullptr : _primitive.indices.data(), GL_STATIC_DRAW);
+        if (extra)
+        {
+            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, base, _primitive.indices.data());
+            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, base, extra, _primitive.detailIndices.data());
+        }
 
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(RenderVertex3D), (void*)offsetof(RenderVertex3D, position));
@@ -3433,7 +3469,7 @@ namespace Canis
         m_nodes.clear();
         m_sceneRoots.clear();
         m_skins.clear();
-        m_shapeKeys.clear();
+        m_shapeKeys.clear(); m_hasDetails = false;
         m_animations.clear();
         m_materialSlotNames.clear();
         m_bindTranslations.clear();
@@ -3981,7 +4017,8 @@ namespace Canis
         bool _applyNodeTransform,
         const MaterialAsset *_baseMaterial,
         const VisibilityView *_visibility,
-        const DrawRanges3D* ranges)
+        const DrawRanges3D* ranges,
+        float _detailScale)
     {
         const Pose3D *pose = (_pose == nullptr) ? &m_sharedPose : _pose;
         const bool applyPrimitiveNodeTransform = (_nodeIndex < 0) ? true : _applyNodeTransform;
@@ -4006,6 +4043,8 @@ namespace Canis
             }
             if (!PrimitiveMatchesNodeFilter(primitive, _nodeIndex))
                 continue;
+            const auto* detail = PoseDetail(_pose, primitive, _detailScale);
+            if (detail && !detail->count) continue; // too small to see
             Matrix4 model = _modelMatrix;
             const bool hasSkinnedPose =
                 primitive.hasSkinning &&
@@ -4126,6 +4165,16 @@ namespace Canis
             if (gpuSkinned) boundSkin = primitive.skinIndex;
             _shader.SetBool("canisUseSkinning", gpuSkinned);
             _shader.SetBool("canisSkinSurface", primitive.skin && !slotMaterial);
+            const bool worn = primitive.roughnessTextureId >= 0 && !primitiveMaterial;
+            _shader.SetBool("canisPersonPart", worn);
+            if (worn && _shader.GetUniformLocation("canisPersonPart", 0) >= 0)
+            {
+                auto *texture = AssetManager::GetTexture(primitive.roughnessTextureId);
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, texture ? texture->GetGLTexture().id : 0);
+                samplers.Apply(2, texture);
+                glActiveTexture(GL_TEXTURE0);
+            }
             const auto* shape = primitive.shapes && pose ? PoseShapes(*pose,primitiveIndex).get() : nullptr;
             if (shape && (primitive.hasSkinning ? gpuSkinned : _shader.SupportsGpuSkinning()))
                 vertexArray=ShapeVertexArray(*pose,primitiveIndex,*shape);
@@ -4173,8 +4222,10 @@ namespace Canis
             }
             else
             {
-                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(primitive.indices.size()), GL_UNSIGNED_INT, nullptr);
-                RenderMetrics::Draw(primitive.indices.size()/3);
+                const size_t count = detail ? detail->count : primitive.indices.size();
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_INT,
+                               reinterpret_cast<const void*>(size_t(detail ? detail->first : 0) * sizeof(unsigned int)));
+                RenderMetrics::Draw(count/3);
             }
         }
 
@@ -4464,8 +4515,11 @@ namespace Canis
         for (size_t primitiveIndex = 0; primitiveIndex < m_primitives.size(); ++primitiveIndex)
         {
             const auto& primitive = m_primitives[primitiveIndex];
-            const auto* shape = primitive.shapes ? PoseShapes(_pose, primitiveIndex).get() : nullptr;
             if (!primitive.hasSkinning && !primitive.shapes) continue;
+            // The vertices made here serve every view and every query, so they never go by the detail of one view.
+            std::shared_ptr<const ShapeBlock3D> shape;
+            if (primitive.shapes && _pose.shapeWeights.size() == m_shapeKeys.size())
+                shape = _pose.detailError > 0 ? SumShapes(primitive, _pose.shapeWeights, ~u32(0)) : PoseShapes(_pose, primitiveIndex);
             auto& poseVertices = _pose.skinnedVertices[primitiveIndex];
             auto shaped = [&](size_t index)
             {

@@ -49,10 +49,18 @@ vec3 CanisTissueWet(vec3 base,float water){return pow(base,vec3(1.+.22*water));}
     inline constexpr const char *TissueSurfaceGLSL = R"glsl(
 uniform bool canisSkinSurface; // the primitive is skin and the entity's Material asks for it
 uniform vec4 canisSkin;        // depth, pores, oil, water
+uniform vec3 canisGroundLight; // what sunlit ground throws back up, see Scene::SetEnvironmentGroundLight
+vec3 CanisGroundLight(vec3 n){return canisGroundLight*(.5-.5*n.y);}
 vec3 CanisSkinContribution(vec3 n,vec3 film,vec3 view,vec3 dir,vec3 base){
     vec3 x=mix(vec3(dot(film,dir)),vec3(dot(n,dir)),vec3(.25,.6,.85));
     return base*.8*CanisTissueOnset(x,CanisTissueReach(base,canisSkin.x))+
         vec3(CanisTissueShine(n,film,dir,view,.55,.012*canisSkin.y*canisSkin.y,canisSkin.yzw));
+}
+uniform bool canisPersonPart;  // cloth, hair or eyes: the green of roughnessMap is the model's own roughness
+vec3 CanisPartContribution(vec3 n,vec3 view,vec3 dir,vec3 base,float rough){
+    vec3 h=normalize(dir+view);
+    float nl=max(dot(n,dir),0.);
+    return base*.8*nl+vec3(CanisTissueLobe(nl,max(dot(n,view),.001),max(dot(n,h),0.),dot(h,view),max(rough,.2),.04));
 }
 )glsl";
 }

@@ -169,6 +169,10 @@ namespace Canis
         void SetEnvironmentAmbientLight(const Color &_ambientLight) { m_environmentAmbientLight = _ambientLight; }
         float GetEnvironmentAmbientLightIntensity() const { return m_environmentAmbientLightIntensity; }
         void SetEnvironmentAmbientLightIntensity(float _intensity) { m_environmentAmbientLightIntensity = std::max(_intensity, 0.0f); }
+        // Light that sunlit sand, water or a pool deck throws back up, on top of the ambient light. Surfaces that face
+        // down get all of it, walls half and floors none. Black is none.
+        Vector3 GetEnvironmentGroundLight() const { return m_environmentGroundLight; }
+        void SetEnvironmentGroundLight(const Vector3 &_light) { m_environmentGroundLight = glm::clamp(_light, Vector3(0.0f), Vector3(16.0f)); }
         bool GetEnvironmentReflectionsEnabled() const { return m_environmentReflectionsEnabled; }
         void SetEnvironmentReflectionsEnabled(bool _enabled) { m_environmentReflectionsEnabled = _enabled; }
         UUID GetEnvironmentSkyboxUUID() const { return m_environmentSkyboxUUID; }
@@ -356,6 +360,7 @@ namespace Canis
         bool m_lightingScenarioTransitioning = false, m_lightingScenarioPreview = false;
         bool m_lightingScenarioManual = false;
         float m_environmentAmbientLightIntensity = 1.0f;
+        Vector3 m_environmentGroundLight = Vector3(0.0f);
         bool m_environmentReflectionsEnabled = true;
         UUID m_environmentSkyboxUUID = UUID(0);
         UUID m_environmentPostProcessUUID = UUID(0);

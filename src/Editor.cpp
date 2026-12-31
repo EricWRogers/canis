@@ -16417,6 +16417,11 @@ DockSpace         ID=0x49B9F6FE Window=0x1C358F53 Pos=0,44 Size=1280,676 Split=X
             if (ImGui::SliderFloat("##Ambient Intensity", &ambientLightIntensity, 0.0f, 8.0f, "%.2f"))
                 m_scene->SetEnvironmentAmbientLightIntensity(ambientLightIntensity);
             help("Scene-wide fill light for darker areas.");
+            Vector3 groundLight = m_scene->GetEnvironmentGroundLight();
+            EditorUI::PropertyLabel("Ground Light");
+            if (ImGui::ColorEdit3("##Ground Light", &groundLight.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR))
+                m_scene->SetEnvironmentGroundLight(groundLight);
+            help("Light that sunlit sand, water or paving throws back up. Black is none.");
             bool reflections = m_scene->GetEnvironmentReflectionsEnabled();
             EditorUI::PropertyLabel("Reflections");
             if (ImGui::Checkbox("##Reflections", &reflections))

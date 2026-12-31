@@ -877,6 +877,7 @@ namespace Canis
 
         m_environmentAmbientLight = Color(0.24f, 0.26f, 0.32f, 1.0f);
         m_environmentAmbientLightIntensity = 1.0f;
+        m_environmentGroundLight = Vector3(0.0f);
         m_environmentReflectionsEnabled = true;
         m_environmentSkyboxUUID = UUID(0);
         m_environmentPostProcessUUID = UUID(0);
@@ -911,6 +912,7 @@ namespace Canis
             );
             m_environmentAmbientLight = environment["AmbientLight"].as<Vector4>(Vector4(0.24f, 0.26f, 0.32f, 1.0f));
             m_environmentAmbientLightIntensity = std::max(environment["AmbientLightIntensity"].as<float>(1.0f), 0.0f);
+            SetEnvironmentGroundLight(environment["GroundLight"].as<Vector3>(Vector3(0.0f)));
             m_environmentReflectionsEnabled = environment["Reflections"].as<bool>(true);
             m_cloudVolume = DeserializeCloudVolumeSettings(environment["CloudVolume"]);
             m_surfaceWetness = DeserializeSurfaceWetnessSettings(environment["SurfaceWetness"]);
@@ -1243,6 +1245,7 @@ namespace Canis
         environment["ClearColor"] = m_window->GetClearColor();
         environment["AmbientLight"] = m_environmentAmbientLight;
         environment["AmbientLightIntensity"] = m_environmentAmbientLightIntensity;
+        if (m_environmentGroundLight != Vector3(0.0f)) environment["GroundLight"] = m_environmentGroundLight;
         environment["Reflections"] = m_environmentReflectionsEnabled;
         environment["ShowColliders"] = m_showColliders;
         auto baking = environment["Baking"];

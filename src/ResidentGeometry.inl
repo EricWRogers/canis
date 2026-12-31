@@ -30,7 +30,13 @@ static WebGPU::ResidentMesh *ResidentGeometry(const ModelAsset::Primitive3D &par
             dst.weights[j] = part.skinVertices[i].weights[j];
         }
     }
-    mesh = WebGPU::uploadMesh(device, vertices, part.indices);
+    if (part.detailIndices.empty()) mesh = WebGPU::uploadMesh(device, vertices, part.indices);
+    else
+    {
+        auto indices = part.indices;
+        indices.insert(indices.end(), part.detailIndices.begin(), part.detailIndices.end());
+        mesh = WebGPU::uploadMesh(device, vertices, indices);
+    }
     return mesh.get();
 }
 

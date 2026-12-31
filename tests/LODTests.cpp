@@ -28,6 +28,15 @@ int main()
         Check(std::abs(large/normal-2)<.001f,"World scale affects selection");
         Check(SelectLOD(levels,std::max(normal,scoped),-1,.15f)==0,"Stereo chooses the more detailed eye");
         Check(SelectLOD(levels,normal,-1,.15f)>SelectLOD(levels,scoped,-1,.15f),"Independent views can select different detail");
+        // One pixel of 1080 at the near side of a ball ten metres away.
+        const auto view=glm::perspective(glm::radians(45.f),1.8f,.1f,1000.f);
+        const auto away=glm::translate(Matrix4(1),Vector3(0,0,-10));
+        const Vector3 small(-.5f),big(.5f);
+        const float error=ProjectedDetailError(small,big,away,Matrix4(1),view,1080);
+        const Vector4 edge=view*Vector4(error,0,-(10-std::sqrt(.75f)),1);
+        Check(std::abs(edge.x/edge.w*1.8f*540-1)<.001f,"One pixel of error is one pixel");
+        Check(std::abs(ProjectedDetailError(small,big,away*glm::scale(Matrix4(1),Vector3(1,2,1)),Matrix4(1),view,1080)/error-.5f)<.1f,"A stretched model shows more of it");
+        Check(ProjectedDetailError(small,big,glm::translate(Matrix4(1),Vector3(0,0,-.5f)),Matrix4(1),view,1080)==0,"Full detail next to the camera");
         std::cout<<"LOD_RULES_PASS screen size, scaling, zoom, hysteresis, near plane and stereo\n";
     } catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

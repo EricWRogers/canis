@@ -73,6 +73,7 @@ struct ViewportCamera
     float inverseProjection[16];
     float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
     float fog[4]{}, fogColor[4]{}; // on blended things, as in Renderer::PostSettings
+    float ground[4]{}; // light from below
 };
 // One immutable vertex/index pair per asset primitive. Pose matrices are
 // streamed separately, so animated copies share the same bind geometry.
@@ -145,7 +146,8 @@ struct ViewportFrame
     bool readsScene = false; // one of the used ones samples the scene's colour or depth
     std::shared_ptr<MaterialImage> probes;
     enum class Cull : uint8_t { None, Back, Front }; // read for blended materials
-    struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; Cull cull = Cull::None; };
+    struct AlphaBatch { uint32_t first, count; bool depthWrite; uint32_t material = 0; Cull cull = Cull::None;
+                        uint32_t from = 0; }; // from: the first index, for meshes that stay on the device
     std::vector<AlphaBatch> opaqueParts, shadowParts;
     std::vector<AlphaBatch> alpha;
     uint32_t trailVertices = 0, depthLineVertices = 0, overlayVertices = 0;
@@ -189,7 +191,7 @@ class EditorViewport
     struct DrawKey
     {
         std::shared_ptr<ResidentMesh> mesh;
-        uint32_t first;
+        uint32_t first, count = 0, from = 0;
         Pass pipeline;
         Maps maps;
         bool operator==(const DrawKey &) const = default;

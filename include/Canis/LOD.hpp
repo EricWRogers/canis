@@ -47,6 +47,10 @@ namespace Canis
     };
     std::shared_ptr<LODProfile> GetLODProfile(const std::string& path, bool reload = false);
     int SelectLOD(const std::vector<LODLevel>& levels, float height, int previous, float hysteresis);
+    // How far a surface may be off, in the space of the model, to stay within `tolerance` pixels where the model comes
+    // nearest to the camera. Zero when the camera is in or next to it.
+    float ProjectedDetailError(const Vector3& minimum, const Vector3& maximum, const Matrix4& model, const Matrix4& view,
+        const Matrix4& projection, float viewHeight, float tolerance = 1.f);
     float ProjectedLODHeight(const Vector3& minimum, const Vector3& maximum,
         const Matrix4& model, const Matrix4& view, const Matrix4& projection);
 }

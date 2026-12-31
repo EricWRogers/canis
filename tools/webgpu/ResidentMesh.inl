@@ -271,10 +271,13 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
                 rebuild = true;
             }
         }
-        if (key.mesh != mesh || key.first != first || key.pipeline != pipeline)
+        if (key.mesh != mesh || key.first != first || key.count != part.count || key.from != part.from ||
+            key.pipeline != pipeline)
         {
             key.mesh = mesh;
             key.first = first;
+            key.count = part.count;
+            key.from = part.from;
             key.pipeline = pipeline;
             rebuild = true;
         }
@@ -318,7 +321,7 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
                 wgpuRenderBundleEncoderSetVertexBuffer(encoder, 0, draw.mesh->vertices, 0, WGPU_WHOLE_SIZE);
                 wgpuRenderBundleEncoderSetIndexBuffer(encoder, draw.mesh->indices, WGPUIndexFormat_Uint32, 0,
                                                       WGPU_WHOLE_SIZE);
-                wgpuRenderBundleEncoderDrawIndexed(encoder, draw.mesh->count, 1, 0, 0, draw.first);
+                wgpuRenderBundleEncoderDrawIndexed(encoder, draw.count, 1, draw.from, 0, draw.first);
             }
         }
         for (const auto &draw : list.keys)
@@ -364,7 +367,7 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
                 wgpuRenderBundleEncoderSetIndexBuffer(encoder, bound->indices, WGPUIndexFormat_Uint32, 0,
                                                       WGPU_WHOLE_SIZE);
             }
-            wgpuRenderBundleEncoderDrawIndexed(encoder, bound->count, 1, 0, 0, draw.first);
+            wgpuRenderBundleEncoderDrawIndexed(encoder, draw.count, 1, draw.from, 0, draw.first);
         }
         list.bundle = wgpuRenderBundleEncoderFinish(encoder, nullptr);
         wgpuRenderBundleEncoderRelease(encoder);

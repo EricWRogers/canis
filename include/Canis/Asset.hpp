@@ -649,6 +649,7 @@ namespace Canis
             u32 first = 0;
             float reach = 0.0f;
             std::vector<Offset> offsets;
+            std::vector<float> weights; // of the keys of this primitive, as they were added up
         };
         struct ShapeKey3D
         {
@@ -672,6 +673,7 @@ namespace Canis
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
             bool skin = false; // living skin, by the name of its material
             i32 normalTextureId = -1, emissionTextureId = -1;
+            i32 roughnessTextureId = -1; // cloth, hair and eyes of a person, see Material::skin
             Vector3 emissionFactor{0};
         };
 
@@ -718,6 +720,16 @@ namespace Canis
             std::vector<SkinVertex3D> skinVertices = {};
             std::shared_ptr<const PrimitiveShapes3D> shapes; // empty when no key moves it
             std::vector<unsigned int> indices = {};
+            // Shorter triangle lists over the same vertices, for a figure seen from further away. Skin weights,
+            // shape keys and texture coordinates all stay valid. They follow `indices` in the index buffer.
+            struct Detail3D
+            {
+                float error = 0;            // how far the surface may be off, in the space of the vertices
+                u32 first = 0, count = 0;   // in the index buffer
+                u32 vertices = 0;           // only vertices before this one are used
+            };
+            std::vector<Detail3D> details; // finest first, without the full list
+            std::vector<unsigned int> detailIndices;
             i32 nodeIndex = -1;
             i32 skinIndex = -1;
             i32 materialSlot = -1;
@@ -729,6 +741,7 @@ namespace Canis
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
             bool skin = false; // living skin, by the name of its material
             i32 normalTextureId = -1, emissionTextureId = -1;
+            i32 roughnessTextureId = -1; // cloth, hair and eyes of a person, see Material::skin
             Vector3 emissionFactor{0};
         };
 
@@ -802,11 +815,14 @@ namespace Canis
                 const ModelAsset* model = nullptr;
                 u64 geometryRevision = 0;
                 std::vector<float> weights;
+                float detailError = 0;
                 std::vector<std::shared_ptr<const ShapeBlock3D>> blocks; // one per primitive, empty at rest
             };
             mutable std::shared_ptr<const ShapeCache> shapeCache;
             mutable std::vector<std::vector<RenderVertex3D>> skinnedVertices = {};
             mutable u64 cpuSkinRevision = ~u64(0);
+            // How far the surface may be off in the view being drawn. See ModelAsset::UseDetail.
+            mutable float detailError = 0;
             std::vector<std::vector<Matrix4>> skinMatricesScratch = {};
             std::vector<Vector3> translationsScratch = {};
             std::vector<Vector4> rotationsScratch = {};
@@ -861,6 +877,13 @@ namespace Canis
         bool SetShapeKey(Pose3D &_pose, const std::string &_name, float _weight) const;
         // The sum of the active keys, made again only when a weight has changed. Null at rest.
         const std::shared_ptr<const ShapeBlock3D>& PoseShapes(const Pose3D &_pose, size_t _primitive) const;
+        // A figure can come with shorter triangle lists (primitive extras `canisDetails`). Both renderers say here how
+        // far its surface may be off in this view, and every primitive then draws its shortest list within that.
+        bool HasDetails() const { return m_hasDetails; }
+        void UseDetail(const Pose3D &_pose, float _error) const;
+        // A shadow falls on a map with coarse texels and shows no shading, so its triangles may be further off.
+        static constexpr float ShadowDetail = 3.0f;
+        static const Primitive3D::Detail3D *PoseDetail(const Pose3D *_pose, const Primitive3D &_primitive, float _scale = 1.0f);
         // Render thread only. Prepare a linked static transparent shader before play.
         bool WarmTransparentShader(Shader &shader) const;
         void ResetPose();
@@ -876,7 +899,8 @@ namespace Canis
             bool _applyNodeTransform = true,
             const MaterialAsset *_baseMaterial = nullptr,
             const VisibilityView *_visibility = nullptr,
-            const DrawRanges3D* ranges = nullptr);
+            const DrawRanges3D* ranges = nullptr,
+            float _detailScale = 1.0f); // see PoseDetail
         // Selecting channels changes only uniforms and texture bindings, never geometry.
         void SetLightingScenarioBlend(const std::string& from, const std::string& to, float blend);
         bool HasBakedVisibility() const { return !m_bakedVisibility.bounds.empty(); }
@@ -925,6 +949,9 @@ namespace Canis
         std::vector<i32> m_sceneRoots = {};
         std::vector<Skin3D> m_skins = {};
         std::vector<ShapeKey3D> m_shapeKeys = {};
+        bool m_hasDetails = false;
+        std::shared_ptr<const ShapeBlock3D> SumShapes(const Primitive3D &_primitive, const std::vector<float> &_weights,
+                                                      u32 _vertices) const; // of vertices before that one
         std::vector<AnimationClip3D> m_animations = {};
         std::vector<Primitive3D> m_primitives = {};
         std::vector<std::string> m_materialSlotNames = {};

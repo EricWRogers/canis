@@ -8,7 +8,7 @@
  
  in vec3 fragmentNormal;
  in vec2 fragmentUV;
-@@ -149,6 +150,16 @@
+@@ -149,6 +150,19 @@
          discard;
  
      vec3 albedoLinear = SRGBToLinear(albedo.rgb);
@@ -22,10 +22,29 @@
 +        albedoLinear = CanisTissueWet(albedoLinear, canisSkin.w);
 +        reach = CanisTissueReach(albedoLinear, canisSkin.x);
 +    }
++    bool part = canisPersonPart && canisSkin.x > 0.0;
++    if (part)
++        albedoLinear = SRGBToLinear(albedoTex.rgb) * albedoValue.rgb * fragmentBakedLighting;
  
      float specularTex = useSpecularMap ? texture(specularMap, fragmentUV).r : 1.0;
      float roughnessTex = useRoughnessMap ? texture(roughnessMap, fragmentUV)[clamp(roughnessChannel,0,3)] : 1.0;
-@@ -181,8 +192,10 @@
+@@ -157,6 +171,8 @@
+     float specular = clamp(specularValue * specularTex, 0.0, 1.0);
+     float roughness = clamp(roughnessValue * roughnessTex, 0.0, 1.0);
+     float metallic = clamp(metallicValue * metallicTex, 0.0, 1.0);
++    if (part)
++        roughness = texture(roughnessMap, fragmentUV).g;
+ 
+     if (weatherSurface && weatherWetnessEnabled)
+     {
+@@ -175,14 +191,17 @@
+ 
+     vec3 ambientLinear = clamp(ambientLightColor, vec3(0.0), vec3(1.0)) * max(ambientLightIntensity, 0.0);
+     bool baked = useBakedVertexLighting && !disableBakedLighting;
+-    vec3 litColor = albedoLinear * (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear);
++    vec3 litColor = albedoLinear * (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear + CanisGroundLight(n));
+ 
+     if (useDirectionalLight && CanisDirectLightVisible(directionalLightMode, baked))
      {
          vec3 lightDir = normalize(-directionalLightDirection);
          float shadow = ComputeDirectionalShadow(n, lightDir);
@@ -33,17 +52,19 @@
 -        litColor += lightContribution * (1.0 - (shadow * 0.95));
 +        vec3 lightContribution = skin
 +            ? CanisSkinContribution(n, film, viewDir, lightDir, albedoLinear) * directionalLightColor * directionalLightIntensity
++            : part ? CanisPartContribution(n, viewDir, lightDir, albedoLinear, roughness) * directionalLightColor * directionalLightIntensity
 +            : EvaluateLightContribution(n, viewDir, lightDir, directionalLightColor, directionalLightIntensity, roughness, specular, metallic, albedoLinear);
 +        litColor += lightContribution * (skin ? CanisTissueShadow(1.0 - shadow, reach) : vec3(1.0 - (shadow * 0.95)));
      }
  
      for (int i = 0; i < pointLightCount && i < CANIS_MAX_POINT_LIGHTS; ++i)
-@@ -201,7 +214,8 @@
+@@ -201,7 +220,9 @@
          if (attenuation <= 0.0) continue;
          attenuation *= CanisLightAttenuation(i, toLight, baked);
          vec3 lightColor = pointLightColors[i] * pointLightIntensities[i];
 -        litColor += EvaluateLightContribution(n, viewDir, lightDir, lightColor, attenuation, roughness, specular, metallic, albedoLinear);
 +        litColor += skin ? CanisSkinContribution(n, film, viewDir, lightDir, albedoLinear) * lightColor * attenuation
++            : part ? CanisPartContribution(n, viewDir, lightDir, albedoLinear, roughness) * lightColor * attenuation
 +            : EvaluateLightContribution(n, viewDir, lightDir, lightColor, attenuation, roughness, specular, metallic, albedoLinear);
      }
  

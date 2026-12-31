@@ -30,7 +30,7 @@ struct Camera {
     lights:array<LocalLight,32>,
     viewport:vec4f, probeInfo:vec4f, probes:array<Probe,6>,
     weather:vec4f, shadowChanges:array<vec4f,8>, history:vec4u, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
-    fog:vec4f, fogColor:vec4f,
+    fog:vec4f, fogColor:vec4f, ground:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
@@ -334,6 +334,7 @@ fn mappedNormal(v:Vertex,uvOverride:vec2f)->vec3f {
 R"WGSL(
 fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f {
     if (skin.x > 0.) { return skinContribution(n,view,dir,base); }
+    if (partRough > 0.) { return partContribution(n,view,dir,base); }
     let diffuse = max(dot(n,dir),0.)*(1.-.4*params.x);
     let shine = pow(max(dot(n,normalize(view+dir)),0.),32.);
     return base*diffuse*mix(1.,.65,params.z) + vec3f(params.y*shine*(1.-.5*params.x));
@@ -352,13 +353,16 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     let emission = v.glow.xyz*pow(textureSample(glowMap,glowSampler,uvOverride).rgb,vec3f(2.2));
     // Painted terrain uses the six material slots for weights and four
     // independently filtered layer textures. The fourth weight is not opacity.
-    if (v.object.w < -10.) {
+    if (v.object.w < -15.) {
         let packed = u32(round(-v.object.w))-16u;
         skin = vec4f(f32(packed&15u),f32((packed>>4u)&15u),f32((packed>>8u)&15u),f32((packed>>12u)&15u))/15.;
         skinFilm = select(n,normalize(v.normal),dot(v.normal,v.normal)>.000001);
         // The factor and the paint on the points are linear in glTF, and skin shows any error in them.
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         base = pow(base,vec3f(1.+.22*skin.w));
+    } else if (v.object.w < -10.) {
+        base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
+        partRough = max(packed.g,.01);
     } else if (v.object.w < -.5) {
         let uv = uvOverride;
         let a = textureSample(normalMap,normalSampler,uv).rgb;
@@ -406,7 +410,8 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
         params.x = mix(max(params.x,camera.weather.y),camera.weather.z,wet);
         base *= 1.-camera.weather.w*wet;
     }
-    var lit = base*indirect*ao + emission;
+    let below = select(camera.ground.xyz*(.5-.5*n.y), vec3f(0), baked);
+    var lit = base*(indirect+below)*ao + emission;
     if (directVisible(camera.sun.w, baked)) {
         // Test both lobes. A surface facing away from the sun can still have a highlight.
         let direct = contribution(n,view,sun,params,base)*camera.sun.xyz;
@@ -1419,7 +1424,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     const auto &mesh = frame.meshes[part.first];
                     wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, mesh->vertices, 0, WGPU_WHOLE_SIZE);
                     wgpuRenderPassEncoderSetIndexBuffer(shadow, mesh->indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, 0, 0, 2*part.first+layer);
+                    wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.from, 0, 2*part.first+layer);
                 }
                 else wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.first, 0, layer);
             };
@@ -1580,7 +1585,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     const auto &mesh = frame.meshes[batch.first];
                     wgpuRenderPassEncoderSetVertexBuffer(p, 0, mesh->vertices, 0, WGPU_WHOLE_SIZE);
                     wgpuRenderPassEncoderSetIndexBuffer(p, mesh->indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, 0, 0, batch.first);
+                    wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.from, 0, batch.first);
                 }
                 else wgpuRenderPassEncoderDrawIndexed(p, batch.count, 1, batch.first, 0, 0);
             };

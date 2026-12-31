@@ -115,6 +115,17 @@ namespace Canis
         if (result < previous && height <= levels[result].screenHeight * (1 + hysteresis)) return previous;
         return result;
     }
+    float ProjectedDetailError(const Vector3& minimum, const Vector3& maximum, const Matrix4& model, const Matrix4& view,
+        const Matrix4& projection, float viewHeight, float tolerance)
+    {
+        const Vector3 center(model * Vector4((minimum + maximum) * .5f, 1));
+        const float scale = std::max({glm::length(Vector3(model[0])), glm::length(Vector3(model[1])), glm::length(Vector3(model[2]))});
+        const float radius = scale * glm::length(maximum - minimum) * .5f;
+        const bool flat = std::abs(projection[3][3]) > .5f;
+        const float near = flat ? 1.f : -(view * Vector4(center, 1)).z - radius;
+        const float error = 2 * tolerance * near / (std::abs(projection[1][1]) * viewHeight * scale);
+        return near > .01f && std::isfinite(error) ? error : 0;
+    }
     float ProjectedLODHeight(const Vector3& minimum, const Vector3& maximum,
         const Matrix4& model, const Matrix4& view, const Matrix4& projection)
     {

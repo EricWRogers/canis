@@ -34,6 +34,8 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             frame.camera.weather[3] = wetness.darkening;
             const auto vp = projection * view;
             auto ambient = scene->GetEnvironmentAmbientLight() * scene->GetEnvironmentAmbientLightIntensity();
+            const auto ground = scene->GetEnvironmentGroundLight();
+            for (int c = 0; c < 3; ++c) frame.camera.ground[c] = ground[c];
             const auto background = window->GetClearColor();
             frame.clear = {background.r, background.g, background.b, 1};
             auto sun = GatherDirectionalLight(_registry);
@@ -328,6 +330,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                     std::vector<uint32_t> indices;
                     uint32_t instance = 0;
                     WebGPU::ViewportFrame::Cull cull{};
+                    uint32_t from = 0, count = 0;
                 };
                 // Blended materials show their far side unless they cull it, as with OpenGL.
                 const auto cullOf = [](const MaterialAsset *surface) {
@@ -444,8 +447,9 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                     return part.bindVertices;
                                 else return part.vertices;
                             }();
-                            if (frame.vertices.size() + sourceVertices.size() > 4000000 ||
-                                indexCount + part.indices.size() > 16000000)
+                            // Meshes that stay on the device add nothing to the frame's own buffers.
+                            if (!cached && (frame.vertices.size() + sourceVertices.size() > 4000000 ||
+                                indexCount + part.indices.size() > 16000000))
                                 return false;
                             auto tint = lodColor * part.baseColor;
                             if (bareTerrain && !paint && !plant)
@@ -474,7 +478,8 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                 int maps[] = {
                                     surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
                                     surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
-                                    surface ? surface->specularId : -1, surface ? surface->roughnessId : -1,
+                                    surface ? surface->specularId : -1,
+                                    surface ? surface->roughnessId : material && material->skin.x > 0 ? part.roughnessTextureId : -1,
                                     surface ? surface->metallicId : -1,
                                     surface && surface->emissionId >= 0 ? surface->emissionId : part.emissionTextureId
                                 };
@@ -532,7 +537,12 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                     program = -float(16 + packed);
                                     if (images[1]) normalScale = surface ? surface->normalScale : 1.f;
                                 }
-                                blend |= !program && images[0] && images[0]->translucent;
+                                else if (!program && !surface && images[3] && part.roughnessTextureId >= 0)
+                                {
+                                    program = -12; // worn by a person or growing on one
+                                    if (images[1]) normalScale = 1.f;
+                                }
+                                blend |= (!program || program == -12) && images[0] && images[0]->translucent;
                                 if (!program && images[1]) normalScale = surface ? surface->normalScale : 1.f;
                                 emission = part.emissionFactor;
                                 if (surface && surface->emissionIntensity > 0)
@@ -542,7 +552,10 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             if constexpr (cached)
                             {
                                 const uint32_t instance = uint32_t(frame.instances.size());
-                                const uint32_t count = uint32_t(part.indices.size());
+                                const auto *detail = ModelAsset::PoseDetail(pose, part);
+                                if (detail && !detail->count) continue; // too small to see
+                                const uint32_t from = detail ? detail->first : 0;
+                                const uint32_t count = detail ? detail->count : uint32_t(part.indices.size());
                                 if (!AppendInstance(frame, *asset, part, pose, model.nodeIndex < 0 || model.applyNodeTransform,
                                                     matrix, normals, tint, surface, uint32_t(index+1), program, normalScale,
                                                     emission, model.weatherSurface, blend, lastPalette, lastOffset)) return false;
@@ -550,13 +563,18 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                 {
                                     const auto delta = Vector3(matrix[3]) - cameraPosition;
                                     translucent.push_back({surface ? surface->transparentPriority : 0, glm::dot(delta, delta),
-                                                           surface && surface->transparentDepthWrite, mapIndex, {}, instance, cullOf(surface)});
+                                                           surface && surface->transparentDepthWrite, mapIndex, {}, instance, cullOf(surface), from, count});
                                 }
                                 else
                                 {
-                                    frame.opaqueParts.push_back({instance, count, true, mapIndex});
+                                    frame.opaqueParts.push_back({instance, count, true, mapIndex, {}, from});
                                     if (cascades && model.castShadow)
-                                        frame.shadowParts.push_back({instance, count, true, mapIndex});
+                                    {
+                                        const auto *caster = ModelAsset::PoseDetail(pose, part, ModelAsset::ShadowDetail);
+                                        if (!caster) frame.shadowParts.push_back({instance, count, true, mapIndex, {}, from});
+                                        else if (caster->count)
+                                            frame.shadowParts.push_back({instance, caster->count, true, mapIndex, {}, caster->first});
+                                    }
                                 }
                                 indexCount += count;
                                 continue;
@@ -680,7 +698,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 {
                     if (resident)
                     {
-                        frame.alpha.push_back({part.instance, frame.meshes[part.instance]->count, part.writeDepth, part.material, part.cull});
+                        frame.alpha.push_back({part.instance, part.count, part.writeDepth, part.material, part.cull, part.from});
                         continue;
                     }
                     frame.alpha.push_back({uint32_t(frame.indices.size()), uint32_t(part.indices.size()), part.writeDepth, part.material, part.cull});
