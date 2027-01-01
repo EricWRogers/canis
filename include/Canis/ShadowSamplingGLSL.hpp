@@ -142,7 +142,9 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
     if (canisCloseShadow.x > 0.0)
     {
         closeCoordinates = (canisCloseShadowFromFar * farClip).xyz * 0.5 + 0.5;
-        closeSlope = CanisShadowReceiverSlope(closeCoordinates);
+        // This map is narrow and deep. A triangle that the sun only grazes would reach through a whole neck.
+        float steep = 4.0 * canisCloseShadow.y * float(textureSize(canisCloseShadowMap, 0).x) / canisCloseShadow.z;
+        closeSlope = clamp(CanisShadowReceiverSlope(closeCoordinates), vec2(-steep), vec2(steep));
     }
 
     float fade = 1.0;

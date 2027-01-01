@@ -168,7 +168,9 @@ fn filteredSun(world:vec3f,cosine:f32,farUV:vec3f,nearUV:vec3f,farSlope:ShadowGr
         closeWeight = camera.closeUp.x*smoothstep(.002,.06,edge)*step(0.,at.z)*step(at.z,1.);
         if (closeWeight > 0.) {
             let ratio = vec3f(vec2f(camera.scale.z/camera.closeUp.y),camera.scale.w/camera.closeUp.z);
-            let slope = planeSlope(nearSlope.dx*ratio,nearSlope.dy*ratio);
+            // This map is narrow and deep. A triangle that the sun only grazes would reach through a whole neck.
+            let steep = 4.*camera.closeUp.y*f32(camera.shadowSize)/camera.closeUp.z;
+            let slope = clamp(planeSlope(nearSlope.dx*ratio,nearSlope.dy*ratio),vec2f(-steep),vec2f(steep));
             // The sun is a disc, so the edge of a shadow is some millimetres wide. Skin shows that and takes four
             // filters side by side. Hair and cloth hide it, and one is enough for them.
             if (skin.x > 0.) {
@@ -389,6 +391,7 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         base = pow(base,vec3f(1.+.22*skin.w));
         skinOil = oilOf(gloss);
+        skinBare = bareOf(base);
     } else if (v.object.w < -10.) {
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         partRough = max(packed.g,.01);

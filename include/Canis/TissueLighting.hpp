@@ -100,20 +100,24 @@ vec3 CanisHairSky(vec3 base,vec3 axis,vec3 v,float rough,float lock){
 uniform bool canisSkinSurface; // the primitive is skin and the entity's Material asks for it
 uniform vec4 canisSkin;        // depth, pores, oil, water
 uniform vec3 canisGroundLight; // what sunlit ground throws back up, see Scene::SetEnvironmentGroundLight
+float canisSkinBare=1.;        // hardly any shine on the hairs of a brow: they belong to the skin's surface but are too dark to be skin
 float canisSkinFilm=0.;        // how oily the model itself is here, from CanisSkinOil
 // The roughness of a face is drawn with the film of oil on it: thick on the nose, the forehead and the cheekbones.
-void CanisSkinOil(float rough){canisSkinFilm=smoothstep(.57,.36,rough);}
+void CanisSkinOil(float rough,vec3 base){
+    canisSkinFilm=smoothstep(.57,.36,rough);
+    canisSkinBare=.15+.85*smoothstep(.010,.040,dot(base,vec3(.2126,.7152,.0722)));
+}
 vec3 CanisGroundLight(vec3 n){return canisGroundLight*(.5-.5*n.y);}
 vec3 CanisSkinContribution(vec3 n,vec3 film,vec3 view,vec3 dir,vec3 base){
     vec3 x=mix(vec3(dot(film,dir)),vec3(dot(n,dir)),vec3(.25,.6,.85));
     // The .8 stands for light that is not yet divided by pi, so the shine has to be as strong: .8 pi.
     return base*.8*CanisTissueOnset(x,CanisTissueReach(base,canisSkin.x))+
-        2.5*vec3(CanisTissueShine(n,film,dir,view,mix(.57,.47,canisSkinFilm),.012*canisSkin.y*canisSkin.y,
+        2.5*canisSkinBare*vec3(CanisTissueShine(n,film,dir,view,mix(.57,.47,canisSkinFilm),.012*canisSkin.y*canisSkin.y,
             vec3(canisSkin.y,min(1.,canisSkin.z*(.6+2.4*canisSkinFilm)),canisSkin.w)));
 }
 // Sky and ground mirrored softly in skin. Without it the shaded side shows nothing but pigment and turns orange.
 vec3 CanisSkinSheen(vec3 n,vec3 view){
-    return vec3(.045+(.10+.14*canisSkin.z+.2*canisSkin.w)*pow(1.-clamp(dot(n,view),0.,1.),4.));
+    return canisSkinBare*vec3(.045+(.10+.14*canisSkin.z+.2*canisSkin.w)*pow(1.-clamp(dot(n,view),0.,1.),4.));
 }
 uniform bool canisPersonPart;  // cloth, hair or eyes: the green of roughnessMap is the model's own roughness
 vec3 CanisPartContribution(vec3 n,vec3 view,vec3 dir,vec3 base,float rough){

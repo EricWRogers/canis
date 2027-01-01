@@ -34,7 +34,7 @@
 +        albedoLinear = SRGBToLinear(albedoTex.rgb) * albedoValue.rgb * fragmentBakedLighting;
 +        albedoLinear = CanisTissueWet(albedoLinear, canisSkin.w);
 +        reach = CanisTissueReach(albedoLinear, canisSkin.x);
-+        if (useRoughnessMap) CanisSkinOil(texture(roughnessMap, fragmentUV).g);
++        CanisSkinOil(useRoughnessMap ? texture(roughnessMap, fragmentUV).g : 1.0, albedoLinear);
 +    }
 +    bool part = canisPersonPart && canisSkin.x > 0.0;
 +    if (part)

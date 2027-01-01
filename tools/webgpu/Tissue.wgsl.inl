@@ -31,6 +31,8 @@ fn tissueShine(n:vec3f,film:vec3f,l:vec3f,v:vec3f,rough:f32,variance:f32,finish:
 // Set by canisLit for a surface of living skin: depth, pores, oil and water. The film is its smooth surface.
 var<private> skin:vec4f;
 var<private> skinFilm:vec3f;
+var<private> skinBare:f32; // hardly any shine on the hairs of a brow: they belong to the skin's surface but are too dark to be skin
+fn bareOf(base:vec3f)->f32 { return .15+.85*smoothstep(.010,.040,dot(base,vec3f(.2126,.7152,.0722))); }
 var<private> skinOil:f32; // how oily the model itself is here
 // The roughness of a face is drawn with the film of oil on it: thick on the nose, the forehead and the cheekbones.
 fn oilOf(rough:f32)->f32 { return 1.-smoothstep(.36,.57,rough); }
@@ -38,11 +40,11 @@ fn skinContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let x=mix(vec3f(dot(skinFilm,dir)),vec3f(dot(n,dir)),vec3f(.25,.6,.85));
     // The .8 stands for light that is not yet divided by pi, so the shine has to be as strong: .8 pi.
     return base*.8*tissueOnset(x,tissueReach(base,skin.x))+
-        2.5*vec3f(tissueShine(n,skinFilm,dir,view,mix(.57,.47,skinOil),.012*skin.y*skin.y,
+        2.5*skinBare*vec3f(tissueShine(n,skinFilm,dir,view,mix(.57,.47,skinOil),.012*skin.y*skin.y,
             vec3f(skin.y,min(1.,skin.z*(.6+2.4*skinOil)),skin.w)));
 }
 fn skinSheen(n:vec3f,view:vec3f)->vec3f {
-    return vec3f(.045+(.10+.14*skin.z+.2*skin.w)*pow(1.-saturate(dot(n,view)),4.));
+    return skinBare*vec3f(.045+(.10+.14*skin.z+.2*skin.w)*pow(1.-saturate(dot(n,view)),4.));
 }
 // Set for the cloth, hair and eyes of a person: the model's own roughness.
 var<private> partRough:f32;
