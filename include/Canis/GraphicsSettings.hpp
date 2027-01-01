@@ -15,7 +15,7 @@ struct GraphicsSettings
 #if defined(__EMSCRIPTEN__)
     int shadowCascades = 1;
 #else
-    int shadowCascades = 2;
+    int shadowCascades = 3; // 1: one map, 2: and one for what is near, 3: and one for people right before the camera
 #endif
 #if defined(__EMSCRIPTEN__)
     int antiAliasing = 1;

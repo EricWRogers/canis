@@ -2,7 +2,11 @@
 
 namespace Canis
 {
-inline constexpr const char* ShadowSamplingGLSL = R"GLSL(
+inline constexpr const char* ShadowSamplingGLSL =
+#ifdef __APPLE__
+"\n#define CANIS_FEW_TEXTURES\n" // sixteen samplers at most
+#endif
+R"GLSL(
 uniform sampler2D canisNearShadowMap;
 uniform mat4 canisNearShadowFromFar;
 uniform vec4 canisShadowViewDepth;
@@ -11,6 +15,16 @@ uniform vec4 canisShadowRanges;
 // World units per texel and light-space depth span, for the far and near maps.
 uniform vec4 canisShadowScale;
 uniform float canisShadowSoftness;
+// People close to the camera have a map of their own: its weight, world units per texel and depth span.
+#if defined(GL_ES) || defined(CANIS_FEW_TEXTURES)
+const vec3 canisCloseShadow = vec3(0.0);
+const mat4 canisCloseShadowFromFar = mat4(1.0);
+#define canisCloseShadowMap canisNearShadowMap
+#else
+uniform sampler2D canisCloseShadowMap;
+uniform mat4 canisCloseShadowFromFar;
+uniform vec3 canisCloseShadow;
+#endif
 
 vec2 CanisShadowReceiverSlope(vec3 uvDepth)
 {
@@ -123,6 +137,14 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
         nearSlope = CanisShadowReceiverSlope(nearCoordinates);
     }
 
+    vec3 closeCoordinates = vec3(-1.0);
+    vec2 closeSlope = vec2(0.0);
+    if (canisCloseShadow.x > 0.0)
+    {
+        closeCoordinates = (canisCloseShadowFromFar * farClip).xyz * 0.5 + 0.5;
+        closeSlope = CanisShadowReceiverSlope(closeCoordinates);
+    }
+
     float fade = 1.0;
     if (canisShadowRanges.w > 0.0)
     {
@@ -133,6 +155,28 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
 
     // Skin asks for the most: a collarbone is smaller than a texel and would shade itself in blocks.
     float biasInTexels = 0.55 * clamp(bias / 0.0006, 1.0, 6.0);
+    float closeShadow = 0.0;
+    float closeWeight = 0.0;
+    if (canisCloseShadow.x > 0.0 && closeCoordinates.z >= 0.0 && closeCoordinates.z < 1.0)
+    {
+        vec2 edge = min(closeCoordinates.xy, 1.0 - closeCoordinates.xy);
+        closeWeight = canisCloseShadow.x * smoothstep(0.002, 0.06, min(edge.x, edge.y));
+        if (closeWeight > 0.0)
+        {
+            // The sun is a disc, so the edge of a shadow is some millimetres wide. Skin shows that and takes four
+            // filters side by side. Hair and cloth hide it, and one is enough for them.
+            int filters = biasInTexels > 3.0 ? 4 : 1;
+            vec2 a = filters == 1 ? vec2(0.0) : vec2(1.6, 0.6) / vec2(textureSize(canisCloseShadowMap, 0));
+            for (int i = 0; i < filters; ++i)
+            {
+                closeShadow += 1.0 / float(filters) * CanisFilterDirectionalShadow(canisCloseShadowMap, closeCoordinates + vec3(a, dot(closeSlope, a)),
+                    closeSlope, biasInTexels * canisCloseShadow.y / canisCloseShadow.z, canisCloseShadow.yz);
+                a = vec2(-a.y, a.x);
+            }
+        }
+        if (closeWeight >= 1.0)
+            return closeShadow * fade;
+    }
     // Keep one far-filter call site. Some drivers inline every nine-tap filter,
     // even on mutually exclusive branches of the cascade transition.
     float nearShadow = 0.0;
@@ -144,7 +188,7 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
         nearShadow = CanisFilterDirectionalShadow(
             canisNearShadowMap, nearCoordinates, nearSlope, nearBias, canisShadowScale.zw);
         if (viewDepth <= canisShadowRanges.x)
-            return nearShadow * fade;
+            return mix(nearShadow, closeShadow, closeWeight) * fade;
 
         farWeight = smoothstep(canisShadowRanges.x, canisShadowRanges.y, viewDepth);
     }
@@ -152,7 +196,7 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
     float farBias = canisShadowScale.x > 0.0 && canisShadowScale.y > 0.0
         ? biasInTexels * canisShadowScale.x / canisShadowScale.y : bias;
     float farShadow = CanisFilterDirectionalShadow(shadowMap, uvDepth, farSlope, farBias, canisShadowScale.xy);
-    return mix(nearShadow, farShadow, farWeight) * fade;
+    return mix(mix(nearShadow, farShadow, farWeight), closeShadow, closeWeight) * fade;
 }
 )GLSL";
 }

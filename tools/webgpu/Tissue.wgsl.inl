@@ -19,7 +19,7 @@ fn tissueShine(n:vec3f,film:vec3f,l:vec3f,v:vec3f,rough:f32,variance:f32,finish:
     let h=normalize(l+v);
     let hv=dot(h,v); let nv=max(dot(n,v),.001); let nl=max(dot(n,l),0.); let nh=max(dot(n,h),0.);
     let wide=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
-    let oily=mix(.62,.40,finish.y);
+    let oily=mix(.62,.33,finish.y);
     let slick=sqrt(sqrt(min(1.,oily*oily*oily*oily+variance*.6)));
     var shine=.78*tissueLobe(nl,nv,nh,hv,wide,.028);
     shine+=(.16+.55*finish.y)*tissueLobe(nl,nv,nh,hv,slick,.031);
@@ -31,10 +31,15 @@ fn tissueShine(n:vec3f,film:vec3f,l:vec3f,v:vec3f,rough:f32,variance:f32,finish:
 // Set by canisLit for a surface of living skin: depth, pores, oil and water. The film is its smooth surface.
 var<private> skin:vec4f;
 var<private> skinFilm:vec3f;
+var<private> skinOil:f32; // how oily the model itself is here
+// The roughness of a face is drawn with the film of oil on it: thick on the nose, the forehead and the cheekbones.
+fn oilOf(rough:f32)->f32 { return 1.-smoothstep(.36,.57,rough); }
 fn skinContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let x=mix(vec3f(dot(skinFilm,dir)),vec3f(dot(n,dir)),vec3f(.25,.6,.85));
+    // The .8 stands for light that is not yet divided by pi, so the shine has to be as strong: .8 pi.
     return base*.8*tissueOnset(x,tissueReach(base,skin.x))+
-        vec3f(tissueShine(n,skinFilm,dir,view,.55,.012*skin.y*skin.y,skin.yzw));
+        2.5*vec3f(tissueShine(n,skinFilm,dir,view,mix(.57,.47,skinOil),.012*skin.y*skin.y,
+            vec3f(skin.y,min(1.,skin.z*(.6+2.4*skinOil)),skin.w)));
 }
 fn skinSheen(n:vec3f,view:vec3f)->vec3f {
     return vec3f(.045+(.10+.14*skin.z+.2*skin.w)*pow(1.-saturate(dot(n,view)),4.));
@@ -73,13 +78,15 @@ var<private> hairAxis:vec3f;
 var<private> hairLock:f32;
 var<private> hairPart:f32;
 var<private> isHair:bool;
+// Light that went through a fibre and back out keeps its colour.
+fn hairTint(base:vec3f)->vec3f { return 1.55*pow(base,vec3f(.66)); }
 fn hairShine(base:vec3f,n:vec3f,l:vec3f,v:vec3f,rough:f32)->vec3f {
     let h=normalize(l+v);
     let tilt=clamp(.56*(.48-rough),-.09,.09);
     let a=dot(normalize(hairAxis+(.085+tilt)*n),h); let b=dot(normalize(hairAxis+(-.14+tilt)*n),h);
     let exponent=clamp(21./(rough*rough),38.,230.);
-    let own=sqrt(base); let tint=mix(own,vec3f(dot(own,vec3f(.30,.59,.11))),.38);
-    return 1.34*(vec3f(.017)*pow(max(0.,1.-a*a),exponent)+.086*tint*pow(max(0.,1.-b*b),exponent*.34))*smoothstep(-.16,.7,dot(n,l));
+    let tint=hairTint(base);
+    return 1.34*(mix(vec3f(.016),.085*tint,.5)*pow(max(0.,1.-a*a),exponent)+.086*tint*pow(max(0.,1.-b*b),exponent*.34))*smoothstep(-.16,.7,dot(n,l));
 }
 fn hairLight(base:vec3f,n:vec3f,l:vec3f,v:vec3f,rough:f32)->vec3f {
     let nl=dot(n,l);
@@ -88,7 +95,7 @@ fn hairLight(base:vec3f,n:vec3f,l:vec3f,v:vec3f,rough:f32)->vec3f {
     return lit+hairShine(base,n,l,v,rough)+.47*hairLock*back*sqrt(base)*(.28+.72*grazing);
 }
 fn hairSky(base:vec3f,v:vec3f,rough:f32)->vec3f {
-    return base*(1.+.35*hairLock)+hairLock*.20*sqrt(base)*(1.15-rough)*(.35+.65*(1.-abs(dot(hairAxis,v))));
+    return base*(1.+.35*hairLock)+hairLock*.20*hairTint(base)*(1.15-rough)*(.35+.65*(1.-abs(dot(hairAxis,v))));
 }
 // The derivatives come from outside, where every pixel takes them.
 fn hairSurface(uv:vec2f,groom:f32,view:vec3f,x:vec3f,y:vec3f,a:vec2f,b:vec2f,across:f32,base:ptr<function,vec3f>,normal:ptr<function,vec3f>) {

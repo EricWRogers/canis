@@ -35,7 +35,7 @@ float CanisTissueShine(vec3 n,vec3 film,vec3 l,vec3 v,float rough,float variance
     vec3 h=normalize(l+v);
     float hv=dot(h,v),nv=max(dot(n,v),.001),nl=max(dot(n,l),0.),nh=max(dot(n,h),0.);
     float wide=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
-    float slick=mix(.62,.40,finish.y);
+    float slick=mix(.62,.33,finish.y);
     slick=sqrt(sqrt(min(1.,slick*slick*slick*slick+variance*.6)));
     float shine=.78*CanisTissueLobe(nl,nv,nh,hv,wide,.028);
     shine+=(.16+.55*finish.y)*CanisTissueLobe(nl,nv,nh,hv,slick,.031);
@@ -72,15 +72,16 @@ float CanisHairCover(float side,float across,float along,float pixels,float wide
     }
     return cover;
 }
+// Light that went through a fibre and back out keeps its colour.
+vec3 CanisHairTint(vec3 base){return 1.55*pow(base,vec3(.66));}
 // Two lobes of shine along a fibre: a clear one from its surface and a broad one in its own colour.
 vec3 CanisHairShine(vec3 base,vec3 n,vec3 axis,vec3 l,vec3 v,float rough){
     vec3 h=normalize(l+v);
     float tilt=clamp(.56*(.48-rough),-.09,.09);
     float a=dot(normalize(axis+(.085+tilt)*n),h),b=dot(normalize(axis+(-.14+tilt)*n),h);
     float exponent=clamp(21./(rough*rough),38.,230.);
-    vec3 tint=sqrt(base);
-    tint=mix(tint,vec3(dot(tint,vec3(.30,.59,.11))),.38);
-    return 1.34*(vec3(.017)*pow(max(0.,1.-a*a),exponent)+.086*tint*pow(max(0.,1.-b*b),exponent*.34))*smoothstep(-.16,.7,dot(n,l));
+    vec3 tint=CanisHairTint(base);
+    return 1.34*(mix(vec3(.016),.085*tint,.5)*pow(max(0.,1.-a*a),exponent)+.086*tint*pow(max(0.,1.-b*b),exponent*.34))*smoothstep(-.16,.7,dot(n,l));
 }
 // Fibres pass light on to each other, so a lock never ends in a hard terminator. Light from behind shines through its edge.
 vec3 CanisHairLight(vec3 base,vec3 n,vec3 axis,vec3 l,vec3 v,float rough,float lock){
@@ -91,7 +92,7 @@ vec3 CanisHairLight(vec3 base,vec3 n,vec3 axis,vec3 l,vec3 v,float rough,float l
 }
 // Hair mirrors the open sky along each fibre, so its dark side never closes up.
 vec3 CanisHairSky(vec3 base,vec3 axis,vec3 v,float rough,float lock){
-    return base*(1.+.35*lock)+lock*.20*sqrt(base)*(1.15-rough)*(.35+.65*(1.-abs(dot(axis,v))));
+    return base*(1.+.35*lock)+lock*.20*CanisHairTint(base)*(1.15-rough)*(.35+.65*(1.-abs(dot(axis,v))));
 }
 )glsl";
     // Expanded by Shader::CompileSource at [CANIS SKIN LIGHTING], for material shaders that light people.
@@ -99,11 +100,16 @@ vec3 CanisHairSky(vec3 base,vec3 axis,vec3 v,float rough,float lock){
 uniform bool canisSkinSurface; // the primitive is skin and the entity's Material asks for it
 uniform vec4 canisSkin;        // depth, pores, oil, water
 uniform vec3 canisGroundLight; // what sunlit ground throws back up, see Scene::SetEnvironmentGroundLight
+float canisSkinFilm=0.;        // how oily the model itself is here, from CanisSkinOil
+// The roughness of a face is drawn with the film of oil on it: thick on the nose, the forehead and the cheekbones.
+void CanisSkinOil(float rough){canisSkinFilm=smoothstep(.57,.36,rough);}
 vec3 CanisGroundLight(vec3 n){return canisGroundLight*(.5-.5*n.y);}
 vec3 CanisSkinContribution(vec3 n,vec3 film,vec3 view,vec3 dir,vec3 base){
     vec3 x=mix(vec3(dot(film,dir)),vec3(dot(n,dir)),vec3(.25,.6,.85));
+    // The .8 stands for light that is not yet divided by pi, so the shine has to be as strong: .8 pi.
     return base*.8*CanisTissueOnset(x,CanisTissueReach(base,canisSkin.x))+
-        vec3(CanisTissueShine(n,film,dir,view,.55,.012*canisSkin.y*canisSkin.y,canisSkin.yzw));
+        2.5*vec3(CanisTissueShine(n,film,dir,view,mix(.57,.47,canisSkinFilm),.012*canisSkin.y*canisSkin.y,
+            vec3(canisSkin.y,min(1.,canisSkin.z*(.6+2.4*canisSkinFilm)),canisSkin.w)));
 }
 // Sky and ground mirrored softly in skin. Without it the shaded side shows nothing but pigment and turns orange.
 vec3 CanisSkinSheen(vec3 n,vec3 view){

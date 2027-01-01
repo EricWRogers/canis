@@ -1,4 +1,5 @@
 #pragma once
+#include <Canis/DirectionalShadowFit.hpp>
 #include <Canis/System.hpp>
 #include <Canis/PostProcessPipeline.hpp>
 #include <Canis/Math.hpp>
@@ -29,7 +30,7 @@ namespace Canis
         bool LightingScenariosReady() const { return m_scenariosReady; }
         bool LightingScenarioProbesReady(const std::string& id) const;
         const std::string& LightingScenariosError() const { return m_scenarioError; }
-        void InvalidateStaticShadowCache() { m_farShadow.cacheValid = m_nearShadow.cacheValid = false; }
+        void InvalidateStaticShadowCache() { m_farShadow.cacheValid = m_nearShadow.cacheValid = m_closeShadow.cacheValid = false; }
         bool HasStaticShadowCache() const { return m_farShadow.cacheValid; }
         // Prepare a static material on the next normal camera pass.
         enum class MaterialPass { Opaque, Transparent };
@@ -158,7 +159,7 @@ namespace Canis
             Vector2 scale{1}; // World units per texel, light-space depth range.
             std::vector<StaticShadowCaster> cachedCasters;
         };
-        ShadowMap m_farShadow, m_nearShadow;
+        ShadowMap m_farShadow, m_nearShadow, m_closeShadow; // the last one for the people close to the camera
 
 
         void CreateSkyboxGeometry();
@@ -169,6 +170,8 @@ namespace Canis
         void CreateDebugGizmoGeometry();
         void DrawDebugGizmoLines(const Matrix4 &_projection, const Matrix4 &_view);
         void ResizeShadowMap(ShadowMap &_map, int _size);
+        ShadowCloseUp FindCloseUp(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_inverseView);
+        void RenderDirectionalShadowMap(ShadowMap &_map, entt::registry &_registry, const DirectionalShadowFit &_fit);
         void RenderDirectionalShadowMap(ShadowMap &_map, entt::registry &_registry,
                                         const Matrix4 &_inverseProjection, const Matrix4 &_inverseView,
                                         const Vector3 &_cameraPosition, const Vector3 &_lightDirection,

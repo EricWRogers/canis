@@ -1232,6 +1232,14 @@ Shader Graph materials receive the shared shadow filter. The default filter
 weights each depth comparison by the receiver's sub-texel position for smooth
 shadow edges, and uses the receiver plane slope when comparing depth.
 
+People close to the camera get a third shadow map of their own. It follows the
+characters with living skin that stand within 5.5 m and covers only the part of them
+in the picture, so a chin throws a clean shadow on a neck. Its weight falls from
+full at 4 m to nothing at 5.5 m (`ShadowCloseUp` in `DirectionalShadowFit.hpp`).
+`GraphicsSettings::shadowCascades` is 3 for this, 2 turns it off. Without such a character nearby it is neither drawn nor read.
+OpenGL uses texture unit 16 for it, where the driver offers that many; macOS and
+the web keep the two maps.
+
 To prepare a costly model during map loading, call
 `MeshRenderer3DSystem::QueueMaterialWarmup(modelPath, materialPath, pass)` once
 after the scene is ready. This loads the two assets and queues a single

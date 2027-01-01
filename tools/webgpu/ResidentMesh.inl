@@ -201,9 +201,9 @@ fn worldPose(local:Pose, uv:vec2f, i:u32)->Pose {
                   vec4f(local.position,objects[i].program),m[0].xyz,m[1].xyz,m[2].xyz);
 }
 @vertex fn shadow(v:BindVertex, @builtin(instance_index) draw:u32)->@builtin(position) vec4f {
-    let i = draw >> 1u;
+    let i = draw >> 2u;
     let pose = worldPose(localPose(v,i),v.uv,i);
-    let p = camera.shadowVP[draw & 1u] * vec4f(pose.position,1);
+    let p = camera.shadowVP[draw & 3u] * vec4f(pose.position,1);
     return vec4f(p.xy,(p.z+p.w)*.5,p.w);
 }
 )WGSL");
@@ -253,7 +253,7 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
         const auto &part = parts[i];
         const auto &mesh = frame.meshes[part.first];
         auto &key = list.keys[i];
-        const uint32_t first = shadow ? 2 * part.first + uint32_t(layer) : part.first;
+        const uint32_t first = shadow ? 4 * part.first + uint32_t(layer) : part.first;
         Pass pipeline = Shadow;
         if (!shadow)
         {

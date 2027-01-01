@@ -45,6 +45,20 @@ static bool checkLighting(ViewportFrame frame)
     camera.viewDepth[3] = 3.5f;
     const int transition = red();
     if (transition < 125 || transition > 145) return false;
+    // A close-up map decides alone where it is in full use, and by its weight while it fades.
+    camera.viewDepth[3] = 0;
+    camera.cascades = 3;
+    camera.closeUp[1] = .1f;
+    camera.closeUp[2] = 10;
+    camera.shadowVP[1][12] = 3; // only the close-up sees the caster
+    camera.closeUp[0] = 1;
+    if (red() != 0) return false;
+    camera.closeUp[0] = 0;
+    if (red() < 240) return false;
+    camera.closeUp[0] = .5f;
+    if (const int half = red(); half < 125 || half > 200) return false;
+    camera.shadowVP[1][12] = 0;
+    camera.cascades = 2;
     camera.shadowVP[0][12] = 0;
     camera.viewDepth[3] = 10;
     if (red() < 240) return false;

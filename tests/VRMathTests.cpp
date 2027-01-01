@@ -60,6 +60,35 @@ int main()
             Require(std::abs(clip.x) <= 1 && std::abs(clip.y) <= 1, "Both eyes inside shadow fit");
         }
     }
+    // People close to the camera get a shadow map of their own.
+    {
+        const Vector3 eye(0, 1.6f, 0), ahead(0, 0, -1);
+        const Vector2 slope(.25f, .25f);
+        const auto person = [&](ShadowCloseUp &close, float x, float z) { close.Add({x-.3f,0,z-.2f}, {x+.3f,1.7f,z+.2f}, eye, ahead, slope); };
+        ShadowCloseUp face;
+        person(face, 0, -1.5f);
+        Require(face.weight == 1 && face.radius < .7f && std::abs(face.center.y - 1.4f) < .25f, "A portrait gets the head and not the feet");
+        const auto fit = PlaceDirectionalShadow(face.center, glm::normalize(Vector3(-1,-.5f,-.4f)), face.Extent(), 0, 30, 2048);
+        Require(fit.scale.x < .0009f, "A portrait has shadow texels below a millimetre");
+        for (const Vector3 at : {Vector3(0,1.6f,-1.3f), Vector3(.25f,1.35f,-1.5f)})
+        {
+            const auto clip = fit.matrix * Vector4(at, 1);
+            Require(glm::all(glm::lessThan(glm::abs(Vector3(clip)), Vector3(1))), "The face lies inside its shadow map");
+        }
+        ShadowCloseUp pair = face;
+        person(pair, .8f, -1.6f);
+        Require(pair.radius > face.radius && pair.radius <= ShadowCloseUp::Largest, "Two people share one map");
+        ShadowCloseUp apart = face;
+        person(apart, 0, -(ShadowCloseUp::Near + ShadowCloseUp::Far) / 2);
+        Require(apart.radius == face.radius && apart.center == face.center, "Somebody far behind does not coarsen the portrait");
+        ShadowCloseUp leaving;
+        person(leaving, 0, -(ShadowCloseUp::Near + ShadowCloseUp::Far) / 2);
+        Require(leaving.weight > 0 && leaving.weight < 1, "The close-up fades before it ends");
+        ShadowCloseUp nobody;
+        person(nobody, 0, -ShadowCloseUp::Far - 1);
+        person(nobody, 0, 2);
+        Require(nobody.weight == 0, "Nobody close means no extra map");
+    }
     auto rates = ShadingRateMap(1600, 1600, 16, 16, {0.5f,0.5f});
     Require(rates.size() == 10000 && rates[50*100+50] == 0 && rates[0] == 2, "Foveation preserves center and reduces peripheral shading");
     auto odd = ShadingRateMap(17, 33, 16, 16, {0.5f,0.5f});

@@ -141,7 +141,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
             }
             const auto &settings = GetGraphicsSettings();
             frame.antiAliasing = m_capturingProbe ? 1 : settings.antiAliasing;
-            Matrix4 shadowFit[2]{Matrix4(1), Matrix4(1)};
+            Matrix4 shadowFit[3]{Matrix4(1), Matrix4(1), Matrix4(1)};
             if (!request->normals)
             {
                 static_assert(MaxRuntimePointLights <= 32);
@@ -186,6 +186,16 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                         shadowFit[1] = nearFit.matrix;
                         frame.camera.scale[2] = nearFit.scale.x;
                         frame.camera.scale[3] = nearFit.scale.y;
+                        if (const auto close = settings.shadowCascades > 2 ? FindCloseUp(_registry, projection, invV) : ShadowCloseUp{}; close.weight > 0)
+                        {
+                            const auto fit = PlaceDirectionalShadow(close.center, sun.direction, close.Extent(), 0.f,
+                                                                    (farFit.scale.y + .1f) * .5f, size);
+                            shadowFit[2] = fit.matrix;
+                            frame.camera.closeUp[0] = close.weight;
+                            frame.camera.closeUp[1] = fit.scale.x;
+                            frame.camera.closeUp[2] = fit.scale.y;
+                            cascades = 3;
+                        }
                     }
                     for (int i = 0; i < 4; ++i)
                         frame.camera.viewDepth[i] = -view[i][2];

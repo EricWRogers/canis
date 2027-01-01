@@ -1047,6 +1047,7 @@ namespace Canis
 
         ResizeShadowMap(m_nearShadow, 0);
         ResizeShadowMap(m_farShadow, 0);
+        ResizeShadowMap(m_closeShadow, 0);
         ReleaseSmoothEdges();
         if(m_softColorTexture) glDeleteTextures(1,&m_softColorTexture);
         m_softColorTexture=0; m_softColorWidth=m_softColorHeight=0;
@@ -1447,10 +1448,50 @@ void main()
         const Matrix4 &_inverseView, const Vector3 &_cameraPosition, const Vector3 &_lightDirection,
         float _reach, float _minimumExtent, float _snapDistance, float _minimumDepth)
     {
-        const auto fit = FitDirectionalShadow(_inverseProjection, _inverseView, _cameraPosition,
-            _lightDirection, _reach, _minimumExtent, _snapDistance, _minimumDepth, _map.size);
-        _map.matrix = fit.matrix;
-        _map.scale = fit.scale;
+        RenderDirectionalShadowMap(_map, _registry, FitDirectionalShadow(_inverseProjection, _inverseView, _cameraPosition,
+            _lightDirection, _reach, _minimumExtent, _snapDistance, _minimumDepth, _map.size));
+    }
+
+    // The closest people first, then those beside them while one map can still hold them in fine detail.
+    ShadowCloseUp MeshRenderer3DSystem::FindCloseUp(entt::registry &_registry, const Matrix4 &_projection, const Matrix4 &_inverseView)
+    {
+        ShadowCloseUp close;
+        if (m_capturingProbe || m_stereoFrame || std::abs(_projection[2][3]) < .5f) return close; // needs perspective
+        const Vector3 eye = _inverseView[3], forward = -glm::normalize(Vector3(_inverseView[2]));
+        const Vector2 slope(1.f / std::abs(_projection[0][0]), 1.f / std::abs(_projection[1][1]));
+        struct Person { float order; Vector3 low, high; };
+        std::vector<Person> people;
+        for (const auto &candidate : m_batchCache->candidates)
+        {
+            if (!candidate.cullable) continue;
+            const Matrix4 &matrix = RenderMatrix(candidate.handle, _registry.get<Transform>(candidate.handle));
+            const Vector3 away = Vector3(matrix[3]) - eye;
+            if (glm::dot(away, away) > 144.f || !candidate.asset->HasLivingSkin() ||
+                Material::SkinOf(_registry.try_get<Material>(candidate.handle)).x <= 0) continue;
+            Person person{0, Vector3(FLT_MAX), Vector3(-FLT_MAX)};
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto &lo = candidate.minimum, &hi = candidate.maximum;
+                const Vector3 point = matrix * Vector4(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z, 1);
+                person.low = glm::min(person.low, point);
+                person.high = glm::max(person.high, point);
+            }
+            const Vector3 middle = (person.low + person.high) * .5f - eye;
+            const float depth = glm::dot(middle, forward);
+            const float aside = std::max(0.f, glm::length(Vector2(glm::dot(middle, Vector3(_inverseView[0])), 0)) - .4f);
+            if (depth < .1f || aside > depth * slope.x + .4f) continue; // beside the picture
+            person.order = depth + aside;
+            people.push_back(person);
+        }
+        std::sort(people.begin(), people.end(), [](const Person &a, const Person &b) { return a.order < b.order; });
+        for (const auto &person : people) close.Add(person.low, person.high, eye, forward, slope);
+        return close;
+    }
+
+    void MeshRenderer3DSystem::RenderDirectionalShadowMap(ShadowMap &_map, entt::registry &_registry, const DirectionalShadowFit &_fit)
+    {
+        _map.matrix = _fit.matrix;
+        _map.scale = _fit.scale;
 
         GLint previousViewport[4] = { 0, 0, 0, 0 };
         GLint previousDrawFramebuffer = 0, previousReadFramebuffer = 0;
@@ -1496,7 +1537,8 @@ void main()
                 !_registry.try_get<ModelAnimation>(candidate.handle);
         };
         const char* disabledCache=std::getenv("CANIS_DISABLE_STATIC_SHADOW_CACHE");
-        bool cacheEnabled=(!scene || scene->GetBakingSettings().staticShadows) && (!disabledCache || std::string(disabledCache)!="1");
+        // The map for people close by follows them, so nothing in it stays.
+        bool cacheEnabled=&_map!=&m_closeShadow && (!scene || scene->GetBakingSettings().staticShadows) && (!disabledCache || std::string(disabledCache)!="1");
         if (cacheEnabled && !_map.cacheTexture)
         {
             GLint texture = 0;
@@ -1983,13 +2025,28 @@ void main()
             }
 #endif
         }
+        static constexpr GLuint CloseShadowUnit = 16;
         struct MaterialSamplerScope
         {
             GLint previous[6]{};
             GLint previousShadowSampler = 0, previousNearSampler = 0, previousNearTexture = 0;
             bool nearShadow;
-            explicit MaterialSamplerScope(GLuint sampler, unsigned int nearTexture) : nearShadow(nearTexture != 0)
+            GLint previousCloseSampler = 0, previousCloseTexture = 0;
+            bool closeShadow;
+            MaterialSamplerScope(GLuint sampler, unsigned int nearTexture, unsigned int closeTexture)
+                : nearShadow(nearTexture != 0), closeShadow(closeTexture != 0)
             {
+                if (closeShadow)
+                {
+                    GLint active = 0;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                    glActiveTexture(GL_TEXTURE0 + CloseShadowUnit);
+                    previousCloseSampler = TextureSamplerBinding(CloseShadowUnit);
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousCloseTexture);
+                    glBindSampler(CloseShadowUnit, 0);
+                    glBindTexture(GL_TEXTURE_2D, closeTexture);
+                    glActiveTexture(active);
+                }
                 // Imported normal maps occupy unit 5 and need the same smooth
                 // filtering as albedo/PBR maps, especially on wet highlights.
                 for (GLuint unit = 0; unit < 6; ++unit)
@@ -2016,6 +2073,15 @@ void main()
                 for (GLuint unit = 0; unit < 6; ++unit)
                     glBindSampler(unit, static_cast<GLuint>(previous[unit]));
                 glBindSampler(6, static_cast<GLuint>(previousShadowSampler));
+                if (closeShadow)
+                {
+                    GLint active = 0;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                    glActiveTexture(GL_TEXTURE0 + CloseShadowUnit);
+                    glBindTexture(GL_TEXTURE_2D, previousCloseTexture);
+                    glBindSampler(CloseShadowUnit, previousCloseSampler);
+                    glActiveTexture(active);
+                }
                 if (nearShadow)
                 {
                     GLint active = 0;
@@ -2262,6 +2328,11 @@ void main()
         requestNear = useViewportShadows && graphics.shadowCascades > 1 && reach >= 12.f &&
             (GLEW_VERSION_4_0 || GLEW_ARB_texture_cube_map_array);
 #endif
+        ShadowCloseUp closeUp;
+#if !defined(__EMSCRIPTEN__) && !defined(__APPLE__)
+        static const bool roomForCloseUps = [] { GLint units = 0; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units); return units > GLint(CloseShadowUnit); }();
+        if (renderShadows && requestNear && graphics.shadowCascades > 2 && roomForCloseUps) closeUp = FindCloseUp(_registry, projection, glm::inverse(view));
+#endif
         if (!stereo || !m_stereoShadowReady)
         {
             RenderMetrics::Scope timing("Directional shadows");
@@ -2279,6 +2350,10 @@ void main()
                 if (requestNear && m_nearShadow.texture)
                     RenderDirectionalShadowMap(m_nearShadow, _registry, inverseProjection, inverseView,
                         cameraPosition, directionalLight.direction, nearEnd, 4.f, 2.f, (m_farShadow.scale.y + .1f) * .5f);
+                if (closeUp.weight > 0) ResizeShadowMap(m_closeShadow, shadowSize); // kept for the next close-up
+                if (closeUp.weight > 0 && m_closeShadow.texture)
+                    RenderDirectionalShadowMap(m_closeShadow, _registry, PlaceDirectionalShadow(closeUp.center, directionalLight.direction,
+                        closeUp.Extent(), 0.f, (m_farShadow.scale.y + .1f) * .5f, m_closeShadow.size));
             }
             if (stereo) m_stereoShadowReady = true;
         }
@@ -2286,6 +2361,8 @@ void main()
         const bool nearShadowReady = directionalShadows && requestNear && m_nearShadow.texture != 0;
         const Matrix4 worldFromShadow = directionalShadows && useViewportShadows ? glm::inverse(m_farShadow.matrix) : Matrix4(1);
         const Matrix4 nearFromFar = nearShadowReady ? m_nearShadow.matrix * worldFromShadow : Matrix4(1);
+        const bool closeShadowReady = nearShadowReady && closeUp.weight > 0 && m_closeShadow.texture != 0;
+        const Matrix4 closeFromFar = closeShadowReady ? m_closeShadow.matrix * worldFromShadow : Matrix4(1);
         const Vector4 shadowViewDepth = -glm::transpose(view * worldFromShadow)[2];
         const float shadowSoftness = std::isfinite(graphics.shadowSoftness) && useViewportShadows
             ? std::clamp(graphics.shadowSoftness, 0.f, .1f) : 0.f;
@@ -2303,7 +2380,7 @@ void main()
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-        MaterialSamplerScope materialSamplers(m_materialSampler, nearShadowReady ? m_nearShadow.texture : 0);
+        MaterialSamplerScope materialSamplers(m_materialSampler, nearShadowReady ? m_nearShadow.texture : 0, closeShadowReady ? m_closeShadow.texture : 0);
 
         Shader *currentShader = nullptr;
         bool softDepthReady = false, softColorReady = false;
@@ -2484,6 +2561,13 @@ void main()
                         reach * .85f, useViewportShadows ? reach : 0.f));
                     currentShader->SetVec4("canisShadowScale", Vector4(m_farShadow.scale, m_nearShadow.scale));
                     currentShader->SetFloat("canisShadowSoftness", shadowSoftness);
+                    if (currentShader->GetUniformType("canisCloseShadowMap") == GL_SAMPLER_2D)
+                    {
+                        const bool useClose = useNear && closeShadowReady;
+                        currentShader->SetInt("canisCloseShadowMap", useClose ? int(CloseShadowUnit) : 6);
+                        currentShader->SetMat4("canisCloseShadowFromFar", closeFromFar);
+                        currentShader->SetVec3("canisCloseShadow", useClose ? Vector3(closeUp.weight, m_closeShadow.scale) : Vector3(0));
+                    }
                 }
 
                 currentShader->SetInt("pointLightCount", static_cast<int>(pointLights.size()));

@@ -24,13 +24,13 @@ struct LocalLight {
 struct Probe { position:vec4f, extent:vec4f, params:vec4f, sh:array<vec4f,9> }
 struct Camera {
     vp:mat4x4f, eyeSpacing:vec4f, light:vec4f, sun:vec4f, ambient:vec4f,
-    shadowVP:array<mat4x4f,2>,
+    shadowVP:array<mat4x4f,3>,
     lightCount:u32, cascades:u32, shadowSize:u32, softness:f32,
     viewDepth:vec4f, ranges:vec4f, scale:vec4f,
     lights:array<LocalLight,32>,
     viewport:vec4f, probeInfo:vec4f, probes:array<Probe,6>,
     weather:vec4f, shadowChanges:array<vec4f,8>, history:vec4u, inverseProjection:mat4x4f, skyRay:mat4x4f, skyMix:vec4f, cloudMin:vec4f, cloudMax:vec4f, cloudWind:vec4f, cloudSun:vec4f,
-    fog:vec4f, fogColor:vec4f, ground:vec4f,
+    fog:vec4f, fogColor:vec4f, ground:vec4f, closeUp:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera:Camera;
 @group(0) @binding(1) var shadows:texture_depth_2d_array;
@@ -160,13 +160,36 @@ fn filteredSun(world:vec3f,cosine:f32,farUV:vec3f,nearUV:vec3f,farSlope:ShadowGr
     if (fade == 0.) { return 1.; }
     var nearWeight = 0.;
     var blocked = 0.;
-    if (camera.cascades == 2u && depth < range.y && all(nearUV >= vec3f(0)) && all(nearUV < vec3f(1))) {
+    // People close to the camera have a map of their own. All maps look along the sun, so their slopes only differ in scale.
+    var closeWeight = 0.;
+    if (camera.cascades == 3u) {
+        let at = shadowUV(world,2u);
+        let edge = min(min(at.x,1.-at.x),min(at.y,1.-at.y));
+        closeWeight = camera.closeUp.x*smoothstep(.002,.06,edge)*step(0.,at.z)*step(at.z,1.);
+        if (closeWeight > 0.) {
+            let ratio = vec3f(vec2f(camera.scale.z/camera.closeUp.y),camera.scale.w/camera.closeUp.z);
+            let slope = planeSlope(nearSlope.dx*ratio,nearSlope.dy*ratio);
+            // The sun is a disc, so the edge of a shadow is some millimetres wide. Skin shows that and takes four
+            // filters side by side. Hair and cloth hide it, and one is enough for them.
+            if (skin.x > 0.) {
+                let a = vec2f(1.6,.6)/f32(camera.shadowSize);
+                let b = vec2f(-a.y,a.x);
+                let sum = filterMap(at+vec3f(a,dot(slope,a)),slope,2,camera.closeUp.yz,bias)+filterMap(at-vec3f(a,dot(slope,a)),slope,2,camera.closeUp.yz,bias)
+                         +filterMap(at+vec3f(b,dot(slope,b)),slope,2,camera.closeUp.yz,bias)+filterMap(at-vec3f(b,dot(slope,b)),slope,2,camera.closeUp.yz,bias);
+                blocked = closeWeight*.25*sum;
+            } else { blocked = closeWeight*filterMap(at,slope,2,camera.closeUp.yz,bias); }
+        }
+        if (closeWeight >= 1.) { return 1.-blocked*fade; }
+    }
+    var usual = 0.;
+    if (camera.cascades >= 2u && depth < range.y && all(nearUV >= vec3f(0)) && all(nearUV < vec3f(1))) {
         nearWeight = 1.-smoothstep(range.x,range.y,depth);
-        blocked = nearWeight * filterMap(nearUV,planeSlope(nearSlope.dx,nearSlope.dy),1,camera.scale.zw,bias);
+        usual = nearWeight * filterMap(nearUV,planeSlope(nearSlope.dx,nearSlope.dy),1,camera.scale.zw,bias);
     }
     if (nearWeight < 1.) {
-        blocked += (1.-nearWeight)*filterMap(farUV,planeSlope(farSlope.dx,farSlope.dy),0,camera.scale.xy,bias);
+        usual += (1.-nearWeight)*filterMap(farUV,planeSlope(farSlope.dx,farSlope.dy),0,camera.scale.xy,bias);
     }
+    blocked += (1.-closeWeight)*usual;
     return 1.-blocked*fade;
 }
 struct Vertex {
@@ -350,6 +373,7 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     let uvX = dpdx(uvOverride); let uvY = dpdy(uvOverride); let acrossHair = fwidth(v.alpha);
     let packed = textureSample(roughnessMap,roughnessSampler,uvOverride);
     let roughness = packed[u32(round(v.surface.w))];
+    let gloss = packed.g;
     let ao = select(1.,packed.a,packedAO);
     let spec = textureSample(specularMap,specularSampler,uvOverride).r;
     let metal = textureSample(metalMap,metalSampler,uvOverride).r;
@@ -364,6 +388,7 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
         // The factor and the paint on the points are linear in glTF, and skin shows any error in them.
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         base = pow(base,vec3f(1.+.22*skin.w));
+        skinOil = oilOf(gloss);
     } else if (v.object.w < -10.) {
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         partRough = max(packed.g,.01);
@@ -471,7 +496,7 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
             // Match filteredSun's cascade selection. Keep old and new
             // caster footprints separate so movement leaves no stale shadow.
             let depth=dot(camera.viewDepth,vec4f(v.world,1));
-            let near=camera.cascades==2u && depth<camera.ranges.y &&
+            let near=camera.cascades>=2u && depth<camera.ranges.y &&
                      all(nearUV>=vec3f(0)) && all(nearUV<vec3f(1));
             let far=camera.cascades!=0u && (!near || depth>camera.ranges.x);
             if ((!far || (outsideChange(farUV.xy,camera.shadowChanges[0]) &&
@@ -1004,7 +1029,7 @@ void EditorViewport::prepareShadows(uint32_t size, uint32_t count)
     // Even unlit frames need a valid texture for the shared fragment layout.
     size = count ? size : 1;
     count = std::max(count, 1u);
-    if (mapSize == size && layers == count) return;
+    if (mapSize == size && layers >= count) return; // a close-up comes and goes without new maps
     releaseShadows();
     mapSize = size;
     layers = count;
@@ -1330,7 +1355,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             frame.vertices.size() > limits.maxBufferSize / sizeof(ViewportVertex)) return 0;
     }
     auto camera = frame.camera;
-    if (camera.lightCount > 32 || camera.cascades > 2 ||
+    if (camera.lightCount > 32 || camera.cascades > 3 ||
         (camera.cascades && (!camera.shadowSize || camera.shadowSize > 2048))) return 0;
     if (!device)
         init(d);
@@ -1350,7 +1375,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     auto current = frame.probes ? frame.probes : emptyProbes;
     if (current != probes) { probes = current; mapSize = 0; }
     const bool reuseShadows = frame.reuseStereoShadows && shadowMap &&
-        mapSize == camera.shadowSize && layers == camera.cascades;
+        mapSize == camera.shadowSize && layers >= camera.cascades;
     if (frame.reuseGeometry || reuseShadows)
     {
         static bool loggedGeometry = false, loggedShadows = false;
@@ -1379,7 +1404,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (resident || needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
     if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
     bool recordLight=false;
-    if (allowLightingHistory && samples == 1 && resident && playerFrame && frame.surfaces.empty() && !frame.probes &&
+    if (allowLightingHistory && camera.cascades < 3 && samples == 1 && resident && playerFrame && frame.surfaces.empty() && !frame.probes &&
         !frame.opaqueParts.empty() && frame.effects.empty() && !std::getenv("CANIS_NO_HISTORY"))
     {
         if (!history) history=std::make_shared<LightingHistory>();
@@ -1556,7 +1581,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
                     const auto &mesh = frame.meshes[part.first];
                     wgpuRenderPassEncoderSetVertexBuffer(shadow, 0, mesh->vertices, 0, WGPU_WHOLE_SIZE);
                     wgpuRenderPassEncoderSetIndexBuffer(shadow, mesh->indices, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-                    wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.from, 0, 2*part.first+layer);
+                    wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.from, 0, 4*part.first+layer);
                 }
                 else wgpuRenderPassEncoderDrawIndexed(shadow, part.count, 1, part.first, 0, layer);
             };

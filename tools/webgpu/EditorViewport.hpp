@@ -61,7 +61,7 @@ std::shared_ptr<MaterialImage> uploadProbes(WGPUDevice, unsigned count, const ui
 struct ViewportCamera
 {
     float vp[16], eyeSpacing[4], light[4], sun[4], ambient[4];
-    float shadowVP[2][16];
+    float shadowVP[3][16]; // far, near, and the people close to the camera
     uint32_t lightCount, cascades, shadowSize;
     float softness, viewDepth[4], ranges[4], scale[4];
     ViewportLight lights[32];
@@ -74,6 +74,7 @@ struct ViewportCamera
     float skyRay[16], skyMix[4], cloudMin[4], cloudMax[4], cloudWind[4], cloudSun[4];
     float fog[4]{}, fogColor[4]{}; // on blended things, as in Renderer::PostSettings
     float ground[4]{}; // light from below
+    float closeUp[4]{}; // weight, world units per texel and depth of the third shadow map
 };
 // One immutable vertex/index pair per asset primitive. Pose matrices are
 // streamed separately, so animated copies share the same bind geometry.
@@ -203,7 +204,7 @@ class EditorViewport
         std::vector<DrawKey> keys;
         void reset();
     };
-    DrawList opaqueList, shadowLists[2];
+    DrawList opaqueList, shadowLists[3];
     void drawList(WGPURenderPassEncoder, DrawList &, const ViewportFrame &, int layer, bool recordIds = false);
     WGPURenderPipeline pipelines[PassCount]{};
     WGPUBindGroup groups[PassCount]{};
@@ -219,7 +220,7 @@ class EditorViewport
     std::shared_ptr<MaterialImage> white, blackSky, noise, emptyNoise;
     void drawSky(WGPURenderPassEncoder, const ViewportFrame &);
     WGPUTexture shadowMap{};
-    WGPUTextureView shadowArray{}, slices[2]{};
+    WGPUTextureView shadowArray{}, slices[3]{};
     uint32_t mapSize{}, layers{};
     void prepareShadows(uint32_t size, uint32_t count);
     void releaseShadows();

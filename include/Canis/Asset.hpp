@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -938,6 +939,7 @@ namespace Canis
         bool GetPoseVisibilityBounds(const Pose3D &_pose, Vector3 &_min, Vector3 &_max, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
         bool HasDeformingGeometry() const;
         const std::vector<Primitive3D>& BindPrimitives() const { return m_primitives; }
+        bool HasLivingSkin() const { return std::any_of(m_primitives.begin(), m_primitives.end(), [](const Primitive3D& p) { return p.skin; }); }
         const Pose3D& SharedPose() const { return m_sharedPose; }
         bool BuildTriangleMesh(std::vector<Vector3> &_vertices, std::vector<u32> &_indices, i32 _nodeIndex = -1, bool _applyNodeTransform = true) const;
 
