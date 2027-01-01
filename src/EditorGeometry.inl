@@ -140,6 +140,7 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                 hasClouds = frame.cloudNoise != nullptr;
             }
             const auto &settings = GetGraphicsSettings();
+            frame.antiAliasing = m_capturingProbe ? 1 : settings.antiAliasing;
             Matrix4 shadowFit[2]{Matrix4(1), Matrix4(1)};
             if (!request->normals)
             {
@@ -476,7 +477,8 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                             if (materials)
                             {
                                 // Depth is kept in sixteenths, as in OpenGL. Below half a step it is plain in both.
-                                const bool living = material && int(std::clamp(material->skin.x, 0.f, 1.f) * 15 + .5f) > 0;
+                                const Vector4 skin = Material::SkinOf(material);
+                                const bool living = skin.x > 0.f;
                                 int maps[] = {
                                     surface && surface->albedoId >= 0 ? surface->albedoId : part.textureId,
                                     surface && surface->normalId >= 0 ? surface->normalId : part.normalTextureId,
@@ -535,13 +537,13 @@ if ((!m_capturingProbe || GraphicsBackend::webGPUOnly) && (!m_stereoFrame || Gra
                                     // Four settings of four bits, below every other meaning of a program.
                                     int packed = 0;
                                     for (int k = 0; k < 4; ++k)
-                                        packed |= int(std::clamp(material->skin[k], 0.f, 1.f) * 15 + .5f) << (4 * k);
+                                        packed |= int(skin[k] * 15 + .5f) << (4 * k);
                                     program = -float(16 + packed);
                                     if (images[1]) normalScale = surface ? surface->normalScale : 1.f;
                                 }
                                 else if (!program && !surface && images[3] && part.roughnessTextureId >= 0)
                                 {
-                                    program = -12; // worn by a person or growing on one
+                                    program = part.groom ? -13 : -12; // locks of hair, or anything else a person wears or has
                                     if (images[1]) normalScale = 1.f;
                                 }
                                 blend |= (!program || program == -12) && images[0] && images[0]->translucent;

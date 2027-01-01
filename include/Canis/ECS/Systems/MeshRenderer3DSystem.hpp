@@ -130,6 +130,10 @@ namespace Canis
         unsigned int m_debugGizmoVao = 0;
         unsigned int m_debugGizmoVbo = 0;
         unsigned int m_materialSampler = 0;
+        struct { unsigned int framebuffer = 0, color = 0, depth = 0; int width = 0, height = 0, samples = 0, target = 0; bool ready = false; } m_edges;
+        bool BeginSmoothEdges(int samples);
+        void EndSmoothEdges();
+        void ReleaseSmoothEdges();
         unsigned int m_softColorTexture = 0;
         int m_softColorWidth = 0, m_softColorHeight = 0;
         unsigned int m_softDepthTexture = 0;

@@ -1,6 +1,6 @@
 --- a/project/assets/shaders/model3d.fs
 +++ b/project/assets/shaders/model3d.fs
-@@ -2,6 +2,7 @@
+@@ -2,9 +2,11 @@
  [CANIS SHADOW SAMPLING]
  [CANIS DIRECT LIGHTING]
  [CANIS PROBE LIGHTING]
@@ -8,7 +8,20 @@
  
  in vec3 fragmentNormal;
  in vec2 fragmentUV;
-@@ -149,6 +150,19 @@
++in float fragmentGroom;
+ in vec3 fragmentWorldPos;
+ in vec3 fragmentBakedLighting;
+ uniform bool useBakedVertexLighting;
+@@ -116,7 +118,7 @@
+     if (projCoords.z > 1.0)
+         return 0.0;
+ 
+-    float bias = max(0.0008 * (1.0 - dot(n, lightDir)), 0.0006);
++    float bias = canisSkinSurface && canisSkin.x > 0.0 ? 0.0036 : max(0.0008 * (1.0 - dot(n, lightDir)), 0.0006);
+     return CanisSampleDirectionalShadow(directionalShadowMap, projCoords, bias);
+ }
+ 
+@@ -149,6 +151,19 @@
          discard;
  
      vec3 albedoLinear = SRGBToLinear(albedo.rgb);
@@ -28,16 +41,20 @@
  
      float specularTex = useSpecularMap ? texture(specularMap, fragmentUV).r : 1.0;
      float roughnessTex = useRoughnessMap ? texture(roughnessMap, fragmentUV)[clamp(roughnessChannel,0,3)] : 1.0;
-@@ -157,6 +171,8 @@
+@@ -157,6 +172,12 @@
      float specular = clamp(specularValue * specularTex, 0.0, 1.0);
      float roughness = clamp(roughnessValue * roughnessTex, 0.0, 1.0);
      float metallic = clamp(metallicValue * metallicTex, 0.0, 1.0);
 +    if (part)
 +        roughness = texture(roughnessMap, fragmentUV).g;
++    bool hair = part && canisGroom > 0;
++    float cover = hair ? CanisHairSurface(fragmentUV, fragmentGroom, fragmentWorldPos, viewDir, albedoLinear, n, roughness) : 1.0;
++    if (hair && canisGroom == 1 && cover < 0.5)
++        discard;
  
      if (weatherSurface && weatherWetnessEnabled)
      {
-@@ -175,14 +191,20 @@
+@@ -175,14 +196,24 @@
  
      vec3 ambientLinear = clamp(ambientLightColor, vec3(0.0), vec3(1.0)) * max(ambientLightIntensity, 0.0);
      bool baked = useBakedVertexLighting && !disableBakedLighting;
@@ -46,6 +63,9 @@
 +
 +    if (skin)
 +        litColor += (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear + CanisGroundLight(n)) * CanisSkinSheen(film, viewDir);
++    if (hair)
++        litColor = CanisHairSky(albedoLinear, canisHairAxis, viewDir, roughness, canisHairLock) *
++            (baked ? max(fragmentBakedLighting, vec3(0)) : ambientLinear + CanisGroundLight(n));
  
      if (useDirectionalLight && CanisDirectLightVisible(directionalLightMode, baked))
      {
@@ -55,23 +75,50 @@
 -        litColor += lightContribution * (1.0 - (shadow * 0.95));
 +        vec3 lightContribution = skin
 +            ? CanisSkinContribution(n, film, viewDir, lightDir, albedoLinear) * directionalLightColor * directionalLightIntensity
++            : hair ? CanisHairLight(albedoLinear, n, canisHairAxis, lightDir, viewDir, roughness, canisHairLock) * directionalLightColor * directionalLightIntensity
 +            : part ? CanisPartContribution(n, viewDir, lightDir, albedoLinear, roughness) * directionalLightColor * directionalLightIntensity
 +            : EvaluateLightContribution(n, viewDir, lightDir, directionalLightColor, directionalLightIntensity, roughness, specular, metallic, albedoLinear);
-+        litColor += lightContribution * (skin ? CanisTissueShadow(1.0 - shadow, reach) : vec3(1.0 - (shadow * 0.95)));
++        litColor += lightContribution * (skin ? CanisTissueShadow(1.0 - shadow, reach) : hair ? vec3(1.0 - shadow * (1.0 - 0.28 * canisHairLock)) : vec3(1.0 - (shadow * 0.95)));
      }
  
      for (int i = 0; i < pointLightCount && i < CANIS_MAX_POINT_LIGHTS; ++i)
-@@ -201,7 +223,9 @@
+@@ -201,7 +232,10 @@
          if (attenuation <= 0.0) continue;
          attenuation *= CanisLightAttenuation(i, toLight, baked);
          vec3 lightColor = pointLightColors[i] * pointLightIntensities[i];
 -        litColor += EvaluateLightContribution(n, viewDir, lightDir, lightColor, attenuation, roughness, specular, metallic, albedoLinear);
 +        litColor += skin ? CanisSkinContribution(n, film, viewDir, lightDir, albedoLinear) * lightColor * attenuation
++            : hair ? CanisHairLight(albedoLinear, n, canisHairAxis, lightDir, viewDir, roughness, canisHairLock) * lightColor * attenuation
 +            : part ? CanisPartContribution(n, viewDir, lightDir, albedoLinear, roughness) * lightColor * attenuation
 +            : EvaluateLightContribution(n, viewDir, lightDir, lightColor, attenuation, roughness, specular, metallic, albedoLinear);
      }
  
      litColor += CanisProbeLighting(fragmentWorldPos,n,viewDir,albedoLinear,roughness,
+@@ -209,5 +243,5 @@
+     vec3 emissionTex = useEmissionMap ? texture(emissionMap, fragmentUV).rgb : vec3(1.0);
+     litColor += SRGBToLinear(emissionColor.rgb * emissionTex) * max(emissionIntensity, 0.0);
+     if(useEmbeddedEmissionMap && !useEmissionMap)litColor+=SRGBToLinear(texture(embeddedEmissionMap,fragmentUV).rgb)*embeddedEmissionFactor;
+-    color = vec4(canisProbeCapture ? litColor : LinearToSRGB(ACESFilm(litColor)), albedo.a);
++    color = vec4(canisProbeCapture ? litColor : LinearToSRGB(ACESFilm(litColor)), hair ? cover : albedo.a);
+ }
+--- a/project/assets/shaders/model3d.vs
++++ b/project/assets/shaders/model3d.vs
+@@ -32,6 +32,7 @@
+ out vec2 fragmentUV;
+ out vec3 fragmentWorldPos;
+ out vec3 fragmentBakedLighting;
++out float fragmentGroom;
+ 
+ void main()
+ {
+@@ -45,6 +46,7 @@
+     fragmentUV = vec2(vertexUV.x, vertexUV.y);
+     fragmentWorldPos = worldPos.xyz;
+     fragmentBakedLighting = CanisBakedLighting(vertexLighting.rgb);
++    fragmentGroom = vertexLighting.a;
+ 
+     gl_Position = P * V * worldPos;
+ }
 --- a/project/assets/shaders/postprocess_ssao.fs
 +++ b/project/assets/shaders/postprocess_ssao.fs
 @@ -1,4 +1,5 @@
@@ -88,7 +135,7 @@
  
  out vec4 color;
  
-@@ -19,11 +21,62 @@
+@@ -19,11 +21,73 @@
      return view.xyz / max(view.w, 0.00001);
  }
  
@@ -120,7 +167,7 @@
 +        q = (floor(q / texelSize) + 0.5) * texelSize; // where the depth was measured, or flat ground shades itself
 +        vec3 v = ReconstructViewPosition(q, texture(sceneDepthTexture, q).r) - center;
 +        float d = length(v);
-+        sum += max(0.0, dot(v, normal) / max(d, 0.0001) - 0.12) * clamp(1.0 - d * d / (ssaoDistance * ssaoDistance), 0.0, 1.0);
++        sum += max(0.0, dot(v, normal) / max(d, 0.0001) - 0.2) * clamp(1.0 - d * d / (ssaoDistance * ssaoDistance), 0.0, 1.0);
 +    }
 +    return clamp(1.0 - sum * ssaoStrength / 14.0, 0.0, 1.0);
 +}
@@ -138,6 +185,17 @@
 +#endif
 +}
 +
++// Shade is never grey: light that reaches a crease has touched its colour more than once, and direct sun
++// does not care about creases. The pixel's own colour stands in for both.
++vec3 ShadeTint(float shade, vec3 light)
++{
++    float top = max(light.r, max(light.g, light.b));
++    shade = mix(shade, 1.0, 0.5 * smoothstep(0.35, 1.1, top));
++    vec3 c = light / max(top, 0.0001) * clamp(top, 0.2, 0.8);
++    vec3 a = 2.0404 * c - 0.3324, b = -4.7951 * c + 0.6417, k = 2.7552 * c + 0.6903;
++    return max(vec3(shade), ((shade * a + b) * shade + k) * shade);
++}
++
  void main()
  {
      vec4 source = texture(inputTexture, fragmentUV);
@@ -145,7 +203,7 @@
      vec3 centerPosition = ReconstructViewPosition(fragmentUV, centerDepth);
 +    if (ssaoDistance > 0.0)
 +    {
-+        color = vec4(source.rgb * BlockMean(ContactShade(fragmentUV, centerDepth, centerPosition), centerPosition.z), source.a);
++        color = vec4(source.rgb * ShadeTint(BlockMean(ContactShade(fragmentUV, centerDepth, centerPosition), centerPosition.z), source.rgb), source.a);
 +        return;
 +    }
      float occlusion = 0.0;

@@ -131,7 +131,8 @@ float CanisSampleDirectionalShadow(sampler2D shadowMap, vec3 uvDepth, float bias
         fade -= smoothstep(canisShadowRanges.z, canisShadowRanges.w, viewDepth);
     }
 
-    float biasInTexels = 0.55 * clamp(bias / 0.0006, 1.0, 3.0);
+    // Skin asks for the most: a collarbone is smaller than a texel and would shade itself in blocks.
+    float biasInTexels = 0.55 * clamp(bias / 0.0006, 1.0, 6.0);
     // Keep one far-filter call site. Some drivers inline every nine-tap filter,
     // even on mutually exclusive branches of the cascade transition.
     float nearShadow = 0.0;

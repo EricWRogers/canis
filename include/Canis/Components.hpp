@@ -1100,8 +1100,16 @@ namespace Canis
         std::vector<i32> materialIds = {};
         Color color = Color(1.0f);
         // Light in living skin: depth, pores, oil and water, each 0 to 1. A depth of 0 keeps the plain material.
+        // Below 0 is the usual skin, unless materialId replaces the surface. A model without a Material has it too.
         // Only surfaces that the model names human_skin, human_face or human_lips use it. A game can wet a swimmer.
-        Vector4 skin = Vector4(0.0f);
+        Vector4 skin = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
+        // What both renderers use, in the steps that the WebGPU one can store.
+        static Vector4 SkinOf(const Material* _material)
+        {
+            if (_material && _material->skin.x < 0.0f && _material->materialId >= 0) return Vector4(0.0f); // replaced as a whole
+            if (!_material || _material->skin.x < 0.0f) return Vector4(11.0f, 12.0f, 4.0f, 0.0f) / 15.0f;
+            return glm::round(glm::clamp(_material->skin, 0.0f, 1.0f) * 15.0f) / 15.0f;
+        }
         MaterialFields materialFields = {};
     };
 

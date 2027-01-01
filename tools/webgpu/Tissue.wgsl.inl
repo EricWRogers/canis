@@ -45,4 +45,77 @@ fn partContribution(n:vec3f,view:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let h=normalize(dir+view); let nl=max(dot(n,dir),0.);
     return base*.8*nl+vec3f(tissueLobe(nl,max(dot(n,view),.001),max(dot(n,h),0.),dot(h,view),max(partRough,.2),.04));
 }
+fn hairLane(x:f32,wide:f32)->f32 {
+    let whole=floor(x); let i=whole-997.*floor(whole/997.); let f=smoothstep(0.,1.,fract(x));
+    let a=fract(sin(i*12.9898)*43758.547); let b=fract(sin((i+1.)*12.9898)*43758.547);
+    return (mix(a,b,f)-.5)*(1.-smoothstep(.22,.72,wide));
+}
+fn hairCover(side:f32,across:f32,along:f32,pixels:f32,wide:f32,loose:bool)->f32 {
+    let edge=abs(2.*side-1.); var cover=1.; var apart=0.; var width=1.;
+    if(loose) {
+        apart=smoothstep(3.,7.,pixels)*(1.-smoothstep(.15,.40,wide*64.));
+        width=1.-mix(.80,.20,apart)*smoothstep(.60,1.02,along);
+        cover=mix(width,saturate((width-edge)*pixels+.5),smoothstep(.5,2.,pixels));
+        cover=mix(1.,cover,smoothstep(0.,.05,1.-width));
+    }
+    let phase=6.28318*across+6.*along;
+    cover*=1.-.64*smoothstep(.52,2.35,pixels)*smoothstep(.38+.10*sin(phase),1.09,edge/max(width,.05));
+    if(apart>0.) {
+        let lane=across*64.; let next=smoothstep(1.-clamp(wide*64.,.02,1.),1.,fract(lane));
+        let chance=mix(fract(sin(floor(lane)*12.9898)*43758.547),fract(sin((floor(lane)+1.)*12.9898)*43758.547),next);
+        let stop=1.-.50*chance*chance*chance; let start=.05*fract(chance*7.31);
+        cover*=mix(1.,(1.-smoothstep(stop-.06,stop+.06,along))*smoothstep(start-.02,start+.02,along),apart);
+    }
+    return cover;
+}
+// Set for a person's hair: the way along the fibres, 1 on a lock or 0 on the scalp, and how much of the pixel is hair.
+var<private> hairAxis:vec3f;
+var<private> hairLock:f32;
+var<private> hairPart:f32;
+var<private> isHair:bool;
+fn hairShine(base:vec3f,n:vec3f,l:vec3f,v:vec3f,rough:f32)->vec3f {
+    let h=normalize(l+v);
+    let tilt=clamp(.56*(.48-rough),-.09,.09);
+    let a=dot(normalize(hairAxis+(.085+tilt)*n),h); let b=dot(normalize(hairAxis+(-.14+tilt)*n),h);
+    let exponent=clamp(21./(rough*rough),38.,230.);
+    let own=sqrt(base); let tint=mix(own,vec3f(dot(own,vec3f(.30,.59,.11))),.38);
+    return 1.34*(vec3f(.017)*pow(max(0.,1.-a*a),exponent)+.086*tint*pow(max(0.,1.-b*b),exponent*.34))*smoothstep(-.16,.7,dot(n,l));
+}
+fn hairLight(base:vec3f,n:vec3f,l:vec3f,v:vec3f,rough:f32)->vec3f {
+    let nl=dot(n,l);
+    let lit=.84*base*(.11+.76*mix(max(nl,0.),max(0.,(nl+.45)/1.45),.55*hairLock));
+    let back=smoothstep(.02,.91,-nl)*smoothstep(.08,.91,-dot(l,v)); let grazing=1.-smoothstep(.06,.8,abs(dot(n,v)));
+    return lit+hairShine(base,n,l,v,rough)+.47*hairLock*back*sqrt(base)*(.28+.72*grazing);
+}
+fn hairSky(base:vec3f,v:vec3f,rough:f32)->vec3f {
+    return base*(1.+.35*hairLock)+hairLock*.20*sqrt(base)*(1.15-rough)*(.35+.65*(1.-abs(dot(hairAxis,v))));
+}
+// The derivatives come from outside, where every pixel takes them.
+fn hairSurface(uv:vec2f,groom:f32,view:vec3f,x:vec3f,y:vec3f,a:vec2f,b:vec2f,across:f32,base:ptr<function,vec3f>,normal:ptr<function,vec3f>) {
+    isHair=true; hairLock=0.; hairPart=1.;
+    let role=floor(groom+.001); let side=saturate(2.*(groom-role)); let along=1.-uv.y;
+    let wide=abs(a.x)+abs(b.x); let pixels=.5/max(across*2.,.00001);
+    var n=*normal;
+    if(dot(n,view)<0.) { n=-n; }
+    // Screen rows run down here and up in OpenGL, which turns y and b around. Both enter each product once.
+    let det=a.x*b.y-a.y*b.x;
+    var u=(x*b.y-y*a.y)*sign(det); var v=(x*b.x-y*a.x)*sign(det);
+    u-=dot(n,u)*n; v-=dot(n,v)*n;
+    u=select(vec3f(0),normalize(u),dot(u,u)>1.e-26);
+    hairAxis=select(vec3f(0,1,0),normalize(v),dot(v,v)>1.e-26);
+    if(role>=2.) { hairLock=1.; }
+    if(role>=2. && wide*58.<.72) { // finer than a pixel, a lock is one tone
+        let s=uv.x+.004*sin(7.*along+40.*uv.x)+.0016*sin(19.*along+97.*uv.x);
+        let single=hairLane(s*460.+7.,wide*460.); let strand=hairLane(s*171.+3.,wide*171.); let clump=hairLane(s*58.,wide*58.);
+        var c=*base*max(.35,1.+.55*(.62*clump+.60*strand+.52*single));
+        c=mix(c,c*vec3f(1.13,.99,.84),clamp(2.*hairLane(s*113.+11.,wide*113.),-.6,.6));
+        *base=c;
+        let lean=.75*hairLane(s*83.+5.,wide*83.)+.85*hairLane(s*233.+9.,wide*233.)+.6*single;
+        n=normalize(n+.34*lean*u);
+        hairAxis=normalize(hairAxis+.10*(strand+single)*n+.05*clump*u);
+        partRough=clamp(.90*partRough+.14*strand,.2,.94);
+    }
+    if(role>=2.) { hairPart=hairCover(side,uv.x,along,pixels,wide,role>3.5); }
+    *normal=n;
+}
 )WGSL"

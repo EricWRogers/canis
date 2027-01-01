@@ -673,6 +673,7 @@ namespace Canis
             bool bakedLighting = false;
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
             bool skin = false; // living skin, by the name of its material
+            bool groom = false;
             i32 normalTextureId = -1, emissionTextureId = -1;
             i32 roughnessTextureId = -1; // cloth, hair and eyes of a person, see Material::skin
             Vector3 emissionFactor{0};
@@ -741,6 +742,7 @@ namespace Canis
             bool bakedLighting = false;
             std::map<std::string, std::vector<Vector3>> lightingScenarios;
             bool skin = false; // living skin, by the name of its material
+            bool groom = false; // locks of hair. The alpha of a vertex holds the role of its strand, 1 to 4, and half the way across it
             i32 normalTextureId = -1, emissionTextureId = -1;
             i32 roughnessTextureId = -1; // cloth, hair and eyes of a person, see Material::skin
             Vector3 emissionFactor{0};

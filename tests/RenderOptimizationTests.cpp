@@ -1526,6 +1526,51 @@ static void GraphicsShadowQuality(Window& window) {
     std::cout<<"Runtime shadow off/low/high transitions preserve framebuffer state\n";
 }
 
+static void SmoothEdges(Window& window) {
+    const auto graphics = GetGraphicsSettings();
+    Scene scene; scene.Init(nullptr, &window, nullptr); window.SetRenderSize(320, 240);
+    auto camera = scene.CreateEntity("Camera"); camera.AddComponent<Transform>();
+    camera.AddComponent<Camera>()->primary = true;
+    ModelAsset::PrimitiveBuild3D slope;
+    slope.vertices = {{{-1,-1,0},{0,0,1},{}}, {{1,-.8f,0},{0,0,1},{}}, {{-.9f,1,0},{0,0,1},{}}};
+    slope.indices = {0, 1, 2};
+    const int id = AssetManager::CreateModel();
+    Check(AssetManager::GetModel(id)->SetRuntimePrimitives({slope}), "Edge fixture failed");
+    auto mesh = scene.CreateEntity("Slope"); mesh.AddComponent<Transform>()->position = {0, 0, -3};
+    mesh.AddComponent<Model>()->modelId = id;
+    MeshRenderer3DSystem renderer; renderer.scene = &scene; renderer.window = &window; renderer.Create();
+    RenderTarget target; EnsureRenderTarget(target, 320, 240);
+    std::vector<unsigned char> pixels(320 * 240 * 4);
+    std::vector<float> depths(320 * 240);
+    int between[4]{}, covered[4]{}, k = 0;
+    for (const int samples : {1, 2, 4, 1}) {
+        GetGraphicsSettings().antiAliasing = samples;
+        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer); glViewport(0, 0, 320, 240); glDepthMask(GL_TRUE);
+        glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        renderer.Update(scene.GetRegistry(), 1.f / 60);
+        GLint draw = 0, read = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw); glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        Check(draw == int(target.framebuffer) && read == draw, "Smooth edges lost the world framebuffer");
+        Check(!glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE), "Smooth edges left coverage by alpha on");
+        glReadPixels(0, 0, 320, 240, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glReadPixels(0, 0, 320, 240, GL_DEPTH_COMPONENT, GL_FLOAT, depths.data());
+        const auto at = [&](int x, int y) { return pixels.data() + 4 * (320 * y + x); };
+        const int solid = at(130, 90)[2]; // inside, against the blue of the cleared view
+        Check(solid < 250, "Edge fixture is not in the picture");
+        for (int i = 0; i < 320 * 240; ++i) {
+            between[k] += pixels[4 * i + 2] > solid + 8 && pixels[4 * i + 2] < 247;
+            covered[k] += depths[i] < 1;
+        }
+        Check(glGetError() == GL_NO_ERROR, "Smooth edges introduced a GL error");
+        ++k;
+    }
+    Check(!between[0] && !between[3] && between[1] > 50 && between[2] > between[1], "Edges did not get smoother with more samples");
+    Check(std::abs(covered[2] - covered[0]) < 200 && covered[0] > 1000, "Smooth edges lost the depth of the view");
+    renderer.OnDestroy(); glBindFramebuffer(GL_FRAMEBUFFER, 0); DestroyRenderTarget(target);
+    AssetManager::FreeModel(id); GetGraphicsSettings() = graphics;
+    std::cout << "Edges get smoother with more samples, and depth and framebuffer survive\n";
+}
+
 static void CombinedColliderAndVehicle(Window& window) {
     Scene scene;scene.Init(nullptr,&window,nullptr);
     ModelAsset::PrimitiveBuild3D plane;
@@ -2807,7 +2852,7 @@ int main(int argc,char** argv) {
         ScreenUiAfterPostProcessing(window);
         OrbitShadowCoverage(window);
         SubTexelDirectionalShadows();
-        GraphicsShadowQuality(window);
+        GraphicsShadowQuality(window);SmoothEdges(window);
         StaticShadowBaking(window);
         ShadowTextureIsolation(window);
         ParticleSpawnShapes(window);

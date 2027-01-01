@@ -421,6 +421,50 @@ static void Component(const std::filesystem::path &path)
     Near(animation.pose.shapeWeights[0], 1, "Back to the clip");
 }
 
+// A lock of hair keeps its strand role and the way across it in the alpha of its vertices, and people are lit as skin by default.
+static void People(const std::filesystem::path &root)
+{
+    Fixture f;
+    const int position = f.Floats({0, 0, 0, .01f, 0, 0, 0, 1, 0, .01f, 1, 0}, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[0.01,1,0]");
+    const int normal = f.Floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1}, "VEC3", 3);
+    const int groom = f.Floats({0, 0, 4, 1, 0, 4, 0, 1, 1, 1, 1, 1}, "VEC3", 3);
+    const std::vector<uint32_t> indices{0, 1, 2, 1, 3, 2};
+    const int index = f.Accessor("{\"bufferView\":" + std::to_string(f.View(indices.data(), indices.size() * 4)) +
+                                 ",\"componentType\":5125,\"count\":6,\"type\":\"SCALAR\"}");
+    const auto part = [&](int material) {
+        return "{\"attributes\":{\"POSITION\":" + std::to_string(position) + ",\"NORMAL\":" + std::to_string(normal) +
+               ",\"_CANIS_GROOM\":" + std::to_string(groom) + "},\"indices\":" + std::to_string(index) +
+               ",\"material\":" + std::to_string(material) + "}";
+    };
+    std::ofstream(root / "hair.bin", std::ios::binary) << f.binary;
+    std::ofstream(root / "hair.gltf") << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+        "\"materials\":[{\"name\":\"human_hair\"},{\"name\":\"wood\"}],\"meshes\":[{\"primitives\":[" << part(0) << "," << part(1) <<
+        "]}],\"buffers\":[{\"uri\":\"hair.bin\",\"byteLength\":" << f.binary.size() << "}],\"bufferViews\":[" << f.views <<
+        "],\"accessors\":[" << f.accessors << "]}";
+    ModelAsset model;
+    Check(model.Load((root / "hair.gltf").string()), "Loading hair");
+    const auto &parts = model.BindPrimitives();
+    Check(parts.size() == 2 && parts[0].groom && !parts[1].groom, "Only hair is a groom");
+    const float expected[] = {4, 4.5f, 1, 1};
+    for (int i = 0; i < 4; ++i)
+    {
+        Near(parts[0].bindVertices[i].color.a, expected[i], "The role of a strand");
+        Near(parts[0].skinnedVertices[i].color.a, expected[i], "The role of a strand, in the buffer that is drawn");
+        Near(parts[1].bindVertices[i].color.a, 1, "The alpha of anything else");
+    }
+    model.Free();
+    std::filesystem::remove(root / "hair.gltf");
+    std::filesystem::remove(root / "hair.bin");
+
+    Material material;
+    Check(Material::SkinOf(nullptr).x > .7f && Material::SkinOf(&material) == Material::SkinOf(nullptr), "People are lit as skin by default");
+    material.skin = Vector4(0);
+    Check(Material::SkinOf(&material).x == 0, "Skin can be switched off");
+    material.skin = Vector4(-1, 0, 0, 0);
+    material.materialId = 3;
+    Check(Material::SkinOf(&material).x == 0, "A replaced surface is not skin");
+}
+
 int main(int, char **)
 try
 {
@@ -439,11 +483,12 @@ try
     Pictures(model, plain);
     Details(model, plain);
     Component(root / "shapes.gltf");
+    People(root);
     model.Free();
     plain.Free();
     for (const char *name : {"shapes.gltf", "shapes.bin", "plain.gltf", "plain.bin"}) std::filesystem::remove(root / name);
     std::filesystem::remove(root);
-    std::cout << "Shape keys passed: storage, curves, blending, bounds, picking, GPU and CPU pictures, distance detail\n";
+    std::cout << "Shape keys passed: storage, curves, blending, bounds, picking, GPU and CPU pictures, distance detail, hair and skin\n";
     return 0;
 }
 catch (const std::exception &e)

@@ -222,7 +222,7 @@ fn worldPose(local:Pose, uv:vec2f, i:u32)->Pose {
     let m = objects[i].world;
     let program = objects[i].program;
     let scale = select(vec2f(0),vec2f(length(m[0].xyz),length(m[1].xyz)),program>0.);
-    return Vertex(project(pose.position),pose.position,color.rgb,objects[i].id,saturate(color.a),
+    return Vertex(project(pose.position),pose.position,color.rgb,objects[i].id,select(saturate(color.a),v.color.a,program<-12.5 && program>-13.5),
                   v.uv,pose.normal,objects[i].surface,objects[i].glow,vec4f(0),
                   vec4f(local.position,program),scale,objects[i].weather);
 }
@@ -292,8 +292,9 @@ void EditorViewport::drawList(WGPURenderPassEncoder pass, DrawList &list, const 
         const WGPUTextureFormat formats[]{WGPUTextureFormat_RGBA16Float, WGPUTextureFormat_R32Uint};
         if (!shadow)
         {
-            desc.colorFormatCount = 2;
+            desc.colorFormatCount = samples > 1 ? 1 : 2;
             desc.colorFormats = formats;
+            desc.sampleCount = samples;
         }
 #ifdef CANIS_XR_VULKAN
         // A bundle must use the view mask of its destination pass. Shared

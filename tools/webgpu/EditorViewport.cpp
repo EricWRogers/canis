@@ -153,7 +153,8 @@ fn filteredSun(world:vec3f,cosine:f32,farUV:vec3f,nearUV:vec3f,farSlope:ShadowGr
     if (camera.cascades==0u) { return 1.; }
     let depth = dot(camera.viewDepth,vec4f(world,1));
     let range = camera.ranges;
-    let bias = .55 * clamp(.0008*(1.-cosine)/.0006,1.,3.);
+    // A collarbone is smaller than a texel and would shade itself in blocks, so skin stands further off.
+    let bias = .55 * select(clamp(.0008*(1.-cosine)/.0006,1.,3.),6.,skin.x>0.);
     var fade = 1.;
     if (range.w > 0.) { fade -= smoothstep(range.z,range.w,depth); }
     if (fade == 0.) { return 1.; }
@@ -334,6 +335,7 @@ fn mappedNormal(v:Vertex,uvOverride:vec2f)->vec3f {
 R"WGSL(
 fn contribution(n:vec3f, view:vec3f, dir:vec3f, params:vec3f, base:vec3f)->vec3f {
     if (skin.x > 0.) { return skinContribution(n,view,dir,base); }
+    if (isHair) { return hairLight(base,n,dir,view,partRough); }
     if (partRough > 0.) { return partContribution(n,view,dir,base); }
     let diffuse = max(dot(n,dir),0.)*(1.-.4*params.x);
     let shine = pow(max(dot(n,normalize(view+dir)),0.),32.);
@@ -343,7 +345,9 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     let v=input;
     let texel = textureSample(baseMap,baseSampler,uvOverride);
     var base = pow(max(texel.rgb*v.color,vec3f(0)),vec3f(2.2));
-    let n = mappedNormal(v,uvOverride);
+    var n = mappedNormal(v,uvOverride);
+    let worldX = dpdx(v.world); let worldY = dpdy(v.world);
+    let uvX = dpdx(uvOverride); let uvY = dpdy(uvOverride); let acrossHair = fwidth(v.alpha);
     let packed = textureSample(roughnessMap,roughnessSampler,uvOverride);
     let roughness = packed[u32(round(v.surface.w))];
     let ao = select(1.,packed.a,packedAO);
@@ -363,6 +367,9 @@ fn canisLit(input:Vertex,uvOverride:vec2f,packedAO:bool)->vec4f {
     } else if (v.object.w < -10.) {
         base = pow(max(texel.rgb,vec3f(0)),vec3f(2.2))*max(v.color,vec3f(0));
         partRough = max(packed.g,.01);
+        if (v.object.w < -12.5) {
+            hairSurface(uvOverride,v.alpha,normalize(camera.eyeSpacing.xyz-v.world),worldX,worldY,uvX,uvY,acrossHair,&base,&n);
+        }
     } else if (v.object.w < -.5) {
         let uv = uvOverride;
         let a = textureSample(normalMap,normalSampler,uv).rgb;
@@ -414,12 +421,14 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
     let below = select(camera.ground.xyz*(.5-.5*n.y), vec3f(0), baked);
     var lit = base*(indirect+below)*ao + emission;
     if (skin.x > 0.) { lit += (indirect+below)*ao*skinSheen(skinFilm,view); }
+    if (isHair) { lit = hairSky(base,view,partRough)*(indirect+below)*ao + emission; }
     if (directVisible(camera.sun.w, baked)) {
         // Test both lobes. A surface facing away from the sun can still have a highlight.
         let direct = contribution(n,view,sun,params,base)*camera.sun.xyz;
         if (any(direct != vec3f(0))) {
             let seen = filteredSun(v.world,dot(n,sun),farUV,nearUV,farSlope,nearSlope);
             if (skin.x > 0.) { lit += direct*tissueShadow(seen,tissueReach(base,skin.x)); }
+            else if (isHair) { lit += direct*mix(seen,1.,.28*hairLock); } // light leaks between hairs
             else { lit += direct*seen; }
         }
     }
@@ -427,7 +436,8 @@ fn lightSurface(v:Vertex,texel:vec4f,initialBase:vec3f,initialNormal:vec3f,initi
         lit += localLighting(v,n,view,base,params,true);
         lit += CanisProbeLighting(v.world,n,view,base,params.x,mix(vec3f(.04*params.y),base,params.z),1.-params.z)*ao;
     }
-    let alpha = v.alpha*select(texel.a,1.,v.object.w < -.5 && v.object.w > -10.);
+    var alpha = v.alpha*select(texel.a,1.,v.object.w < -.5 && v.object.w > -10.);
+    if (isHair) { alpha = hairPart; }
 
     if (camera.viewport.w > 0.) { return vec4f(lit,alpha); }
     let mapped = saturate((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14));
@@ -499,9 +509,13 @@ fn hazed(rgb:vec3f,at:vec3f)->vec3f {
     }
     return mix(rgb,camera.fogColor.rgb,min(camera.fogColor.w,1.-exp(-camera.fog.y*(dist-camera.fog.x)*thick/4.)));
 }
+// The target takes a part of a pixel, by alpha. Only hair asks for that: everything else stays whole.
+override canisSmooth:bool = false;
 @fragment fn materialShade(v:Vertex)->Result {
-    let color = surface(v);
+    var color = surface(v);
+    if (isHair && !canisSmooth) { color.a = step(.5,color.a); }
     if (color.a<=0.) {discard;}
+    if (canisSmooth && !isHair) { color.a = 1.; }
     return Result(vec4f(hazed(color.rgb,v.world),saturate(color.a)),v.id);
 }
 @fragment fn shade(v:Vertex)->Result{
@@ -895,6 +909,16 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
             frag.constants = &sun;
         }
         frag.targetCount = 2;
+        if (samples > 1 && pass == Material)
+        {
+            sun.key = {"canisSmooth", WGPU_STRLEN};
+            sun.value = 1;
+            frag.constantCount = 1;
+            frag.constants = &sun;
+            targets[0].writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue;
+        }
+        const bool smooth = samples > 1 && (pass == Sky || pass == Material || pass >= Albedo);
+        if (smooth) frag.targetCount = 1; // IDs are for picking in the editor and cannot have samples
         frag.targets = targets;
         WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
         z.format = WGPUTextureFormat_Depth32Float;
@@ -915,6 +939,11 @@ bool EditorViewport::buildPipelines(const std::vector<std::string> &sources)
         if (pass == MaterialAlphaFront || pass == MaterialDepthFront) desc.primitive.cullMode = WGPUCullMode_Front;
         desc.depthStencil = &z;
         desc.fragment = &frag;
+        if (smooth)
+        {
+            desc.multisample.count = samples;
+            desc.multisample.alphaToCoverageEnabled = pass == Material;
+        }
         if (pass == PrimeDepth)
         {
             targets[0].writeMask = targets[1].writeMask = WGPUColorWriteMask_None;
@@ -1064,6 +1093,16 @@ void EditorViewport::releaseTargets()
     if (sceneDepth) wgpuTextureRelease(sceneDepth);
     sceneColor = sceneDepth = nullptr;
     sceneColorView = sceneDepthView = nullptr;
+    for (auto view : {&edgeColorView, &edgeDepthView})
+    {
+        if (*view) wgpuTextureViewRelease(*view);
+        *view = nullptr;
+    }
+    for (auto texture : {&edgeColor, &edgeDepth})
+    {
+        if (*texture) wgpuTextureRelease(*texture);
+        *texture = nullptr;
+    }
     if (!color)
         return;
     for (auto v : {colorView, depthView, idView})
@@ -1084,6 +1123,7 @@ EditorViewport::~EditorViewport()
     for (auto p : pipelines)
         if (p)
             wgpuRenderPipelineRelease(p);
+    if (joinDepth) wgpuRenderPipelineRelease(joinDepth);
     for (auto b : {uniform, vertices, indices, casters, instanceData, jointData, shapeData, quadIndices})
         if (b)
             wgpuBufferRelease(b);
@@ -1121,6 +1161,82 @@ void EditorViewport::resize(uint32_t w, uint32_t h)
         }
     }
 }
+// The targets with several samples, and the small pass that joins their depth. Colour joins by itself.
+bool EditorViewport::makeEdges()
+{
+    if (!edgeColor)
+    {
+        auto make = [&](WGPUTextureFormat format, WGPUTextureUsage usage, WGPUTexture &texture, WGPUTextureView &view) {
+            WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+            desc.size = {width, height, 1};
+            desc.format = format;
+            desc.sampleCount = samples;
+            desc.usage = WGPUTextureUsage_RenderAttachment | usage;
+            texture = wgpuDeviceCreateTexture(device, &desc);
+            view = wgpuTextureCreateView(texture, nullptr);
+        };
+        make(WGPUTextureFormat_RGBA16Float, WGPUTextureUsage_None, edgeColor, edgeColorView);
+        make(WGPUTextureFormat_Depth32Float, WGPUTextureUsage_TextureBinding, edgeDepth, edgeDepthView);
+    }
+    if (joinDepth) return true;
+    static constexpr std::string_view code = R"WGSL(
+@group(0) @binding(0) var samples: texture_depth_multisampled_2d;
+@vertex fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0.,1.);
+}
+@fragment fn first(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {
+    return textureLoad(samples,vec2u(at.xy),0);
+}
+)WGSL";
+    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = {code.data(), code.size()};
+    WGPUShaderModuleDescriptor sm = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    sm.nextInChain = &source.chain;
+    auto module = wgpuDeviceCreateShaderModule(device, &sm);
+    WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+    frag.module = module;
+    frag.entryPoint = {"first", WGPU_STRLEN};
+    WGPUDepthStencilState z = WGPU_DEPTH_STENCIL_STATE_INIT;
+    z.format = WGPUTextureFormat_Depth32Float;
+    z.depthWriteEnabled = WGPUOptionalBool_True;
+    z.depthCompare = WGPUCompareFunction_Always;
+    WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.vertex.module = module;
+    desc.vertex.entryPoint = {"cover", WGPU_STRLEN};
+    desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    desc.depthStencil = &z;
+    desc.fragment = &frag;
+    joinDepth = wgpuDeviceCreateRenderPipeline(device, &desc);
+    wgpuShaderModuleRelease(module);
+    return joinDepth;
+}
+
+void EditorViewport::joinEdges(WGPUCommandEncoder encoder)
+{
+    WGPURenderPassDepthStencilAttachment z = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    z.view = depthView;
+    z.depthClearValue = 1;
+    z.depthLoadOp = WGPULoadOp_Clear;
+    z.depthStoreOp = WGPUStoreOp_Store;
+    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.depthStencilAttachment = &z;
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.textureView = edgeDepthView;
+    WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    group.layout = wgpuRenderPipelineGetBindGroupLayout(joinDepth, 0);
+    group.entryCount = 1;
+    group.entries = &entry;
+    auto texture = wgpuDeviceCreateBindGroup(device, &group);
+    wgpuBindGroupLayoutRelease(group.layout);
+    auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+    wgpuRenderPassEncoderSetPipeline(pass, joinDepth);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, texture, 0, nullptr);
+    wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    wgpuBindGroupRelease(texture);
+}
+
 void EditorViewport::upload(WGPUBuffer &buffer, WGPUBufferUsage usage, const void *data, size_t bytes)
 {
     if (!buffer || wgpuBufferGetSize(buffer) < bytes)
@@ -1218,9 +1334,12 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
         (camera.cascades && (!camera.shadowSize || camera.shadowSize > 2048))) return 0;
     if (!device)
         init(d);
-    if (!pipelines[Opaque] || programs != frame.surfaces || resident != !frame.meshes.empty())
+    // WebGPU has one and four samples. Picking needs IDs, which cannot have samples, so only a player's view is smoothed.
+    const uint32_t wanted = frame.antiAliasing > 1 && playerFrame && !xrChild && !frame.meshes.empty() ? 4 : 1;
+    if (!pipelines[Opaque] || programs != frame.surfaces || resident != !frame.meshes.empty() || samples != wanted)
     {
         resident = !frame.meshes.empty();
+        samples = wanted;
         programs = frame.surfaces;
         releaseShadows();
         mapSize = 0;
@@ -1260,7 +1379,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     if (resident || needsColor) snapshot(WGPUTextureFormat_RGBA16Float, sceneColor, sceneColorView);
     if (needsDepth) snapshot(WGPUTextureFormat_Depth32Float, sceneDepth, sceneDepthView);
     bool recordLight=false;
-    if (allowLightingHistory && resident && playerFrame && frame.surfaces.empty() && !frame.probes &&
+    if (allowLightingHistory && samples == 1 && resident && playerFrame && frame.surfaces.empty() && !frame.probes &&
         !frame.opaqueParts.empty() && frame.effects.empty() && !std::getenv("CANIS_NO_HISTORY"))
     {
         if (!history) history=std::make_shared<LightingHistory>();
@@ -1398,6 +1517,17 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     pass.colorAttachmentCount = 2;
     pass.colorAttachments = outputs;
     pass.depthStencilAttachment = &z;
+    const bool smooth = samples > 1 && makeEdges();
+    const auto afterDepth = z.depthStoreOp;
+    if (smooth)
+    {
+        outputs[0].resolveTarget = outputs[0].view;
+        outputs[0].view = edgeColorView;
+        outputs[0].storeOp = WGPUStoreOp_Discard;
+        pass.colorAttachmentCount = 1;
+        z.view = edgeDepthView;
+        z.depthStoreOp = WGPUStoreOp_Store;
+    }
     auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
     for (uint32_t layer = 0; !reuseShadows && layer < camera.cascades; ++layer)
     {
@@ -1481,10 +1611,20 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
     // Ends the pass of the opaque scene, freezes what materials sample, and runs the effects up to the haze.
     bool blending = false;
     auto beginBlended = [&](bool freeze) {
-        if (blending || (!freeze && !before)) return;
+        if (blending || (!freeze && !before && !smooth)) return;
         blending = true;
         wgpuRenderPassEncoderEnd(p);
         wgpuRenderPassEncoderRelease(p);
+        if (smooth)
+        {
+            joinEdges(encoder);
+            outputs[0].view = outputs[0].resolveTarget;
+            outputs[0].resolveTarget = nullptr;
+            outputs[0].storeOp = WGPUStoreOp_Store;
+            pass.colorAttachmentCount = 2;
+            z.view = depthView;
+            z.depthStoreOp = afterDepth;
+        }
         auto copy = [&](WGPUTexture src, WGPUTexture dst) {
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -1505,6 +1645,7 @@ uint64_t EditorViewport::draw(WGPUDevice d, uint32_t w, uint32_t h, const Viewpo
             outputs[0].view = before == frame.effects.size() ? activeColor : post->postColors[before % 2];
         }
         for (auto &output : outputs) output.loadOp = WGPULoadOp_Load;
+        if (smooth) outputs[1].loadOp = WGPULoadOp_Clear;
         z.depthLoadOp = WGPULoadOp_Load;
         p = wgpuCommandEncoderBeginRenderPass(encoder, &pass);
         if (!resident)

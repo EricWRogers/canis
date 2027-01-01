@@ -2907,6 +2907,23 @@ namespace Canis
                     outputPrimitive.emissionTextureId=loadMap(material.emissiveTexture.index);
                     if (!outputPrimitive.skin && material.name.starts_with("human_"))
                         outputPrimitive.roughnessTextureId = loadMap(material.pbrMetallicRoughness.metallicRoughnessTexture.index);
+                    const auto groom = primitive.attributes.find("_CANIS_GROOM");
+                    std::vector<float> chart;
+                    if (material.name == "human_hair" && groom != primitive.attributes.end() && groom->second >= 0 &&
+                        groom->second < int(gltfModel.accessors.size()) &&
+                        gltfModel.accessors[groom->second].type == TINYGLTF_TYPE_VEC3 &&
+                        ReadAccessorFloats(gltfModel, gltfModel.accessors[groom->second], chart) &&
+                        chart.size() == outputPrimitive.bindVertices.size() * 3)
+                    {
+                        outputPrimitive.groom = true;
+                        for (size_t v = 0; v < outputPrimitive.bindVertices.size(); ++v)
+                        {
+                            const float role = std::clamp(std::round(chart[3 * v + 2]), 1.0f, 4.0f);
+                            outputPrimitive.bindVertices[v].color.a =
+                                role + (role > 1.5f ? 0.5f * std::clamp(chart[3 * v], 0.0f, 1.0f) : 0.0f);
+                        }
+                        outputPrimitive.skinnedVertices = outputPrimitive.bindVertices;
+                    }
                     if(material.emissiveFactor.size()>=3)outputPrimitive.emissionFactor={material.emissiveFactor[0],material.emissiveFactor[1],material.emissiveFactor[2]};
                 }
                 if (!UploadPrimitive(outputPrimitive))
@@ -2977,6 +2994,7 @@ namespace Canis
             primitive.lightingScenarios = buildPrimitive.lightingScenarios;
             std::erase_if(primitive.lightingScenarios,[&](const auto& channel) { return channel.second.size()!=primitive.bindVertices.size(); });
             primitive.skin = buildPrimitive.skin;
+            primitive.groom = buildPrimitive.groom;
             primitive.normalTextureId = buildPrimitive.normalTextureId;
             primitive.emissionTextureId = buildPrimitive.emissionTextureId;
             primitive.roughnessTextureId = buildPrimitive.roughnessTextureId;
@@ -3043,6 +3061,7 @@ namespace Canis
             primitive.bakedLighting = source.bakedLighting;
             primitive.lightingScenarios = source.lightingScenarios;
             primitive.skin = source.skin;
+            primitive.groom = source.groom;
             primitive.normalTextureId = source.normalTextureId;
             primitive.emissionTextureId = source.emissionTextureId;
             primitive.roughnessTextureId = source.roughnessTextureId;
@@ -4176,6 +4195,26 @@ namespace Canis
                 samplers.Apply(2, texture);
                 glActiveTexture(GL_TEXTURE0);
             }
+            GLint samples = 0;
+            if (worn && primitive.groom) glGetIntegerv(GL_SAMPLES, &samples);
+            const int groom = worn && primitive.groom && _shader.GetUniformLocation("canisGroom", 0) >= 0 ? samples > 1 ? 2 : 1 : 0;
+            _shader.SetInt("canisGroom", groom);
+            // Hair covers a part of a pixel by leaving some of its samples alone, which needs no order.
+            struct CoverageScope {
+                bool on, blend;
+                explicit CoverageScope(bool _on) : on(_on), blend(_on && glIsEnabled(GL_BLEND)) {
+                    if (!on) return;
+                    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                    glDisable(GL_BLEND);
+                    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+                }
+                ~CoverageScope() {
+                    if (!on) return;
+                    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                    if (blend) glEnable(GL_BLEND);
+                    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                }
+            } coverage(groom == 2);
             const auto* shape = primitive.shapes && pose ? PoseShapes(*pose,primitiveIndex).get() : nullptr;
             if (shape && (primitive.hasSkinning ? gpuSkinned : _shader.SupportsGpuSkinning()))
                 vertexArray=ShapeVertexArray(*pose,primitiveIndex,*shape);

@@ -132,6 +132,7 @@ struct ViewportFrame
     float inverseProjection[16]{}, inverseView[16]{};
     std::vector<Renderer::PostPass> effects;
     size_t effectsBeforeBlending = 0; // how many of them run before blended things are drawn, which `camera.fog` then hazes
+    int antiAliasing = 1; // samples per pixel for solid things in a player's view
     const char *particleShader = nullptr;
     std::function<void(Renderer &)> renderParticles;
     std::vector<ViewportVertex> vertices;
@@ -225,6 +226,13 @@ class EditorViewport
     bool needsColor = false, needsDepth = false, vertexTextures = false;
     WGPUTexture sceneColor{}, sceneDepth{};
     WGPUTextureView sceneColorView{}, sceneDepthView{};
+    // Solid things are drawn with several samples a pixel, then joined into color and depth.
+    uint32_t samples = 1;
+    WGPUTexture edgeColor{}, edgeDepth{};
+    WGPUTextureView edgeColorView{}, edgeDepthView{};
+    WGPURenderPipeline joinDepth{};
+    bool makeEdges();
+    void joinEdges(WGPUCommandEncoder);
     WGPUTexture color{}, depth{}, ids{};
     WGPUTextureView colorView{}, depthView{}, idView{};
     uint32_t width{}, height{};

@@ -17,6 +17,11 @@ struct GraphicsSettings
 #else
     int shadowCascades = 2;
 #endif
+#if defined(__EMSCRIPTEN__)
+    int antiAliasing = 1;
+#else
+    int antiAliasing = 4; // Samples per pixel at the edges of solid things: 1 (off), 2 or 4. Views in the editor and in VR use 1.
+#endif
     float shadowDistance = 0; // Zero fits the existing automatic distance.
     float shadowSoftness = 0; // Angular radius in radians. Zero uses ordinary PCF.
 };

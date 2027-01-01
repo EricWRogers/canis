@@ -83,7 +83,7 @@ fn contactShade(uv: vec2f, center: vec3f, p: vec4f) -> f32 {
         q = (floor(q/t)+.5)*t; // where the depth was measured, or flat ground shades itself
         let v = viewAt(q,depthAt(q),.00001)-center;
         let d = length(v);
-        sum += max(0.,dot(v,normal)/max(d,.0001)-.12)*saturate(1.-d*d/(p.w*p.w));
+        sum += max(0.,dot(v,normal)/max(d,.0001)-.2)*saturate(1.-d*d/(p.w*p.w));
     }
     return saturate(1.-sum*p.z/14.);
 }
@@ -97,11 +97,23 @@ fn blockMean(uv: vec2f, value: f32, depth: f32) -> f32 {
     return select(value,mean,max(abs(dpdxFine(depth)),abs(dpdyFine(depth)))<.04*abs(depth));
 }
 
+// Shade is never grey: light that reaches a crease has touched its colour more than once, and direct sun does not
+// care about creases. The pixel's own colour stands in for both. The twin of ShadeTint in postprocess_ssao.fs.
+fn shadeTint(shade: f32, light: vec3f) -> vec3f {
+    let top = max(light.r,max(light.g,light.b));
+    let s = mix(shade,1.,.5*smoothstep(.35,1.1,top));
+    let c = light/max(top,.0001)*clamp(top,.2,.8);
+    let a = 2.0404*c-.3324;
+    let b = -4.7951*c+.6417;
+    let k = 2.7552*c+.6903;
+    return max(vec3f(s),((s*a+b)*s+k)*s);
+}
+
 @fragment fn ssao(@location(0) uv: vec2f) -> @location(0) vec4f {
     let src = sampleAt(uv);
     let p = settings.occlusion;
     let center = viewAt(uv,depthAt(uv),.00001);
-    if (p.w > 0.) { return vec4f(src.rgb*blockMean(uv,contactShade(uv,center,p),center.z),src.a); }
+    if (p.w > 0.) { return vec4f(src.rgb*shadeTint(blockMean(uv,contactShade(uv,center,p),center.z),src.rgb),src.a); }
     var sum = 0.;
     for(var i=0u; i<8u; i++) {
         let q = uv + offsets[i]*texel()*p.x;

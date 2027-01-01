@@ -424,16 +424,27 @@ it off everywhere. Canis Assets writes these lists.
 
 ### Living skin
 
-`skin: [depth, pores, oil, water]` in `Canis::Material`, each 0 to 1, lights the parts of a model whose material is named
-`human_skin`, `human_lips` or `human_face...`. The other `human_...` parts, such as cloth, hair and eyes, then shine by the
-roughness map of the model. All zero is the plain material. In OpenGL the project's `model3d.fs` needs the
-change in `model3d-skin.patch`.
+The parts of a model whose material is named `human_skin`, `human_lips` or `human_face...` are lit as living skin, and the
+other `human_...` parts, such as cloth, hair and eyes, shine by the roughness map of the model. This needs no setting. To change
+it, write `skin: [depth, pores, oil, water]` in `Canis::Material`, each 0 to 1. All zero is the plain material, and so is a
+`materialId` that replaces the whole surface. A skin depth below 0.034 counts as none. In OpenGL the project's `model3d.vs`,
+`model3d.fs` and `postprocess_ssao.fs` need the changes in `model3d-skin.patch`.
+
+`human_hair` with a `_CANIS_GROOM` attribute, as Canis Assets writes it, is drawn as locks: fibres with their own tone, two lobes
+of shine along them, and ends that stop one by one. It covers a part of a pixel by leaving some of its samples alone, so it needs
+no sorting. With `antiAliasing` at 1 the same hair is cut off hard.
 
 `GroundLight: [r, g, b]` in a scene's `Environment` is the light that sunlit sand, water or paving throws back up. It reaches
-surfaces that face down, and needs the same patch in OpenGL. For the contact shadow where a body rests on something, set
-`ssaoDistance` in the settings of the SSAO pass: its reach in metres, about 0.16 for people. At 0 the pass keeps its older look,
-with `ssaoRadius` in pixels. In OpenGL this needs the change to `postprocess_ssao.fs` in the same patch. A skin depth below
-0.034 counts as none.
+surfaces that face down. For the contact shadow where a body rests on something, set `ssaoDistance` in the settings of the SSAO
+pass: its reach in metres, about 0.16 for people. That shade takes on the colour of the surface and spares what the sun lights. At
+0 the pass keeps its older look, with `ssaoRadius` in pixels.
+
+### Smooth edges
+
+`GetGraphicsSettings().antiAliasing` is the number of samples a pixel has at the edges of solid things: 4 on the desktop, 1 on the
+web. 2 is cheaper in OpenGL; WebGPU has only 1 and 4. `CANIS_ANTI_ALIASING` sets it from outside. The samples are joined right after
+the sky, so blended things, effects and soft particles work on an ordinary picture. Views in the editor, reflection probes and VR
+have one sample.
 
 ### Animated Ragdolls
 

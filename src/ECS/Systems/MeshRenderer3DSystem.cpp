@@ -1047,6 +1047,7 @@ namespace Canis
 
         ResizeShadowMap(m_nearShadow, 0);
         ResizeShadowMap(m_farShadow, 0);
+        ReleaseSmoothEdges();
         if(m_softColorTexture) glDeleteTextures(1,&m_softColorTexture);
         m_softColorTexture=0; m_softColorWidth=m_softColorHeight=0;
         if(m_softDepthTexture) glDeleteTextures(1,&m_softDepthTexture);
@@ -1722,6 +1723,90 @@ void main()
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
         glBindTexture(GL_TEXTURE_3D, previousTexture);
+    }
+
+    void MeshRenderer3DSystem::ReleaseSmoothEdges()
+    {
+        if (m_edges.framebuffer) glDeleteFramebuffers(1, &m_edges.framebuffer);
+        if (m_edges.color) glDeleteRenderbuffers(1, &m_edges.color);
+        if (m_edges.depth) glDeleteRenderbuffers(1, &m_edges.depth);
+        m_edges = {};
+    }
+
+    // Solid things and the sky are drawn with several samples a pixel. Everything after them, which reads
+    // the scene's colour and depth, works on the joined picture and needs to know nothing of it.
+    bool MeshRenderer3DSystem::BeginSmoothEdges(int _samples)
+    {
+#ifdef __EMSCRIPTEN__
+        (void)_samples;
+        return false;
+#else
+        if (_samples < 2) return false;
+        GLint target = 0, samples = 0, maximum = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+        glGetIntegerv(GL_SAMPLES, &samples);
+        glGetIntegerv(GL_MAX_SAMPLES, &maximum);
+        if (!target || samples > 1 || maximum < 2) return false;
+        // Joining needs the same formats on both sides, so only the engine's own render targets qualify.
+        GLint textures[2]{}, formats[2]{}, width = 0, height = 0, previous = 0;
+        const GLenum places[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT};
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+        for (int i = 0; i < 2; ++i)
+        {
+            GLint type = GL_NONE;
+            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, places[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+            if (type != GL_TEXTURE) return false;
+            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, places[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &textures[i]);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &formats[i]);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+        }
+        glBindTexture(GL_TEXTURE_2D, previous);
+        if (formats[0] != GL_RGBA16F || formats[1] != GL_DEPTH_COMPONENT24 || width < 1 || height < 1) return false;
+        samples = std::min({_samples, 4, maximum});
+        m_edges.target = target;
+        if (m_edges.width != width || m_edges.height != height || m_edges.samples != samples)
+        {
+            ReleaseSmoothEdges();
+            m_edges.target = target;
+            m_edges.width = width;
+            m_edges.height = height;
+            m_edges.samples = samples;
+            GLint bound = 0;
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+            glGenFramebuffers(1, &m_edges.framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, m_edges.framebuffer);
+            auto attach = [&](unsigned int& buffer, GLenum format, GLenum place) {
+                glGenRenderbuffers(1, &buffer);
+                glBindRenderbuffer(GL_RENDERBUFFER, buffer);
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, format, width, height);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, place, GL_RENDERBUFFER, buffer);
+            };
+            attach(m_edges.color, GL_RGBA16F, GL_COLOR_ATTACHMENT0);
+            attach(m_edges.depth, GL_DEPTH_COMPONENT24, GL_DEPTH_ATTACHMENT);
+            glBindRenderbuffer(GL_RENDERBUFFER, bound);
+            m_edges.ready = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            if (!m_edges.ready) Debug::Warning("Smooth edges are not available in this size.");
+            glBindFramebuffer(GL_FRAMEBUFFER, target);
+        }
+        if (!m_edges.ready) return false;
+        // This system draws first into a view that was just cleared. Clearing again is far cheaper than a copy.
+        glBindFramebuffer(GL_FRAMEBUFFER, m_edges.framebuffer);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        return true;
+#endif
+    }
+
+    void MeshRenderer3DSystem::EndSmoothEdges()
+    {
+#ifndef __EMSCRIPTEN__
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, m_edges.framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_edges.target);
+        glBlitFramebuffer(0, 0, m_edges.width, m_edges.height, 0, 0, m_edges.width, m_edges.height,
+                          GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_edges.target);
+#endif
     }
 
     void MeshRenderer3DSystem::DrawSkybox(const Matrix4 &_projection, const Matrix4 &_view)
@@ -2502,7 +2587,7 @@ void main()
                 !AssetManager::GetModel(RenderModelId(entry.entityHandle,modelRenderer))->HasDeformingGeometry() &&
                 usesInstancedModelShader &&
                 _registry.try_get<ModelAnimation>(entry.entityHandle) == nullptr &&
-                (material == nullptr || (material->skin.x <= 0.0f && material->materialIds.empty() && !HasMaterialFields(material->materialFields))) &&
+                (material == nullptr || (material->skin.x < 0.0f && material->materialIds.empty() && !HasMaterialFields(material->materialFields))) &&
                 (materialAsset == nullptr || graph || !HasMaterialFields(materialAsset->materialFields));
 
             if (!canBatch)
@@ -2906,7 +2991,7 @@ void main()
             currentShader->SetFloat("metallicValue", metallicValue);
             currentShader->SetBool("weatherSurface", modelRenderer.weatherSurface);
             // In steps of a fifteenth, as WebGPU packs it.
-            currentShader->SetVec4("canisSkin", material ? glm::round(glm::clamp(material->skin, 0.0f, 1.0f) * 15.0f) / 15.0f : Vector4(0.0f));
+            currentShader->SetVec4("canisSkin", Material::SkinOf(material));
             currentShader->SetVec4("emissionColor", emissionColor);
             currentShader->SetFloat("emissionIntensity", emissionIntensity);
 
@@ -3078,7 +3163,7 @@ void main()
             currentShader->SetFloat("metallicValue", metallicValue);
             currentShader->SetBool("canisTerrain", false);
             currentShader->SetBool("weatherSurface", _batch.key.weatherSurface);
-            currentShader->SetVec4("canisSkin", Vector4(0.0f));
+            currentShader->SetVec4("canisSkin", _batch.key.materialId >= 0 ? Vector4(0.0f) : Material::SkinOf(nullptr));
             currentShader->SetVec4("emissionColor", emissionColor);
             currentShader->SetFloat("emissionIntensity", emissionIntensity);
 
@@ -3110,6 +3195,7 @@ void main()
         };
 
         glDepthMask(GL_TRUE);
+        const bool smoothEdges = !m_capturingProbe && !stereo && !vr && BeginSmoothEdges(graphics.antiAliasing);
         {
         RenderMetrics::Scope timing("Opaque geometry");
         for (const auto& [key, chunk] : chunks)
@@ -3164,6 +3250,7 @@ void main()
             if (currentShader) { currentShader->UnUse(); currentShader = nullptr; }
             DrawSkybox(projection, view);
         }
+        if (smoothEdges) EndSmoothEdges();
 
         {
         RenderMetrics::Scope timing("Transparent geometry");
